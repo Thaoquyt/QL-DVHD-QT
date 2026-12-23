@@ -68,5 +68,26 @@
         }
       ]
     }
-  ]
+  ],
+  "detected_alerts": [
+    {
+      "id": "70/2026/TT-BNNMT",
+      "domain": "VN_APPENDIX",
+      "title": "Thông tư 70/2026/TT-BNNMT: Quy định quản lý cơ sở dữ liệu thủy sản hiệu quả - LuatVietnam",
+      "source_url": "https://news.google.com/rss/articles/CBMiwgFBVV95cUxQWFBuMlBNZ0d2UDdSX19EVlNHNHd0M3RTMDMwVldMRFNmNFRUaldZSDk3NG1DVDFXanBLOHM4aFFscGxqUzBVY0RITUEzUi0xT1FtUFQ5OG51b1AzMUFaR3NnbWhOYkJDd1p4bzhycjJWSV9PdENZLTZ1N0NUR084WElyaERKMU40eVo5MERMS3RGS1ZnRXVQOU1kWmhqdGY0MW1Vd0lQWEtKOGs4S1ZPU2t3QTZ5S1F1bHBGVlBVRC1Jdw?oc=5",
+      "published_at": "Tue, 01 Dec 2026 08:00:00 GMT",
+      "detected_at": "2026-12-23T10:08:57.904Z",
+      "status": "NEW_DETECTED"
+    },
+    {
+      "id": "39/2026/TT-BNNMT",
+      "domain": "VN_APPENDIX",
+      "title": "Thông tư 39/2026/TT-BNNMT quy định danh mục vị trí công tác thuộc lĩnh vực nông nghiệp và môi trường phải định kỳ chuyển đổi - xaydungchinhsach.chinhphu.vn",
+      "source_url": "https://news.google.com/rss/articles/CBMikgJBVV95cUxOZEhoVWhkSkcyRU9ndmhYLTQwY2lRSzZ2WlI2d1ZwZDU1ZnlJOGRua0tTNm1tMlB3UWhGSWV0NjdYT3JxZktVTENBczlaakxMaDE2S2lSQ1h2SjdFNHY0bG9VNVFFOUhNZVZIZVUyWWwtcU1NMHUteUZudWtWbFhWbE94dGpLZzhOVDhWRktSMUdtYml1NGJCeld0c3B4YWdFeWNRQ2dtNkFBOVEyQnI1YlJKWDRXdXQzTTljYWwzS2NPX2R0UzM1eFdxeG5VcnNKbGRjR1pvUUFxTDJudUl6bVlLNXBzci02WGR2M19pZzgtcUdIeTZ6ZThYZlZwd0Rfak1WbnFucWpZM1RxR2IxT253?oc=5",
+      "published_at": "Sat, 26 Sep 2026 07:00:00 GMT",
+      "detected_at": "2026-12-23T10:08:57.904Z",
+      "status": "NEW_DETECTED"
+    }
+  ],
+  "last_checked_at": "2026-12-23T10:08:57.904Z"
 }
