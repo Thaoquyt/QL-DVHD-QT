@@ -1,0 +1,72 @@
+{
+  "schema_version": 1,
+  "updated_at": "2026-12-23T00:00:00Z",
+  "documents": [
+    {
+      "code": "66/2026/TT-BNNMT",
+      "domain": "VN_APPENDIX",
+      "title": "Thông tư 66/2026/TT-BNNMT thay thế Thông tư 85/2025/TT-BNNMT về Danh mục loài nguy cấp, quý, hiếm",
+      "issued_date": "2026-11-28",
+      "effective_date": "2027-01-15",
+      "relation_type": "REPLACES",
+      "target_doc_code": "85/2025/TT-BNNMT",
+      "source_url": "/data/legal_registry.json",
+      "species_changes": [
+        {
+          "scientific_name": "Python bivittatus",
+          "vietnamese_name": "Trăn đất",
+          "vn_group": "IB",
+          "cites_appendix": "II",
+          "note": "Nâng bậc bảo vệ từ Nhóm IIB lên Nhóm IB theo Phụ lục mới"
+        },
+        {
+          "scientific_name": "Paradoxurus hermaphroditus",
+          "vietnamese_name": "Cầy vòi hương",
+          "vn_group": "Thông thường",
+          "cites_appendix": "III",
+          "note": "Điều chỉnh nhóm quản lý sang loài động vật rừng thông thường"
+        },
+        {
+          "scientific_name": "Cuora galbinifrons",
+          "vietnamese_name": "Rùa hộp trán vàng miền Bắc",
+          "vn_group": "IB",
+          "cites_appendix": "I",
+          "note": "Chuẩn hóa tên tiếng Việt & giữ mức bảo vệ Nhóm IB"
+        },
+        {
+          "scientific_name": "Varanus salvator",
+          "vietnamese_name": "Kỳ đà hoa",
+          "vn_group": "IIB",
+          "cites_appendix": "II",
+          "note": "Rà soát danh mục loài nuôi phổ biến Nhóm IIB"
+        }
+      ]
+    },
+    {
+      "code": "CITES-CoP20-2027",
+      "domain": "CITES_APPENDIX",
+      "title": "Phụ lục CITES CoP20 — Mốc áp dụng muộn (05/06/2027)",
+      "issued_date": "2025-12-05",
+      "effective_date": "2027-06-05",
+      "relation_type": "AMENDS",
+      "target_doc_code": "CITES-CoP20",
+      "source_url": "/data/legal_registry.json",
+      "species_changes": [
+        {
+          "scientific_name": "Crocodylus siamensis",
+          "vietnamese_name": "Cá sấu nước ngọt",
+          "vn_group": "IB",
+          "cites_appendix": "I",
+          "note": "Cập nhật chú thích hạn ngạch CITES CoP20"
+        },
+        {
+          "scientific_name": "Naja kaouthia",
+          "vietnamese_name": "Rắn hổ mang một mắt kính",
+          "vn_group": "IIB",
+          "cites_appendix": "I",
+          "note": "Đề xuất nâng Phụ lục CITES từ II lên I theo mốc áp dụng muộn"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,76 @@
+import { defineConfig } from 'vite';
+import react from '@vitejs/plugin-react';
+import { VitePWA } from 'vite-plugin-pwa';
+
+export default defineConfig({
+  plugins: [
+    react(),
+    VitePWA({
+      registerType: 'autoUpdate',
+      includeAssets: [
+        'favicon.svg',
+        'icons/pwa-192x192.png',
+        'icons/pwa-512x512.png',
+        'icons/apple-touch-icon.png',
+        'data/field_registry_default.json',
+        'data/classification_refs.json',
+        'data/wildlife_management_sample.json'
+      ],
+      manifest: {
+        name: 'Quản lý cơ sở nuôi động vật hoang dã',
+        short_name: 'QL ĐVHD',
+        description: 'Ứng dụng Offline-first quản lý cơ sở nuôi động vật hoang dã, tồn kho, biến động, pháp lý và đồng bộ Google Drive',
+        lang: 'vi',
+        start_url: '/',
+        scope: '/',
+        display: 'standalone',
+        orientation: 'any',
+        background_color: '#f6faf6',
+        theme_color: '#2f7a47',
+        categories: ['government', 'productivity', 'utilities'],
+        icons: [
+          {
+            src: '/icons/pwa-192x192.png',
+            sizes: '192x192',
+            type: 'image/png',
+            purpose: 'any'
+          },
+          {
+            src: '/icons/pwa-512x512.png',
+            sizes: '512x512',
+            type: 'image/png',
+            purpose: 'any maskable'
+          }
+        ]
+      },
+      workbox: {
+        globPatterns: ['**/*.{js,css,html,ico,png,svg,json,woff2}'],
+        maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
+        navigateFallback: 'index.html',
+        runtimeCaching: [
+          {
+            urlPattern: /^https:\/\/[abc]\.tile\.openstreetmap\.org\/.*/i,
+            handler: 'CacheFirst',
+            options: {
+              cacheName: 'osm-tiles-cache',
+              expiration: {
+                maxEntries: 300,
+                maxAgeSeconds: 60 * 60 * 24 * 30
+              },
+              cacheableResponse: {
+                statuses: [0, 200]
+              }
+            }
+          }
+        ]
+      },
+      devOptions: {
+        enabled: true
+      }
+    })
+  ],
+  server: {
+    port: 5173,
+    strictPort: false
+  }
+});

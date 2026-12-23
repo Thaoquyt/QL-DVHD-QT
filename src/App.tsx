@@ -1,0 +1,1409 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { useLiveQuery } from 'dexie-react-hooks';
+import {
+  Trees,
+  Wifi,
+  WifiOff,
+  ShieldCheck,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Grid2X2,
+  HelpCircle,
+  Bell,
+  AlertOctagon,
+  RefreshCw,
+  RotateCcw,
+  ExternalLink,
+  X
+} from 'lucide-react';
+import { db } from './db/database';
+import {
+  initStoragePersistence,
+  seedDefaultReferenceData,
+  loadSampleTestingData,
+  type StorageStatus
+} from './db/seed';
+import {
+  initMultiTabBroadcast,
+  updateSBestSnapshotIfBetter,
+  getSBestMeta,
+  restoreFromSBest,
+  computeAppNotifications,
+  dismissNotificationIds,
+  DRIVE_SESSION_EVENT,
+  getAutoSyncEnabled,
+  getSessionDriveToken,
+  getStoredDriveFolderId,
+  getStoredGoogleClientId,
+  isDriveSessionExpired,
+  isWindowsDesktop,
+  setSessionDriveToken
+} from './utils/offlineGuard';
+import { formatDateTimeVN } from './utils/formatters';
+import {
+  DriveAuthExpiredError,
+  requestGoogleDriveAccessToken,
+  type ConflictItem,
+  type PeerDeviceInfo
+} from './engines/driveSyncEngine';
+import {
+  getSavedWindowsMirrorHandle,
+  isFullSyncRunning,
+  requestWindowsHandlePermission,
+  runFullSyncCycle
+} from './engines/localMirrorEngine';
+import {
+  checkLegalRegistryUpdates,
+  getLegalBannerAlerts,
+  shouldRunScheduledLegalCheck
+} from './engines/legalUpdateEngine';
+import { MODULES, type ModuleId } from './types/navigation';
+import { DashboardModule } from './modules/DashboardModule';
+import { FacilitiesModule } from './modules/FacilitiesModule';
+import { InventoryModule } from './modules/InventoryModule';
+import { SpeciesModule } from './modules/SpeciesModule';
+import { ReportsModule } from './modules/ReportsModule';
+import { ExcelModule } from './modules/ExcelModule';
+import { AuditRegistryModule } from './modules/AuditRegistryModule';
+import { SyncBackupModule } from './modules/SyncBackupModule';
+
+export const App: React.FC = () => {
+  const [activeModule, setActiveModule] = useState<ModuleId>('dashboard');
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [helpOpen, setHelpOpen] = useState(false);
+  const [notifOpen, setNotifOpen] = useState(false);
+  const [notifTick, setNotifTick] = useState(0);
+  const [otherTabSaved, setOtherTabSaved] = useState<{ table: string; at: string } | null>(null);
+  const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
+  const [pendingNavAction, setPendingNavAction] = useState<(() => void) | null>(null);
+  const [savingBeforeLeave, setSavingBeforeLeave] = useState(false);
+  const activeSaveHandlerRef = useRef<(() => Promise<void>) | null>(null);
+  const [restoringSBest, setRestoringSBest] = useState(false);
+  const [isOnline, setIsOnline] = useState<boolean>(() => navigator.onLine);
+  const [storageStatus, setStorageStatus] = useState<StorageStatus>({
+    persisted: false,
+    usageBytes: 0,
+    quotaBytes: 0
+  });
+  const [bootstrapping, setBootstrapping] = useState(true);
+  const [loadingSample, setLoadingSample] = useState(false);
+  const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const [facilityPreset, setFacilityPreset] = useState<Record<string, string> | null>(null);
+  const [focusFacilityId, setFocusFacilityId] = useState<string | null>(null);
+  const [conflicts, setConflicts] = useState<ConflictItem[]>([]);
+  const [peerDevices, setPeerDevices] = useState<PeerDeviceInfo[]>([]);
+  const [installPromptEvent, setInstallPromptEvent] = useState<any>(null);
+  const [isSyncingNow, setIsSyncingNow] = useState(false);
+  const [driveSessionExpired, setDriveSessionExpired] = useState<boolean>(isDriveSessionExpired);
+  const [reconnectingDrive, setReconnectingDrive] = useState(false);
+  const [auditInitialSubTab, setAuditInitialSubTab] = useState<'warnings' | 'registry' | 'logs' | 'legal' | undefined>(undefined);
+  const [legalBannerDismissed, setLegalBannerDismissed] = useState(false);
+  const [safeCloseModal, setSafeCloseModal] = useState<{
+    stage: 'syncing' | 'done' | 'error';
+    message: string;
+  } | null>(null);
+  const [winPermTick, setWinPermTick] = useState(0);
+
+  const showToast = useCallback((msg: string) => {
+    setToastMsg(msg);
+  }, []);
+
+  useEffect(() => {
+    if (!toastMsg) return;
+    const timer = window.setTimeout(() => setToastMsg(null), 3200);
+    return () => window.clearTimeout(timer);
+  }, [toastMsg]);
+
+  useEffect(() => {
+    const onOnline = () => setIsOnline(true);
+    const onOffline = () => setIsOnline(false);
+    const onBeforeInstallPrompt = (e: Event) => {
+      e.preventDefault();
+      setInstallPromptEvent(e);
+    };
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    window.addEventListener('beforeinstallprompt', onBeforeInstallPrompt);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+      window.removeEventListener('beforeinstallprompt', onBeforeInstallPrompt);
+    };
+  }, []);
+
+  // Multi-tab overwrite guard via BroadcastChannel
+  useEffect(() => {
+    return initMultiTabBroadcast((info) => {
+      setOtherTabSaved(info);
+    });
+  }, []);
+
+  // Warn before closing/reloading tab if a form has unsaved dirty changes
+  useEffect(() => {
+    if (!hasUnsavedChanges) return;
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, [hasUnsavedChanges]);
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const [persistInfo, seeded] = await Promise.all([
+          initStoragePersistence(),
+          seedDefaultReferenceData()
+        ]);
+        if (!cancelled) {
+          setStorageStatus(persistInfo);
+          if (seeded.registrySeeded > 0 || seeded.refsSeeded > 0) {
+            setToastMsg(
+              `Đã tự động khởi tạo ${seeded.registrySeeded || 63} trường Field Registry & ${
+                seeded.refsSeeded || 951
+              } loài pháp lý vào IndexedDB`
+            );
+          }
+        }
+      } catch (err) {
+        console.error('Lỗi khởi tạo dữ liệu mặc định:', err);
+      } finally {
+        if (!cancelled) setBootstrapping(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const liveBadges = useLiveQuery(async () => {
+    const [openWarnings, syncMeta, branding, legalBatches, firstRef, facCount, mergePreviewSnap, pendingUploadsCount, pendingFacCount, winHandle] = await Promise.all([
+      db.data_warnings.filter((w) => !w.is_deleted && w.status === 'open').count(),
+      db.sync_metadata.get('sync-primary'),
+      db.app_settings.get('branding'),
+      db.legal_update_batches.filter((b) => !b.is_deleted && b.scope === 'VN' && b.status === 'completed').toArray(),
+      db.classification_refs.toCollection().first(),
+      db.facilities.filter((f) => !f.is_deleted).count(),
+      db.import_snapshots.get('merge_preview_snapshot'),
+      db.pending_uploads.count(),
+      db.facilities.filter((f) => !f.is_deleted && f.sync_status === 'pending').count(),
+      isWindowsDesktop() ? getSavedWindowsMirrorHandle() : Promise.resolve(null)
+    ]);
+    const today = new Date().toISOString().slice(0, 10);
+    const activeBatch = [...legalBatches]
+      .filter((b) => b.effective_date <= today)
+      .sort((a, b) => b.effective_date.localeCompare(a.effective_date))[0];
+    const activeCircular = activeBatch?.document_name || firstRef?.vn_document_ref || 'TT 85/2025';
+    return {
+      openWarnings,
+      lastSyncedAt: syncMeta?.last_synced_at || '',
+      driveFolderId: syncMeta?.drive_folder_id || '',
+      appName: branding?.app_name || 'Quản lý cơ sở nuôi động vật hoang dã',
+      appSubtitle: branding?.app_subtitle || 'Offline-first · Kiểm lâm Việt Nam',
+      logoBase64: branding?.logo_base64 || null,
+      activeCircular,
+      facCount,
+      mergePreviewSnap,
+      pendingUploadsCount,
+      pendingFacCount,
+      winHandle
+    };
+  }, [winPermTick]);
+
+  // Listen for Drive OAuth2 session expiry/reconnection events
+  useEffect(() => {
+    const onDriveSessionChanged = () => setDriveSessionExpired(isDriveSessionExpired());
+    window.addEventListener(DRIVE_SESSION_EVENT, onDriveSessionChanged);
+    return () => window.removeEventListener(DRIVE_SESSION_EVENT, onDriveSessionChanged);
+  }, []);
+
+  const runBackgroundAutoSync = useCallback(async () => {
+    if (!navigator.onLine || !getAutoSyncEnabled() || isFullSyncRunning() || isDriveSessionExpired()) return;
+    const token = getSessionDriveToken();
+    if (!token) return;
+    setIsSyncingNow(true);
+    try {
+      const res = await runFullSyncCycle({
+        accessToken: token,
+        configuredFolderId: getStoredDriveFolderId() || liveBadges?.driveFolderId || undefined
+      });
+      setPeerDevices(res.peerDevices);
+      if (res.conflicts.length > 0) setConflicts(res.conflicts);
+    } catch (err: any) {
+      if (err instanceof DriveAuthExpiredError || err?.code === 'DRIVE_AUTH_EXPIRED') {
+        setDriveSessionExpired(true);
+      }
+      // pause silently until user reconnects via banner
+    } finally {
+      setIsSyncingNow(false);
+    }
+  }, [liveBadges?.driveFolderId]);
+
+  // 1-tap reconnect handler from top expired-session banner -> opens GIS popup -> auto-resumes sync!
+  const handleReconnectGoogleDrive = async () => {
+    const clientId = getStoredGoogleClientId();
+    if (!clientId) {
+      handleNavigate('sync');
+      showToast('Vui lòng nhập Google Client ID trong Tab Đồng bộ & Sao lưu để kết nối lại!');
+      return;
+    }
+    setReconnectingDrive(true);
+    try {
+      const resp = await requestGoogleDriveAccessToken(clientId, '');
+      setSessionDriveToken(resp.access_token, resp.expires_in);
+      setDriveSessionExpired(false);
+      showToast('Đã kết nối lại Google Drive — Đang tự động chạy tiếp đồng bộ...');
+      setIsSyncingNow(true);
+      try {
+        const res = await runFullSyncCycle({
+          accessToken: resp.access_token,
+          configuredFolderId: getStoredDriveFolderId() || liveBadges?.driveFolderId || undefined
+        });
+        setPeerDevices(res.peerDevices);
+        if (res.conflicts.length > 0) setConflicts(res.conflicts);
+        showToast(`Đồng bộ tiếp thành công (${res.deviceFileName})!`);
+      } finally {
+        setIsSyncingNow(false);
+      }
+    } catch (err: any) {
+      showToast(err?.message || 'Chưa kết nối lại được Google Drive.');
+    } finally {
+      setReconnectingDrive(false);
+    }
+  };
+
+  // Auto-sync triggers: (1) app open online, (2) back online, (3) 8s debounce after edits, (4) every 5 minutes
+  useEffect(() => {
+    if (bootstrapping || !isOnline) return;
+    const t = window.setTimeout(() => void runBackgroundAutoSync(), 1500);
+    return () => window.clearTimeout(t);
+  }, [bootstrapping, isOnline, runBackgroundAutoSync]);
+
+  useEffect(() => {
+    if (bootstrapping || !isOnline) return;
+    const pendingTotal = (liveBadges?.pendingUploadsCount || 0) + (liveBadges?.pendingFacCount || 0);
+    if (pendingTotal === 0) return;
+    const debounce = window.setTimeout(() => void runBackgroundAutoSync(), 8000);
+    return () => window.clearTimeout(debounce);
+  }, [bootstrapping, isOnline, liveBadges?.pendingUploadsCount, liveBadges?.pendingFacCount, runBackgroundAutoSync]);
+
+  useEffect(() => {
+    if (bootstrapping) return;
+    const interval = window.setInterval(() => {
+      if (navigator.onLine) void runBackgroundAutoSync();
+    }, 5 * 60 * 1000);
+    return () => window.clearInterval(interval);
+  }, [bootstrapping, runBackgroundAutoSync]);
+
+  // Safe Close Guard (beforeunload): warn when unsaved form, syncing, or pending uploads exist
+  useEffect(() => {
+    const shouldBlock =
+      hasUnsavedChanges ||
+      isSyncingNow ||
+      (liveBadges?.pendingUploadsCount || 0) > 0 ||
+      ((liveBadges?.pendingFacCount || 0) > 0 && Boolean(getSessionDriveToken()));
+    if (!shouldBlock) return;
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, [hasUnsavedChanges, isSyncingNow, liveBadges?.pendingUploadsCount, liveBadges?.pendingFacCount]);
+
+  // "Đồng bộ & Đóng an toàn" workflow (Requirement #5)
+  const handleSafeSyncAndClose = async () => {
+    const token = getSessionDriveToken();
+    setSafeCloseModal({
+      stage: 'syncing',
+      message: 'Đang đồng bộ dữ liệu & tài liệu lên Google Drive — Vui lòng chưa tắt máy...'
+    });
+    try {
+      if (hasUnsavedChanges && activeSaveHandlerRef.current) {
+        await activeSaveHandlerRef.current();
+      }
+      if (token && navigator.onLine) {
+        setIsSyncingNow(true);
+        const res = await runFullSyncCycle({
+          accessToken: token,
+          configuredFolderId: getStoredDriveFolderId() || liveBadges?.driveFolderId || undefined,
+          onStatus: (msg) => setSafeCloseModal({ stage: 'syncing', message: msg })
+        });
+        setPeerDevices(res.peerDevices);
+        if (res.conflicts.length > 0) setConflicts(res.conflicts);
+      }
+      setSafeCloseModal({
+        stage: 'done',
+        message: token && navigator.onLine
+          ? 'Đã đồng bộ hoàn tất 100% lên Google Drive & ổ cứng — Bạn có thể đóng ứng dụng và tắt máy an toàn!'
+          : 'Dữ liệu đã được lưu an toàn trong IndexedDB trên máy (chưa kết nối Google Drive/Internet) — Bạn có thể đóng ứng dụng an toàn!'
+      });
+      // Attempt to auto-close installed PWA window
+      window.setTimeout(() => {
+        try {
+          window.close();
+        } catch {
+          // browsers block window.close() on normal tabs; green confirmation remains visible
+        }
+      }, 900);
+    } catch (err: any) {
+      setSafeCloseModal({
+        stage: 'error',
+        message: `Chưa thể hoàn tất đồng bộ: ${err?.message || 'Kiểm tra kết nối Internet / Token Drive'}. Vui lòng thử lại trước khi tắt máy.`
+      });
+    } finally {
+      setIsSyncingNow(false);
+    }
+  };
+
+  const handleConfirmTestMerge = async () => {
+    await db.import_snapshots.delete('merge_preview_snapshot');
+    showToast('Đã xác nhận giữ kết quả gộp trường dữ liệu lõi!');
+  };
+
+  const handleRollbackTestMerge = async () => {
+    const snap = await db.import_snapshots.get('merge_preview_snapshot');
+    if (!snap) return;
+    const parsed = JSON.parse(snap.snapshot_json);
+    await db.transaction(
+      'rw',
+      [db.field_registry, db.facilities, db.species, db.management_units, db.documents, db.import_snapshots],
+      async () => {
+        if (parsed.field_registry) {
+          await db.field_registry.clear();
+          await db.field_registry.bulkPut(parsed.field_registry);
+        }
+        if (parsed.facilities) {
+          await db.facilities.clear();
+          await db.facilities.bulkPut(parsed.facilities);
+        }
+        if (parsed.species) {
+          await db.species.clear();
+          await db.species.bulkPut(parsed.species);
+        }
+        if (parsed.management_units) {
+          await db.management_units.clear();
+          await db.management_units.bulkPut(parsed.management_units);
+        }
+        if (parsed.documents) {
+          await db.documents.clear();
+          await db.documents.bulkPut(parsed.documents);
+        }
+        await db.import_snapshots.delete('merge_preview_snapshot');
+      }
+    );
+    showToast('Đã phục hồi nguyên trạng 100% trước khi Thử gộp!');
+  };
+
+  // Auto-maintain S_best snapshot whenever operational data grows or stays healthy
+  useEffect(() => {
+    if (bootstrapping) return;
+    if ((liveBadges?.facCount || 0) > 0) {
+      void updateSBestSnapshotIfBetter();
+    }
+  }, [bootstrapping, liveBadges?.facCount]);
+
+  // Auto-check legal_registry.json once per 24h when opening app online
+  useEffect(() => {
+    if (bootstrapping || !isOnline || !shouldRunScheduledLegalCheck()) return;
+    const t = window.setTimeout(() => {
+      void checkLegalRegistryUpdates().catch(() => {
+        // silent offline/network fallback
+      });
+    }, 3000);
+    return () => window.clearTimeout(t);
+  }, [bootstrapping, isOnline]);
+
+  // Proactive Legal Alerts (PENDING_REVIEW proposals or PENDING_EFFECTIVE within 30 days)
+  const legalBannerAlerts = useLiveQuery(async () => {
+    if (bootstrapping) return [];
+    return getLegalBannerAlerts();
+  }, [bootstrapping, liveBadges?.facCount]) || [];
+
+  // Live Notification Center (5 automatic triggers)
+  const notifications = useLiveQuery(
+    async () => {
+      if (bootstrapping) return [];
+      return computeAppNotifications(storageStatus.usageBytes, storageStatus.quotaBytes);
+    },
+    [bootstrapping, storageStatus.usageBytes, storageStatus.quotaBytes, notifTick, liveBadges?.openWarnings, liveBadges?.facCount]
+  ) || [];
+
+  const sBestMeta = getSBestMeta();
+  const showSBestRecovery =
+    !bootstrapping &&
+    liveBadges !== undefined &&
+    liveBadges.facCount === 0 &&
+    Boolean(sBestMeta && sBestMeta.facilitiesCount > 0);
+
+  const handleRestoreFromSBest = async () => {
+    if (
+      !window.confirm(
+        `Khôi phục dữ liệu từ bản dự phòng S_best (${sBestMeta?.facilitiesCount || 0} cơ sở, lưu lúc ${formatDateTimeVN(
+          sBestMeta?.savedAt
+        )})?`
+      )
+    ) {
+      return;
+    }
+    setRestoringSBest(true);
+    try {
+      const restored = await restoreFromSBest();
+      showToast(`Đã khôi phục thành công ${restored} cơ sở từ bản dự phòng S_best!`);
+    } catch (err: any) {
+      showToast(err?.message || 'Lỗi khôi phục từ S_best');
+    } finally {
+      setRestoringSBest(false);
+    }
+  };
+
+  useEffect(() => {
+    if (liveBadges?.appName) {
+      document.title = liveBadges.appName;
+    }
+  }, [liveBadges?.appName]);
+
+  const registerSaveHandler = useCallback((fn: (() => Promise<void>) | null) => {
+    activeSaveHandlerRef.current = fn;
+  }, []);
+
+  const handleNavigate = useCallback(
+    (mod: ModuleId, preset?: Record<string, string>) => {
+      const go = () => {
+        setHasUnsavedChanges(false);
+        if (preset) setFacilityPreset(preset);
+        setActiveModule(mod);
+        setMobileMenuOpen(false);
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      };
+      if (hasUnsavedChanges) {
+        setPendingNavAction(() => go);
+        return;
+      }
+      go();
+    },
+    [hasUnsavedChanges]
+  );
+
+  const handleOpenFacility = useCallback(
+    (facilityId: string) => {
+      const go = () => {
+        setHasUnsavedChanges(false);
+        setFocusFacilityId(facilityId);
+        setActiveModule('facilities');
+        setMobileMenuOpen(false);
+      };
+      if (hasUnsavedChanges) {
+        setPendingNavAction(() => go);
+        return;
+      }
+      go();
+    },
+    [hasUnsavedChanges]
+  );
+
+  const handleLoadSample = useCallback(async () => {
+    setLoadingSample(true);
+    try {
+      const counts = await loadSampleTestingData();
+      const updatedStorage = await initStoragePersistence();
+      setStorageStatus(updatedStorage);
+      showToast(
+        `Đã nạp dữ liệu mẫu: ${counts.facilities} cơ sở, ${counts.species} loài, ${counts.transactions} giao dịch, ${counts.violations} vi phạm!`
+      );
+    } catch (err: any) {
+      showToast(err?.message || 'Không thể nạp dữ liệu mẫu kiểm thử');
+    } finally {
+      setLoadingSample(false);
+    }
+  }, [showToast]);
+
+  const handleInstallPWA = useCallback(async () => {
+    if (!installPromptEvent) return;
+    installPromptEvent.prompt();
+    await installPromptEvent.userChoice;
+    setInstallPromptEvent(null);
+  }, [installPromptEvent]);
+
+  const dynamicModules = MODULES.map((m) =>
+    m.id === 'species'
+      ? { ...m, subtitle: `Phân loại ${liveBadges?.activeCircular || 'TT 85/2025'} & CITES` }
+      : m
+  );
+  const currentModMeta = dynamicModules.find((m) => m.id === activeModule) || dynamicModules[0];
+  const mobileQuickIds: ModuleId[] = ['dashboard', 'facilities', 'inventory', 'sync'];
+
+  return (
+    <div className="min-h-screen flex flex-col md:flex-row bg-[#f6faf6] text-slate-800 pb-16 md:pb-0">
+      {/* Desktop & Tablet Responsive Sidebar */}
+      <aside
+        className={`hidden md:flex flex-col shrink-0 bg-white border-r border-forest-200 sticky top-0 h-screen transition-all duration-200 ${
+          sidebarCollapsed ? 'w-20' : 'w-64'
+        }`}
+      >
+        <div className="h-14 px-3.5 border-b border-forest-200 flex items-center gap-2.5">
+          {liveBadges?.logoBase64 ? (
+            <img
+              src={liveBadges.logoBase64}
+              alt="Logo"
+              className="w-9 h-9 rounded-lg object-cover border border-forest-200 shrink-0 bg-white"
+            />
+          ) : (
+            <div className="w-9 h-9 rounded-lg bg-forest-600 text-white grid place-items-center shrink-0 shadow-sm">
+              <Trees className="w-5 h-5" />
+            </div>
+          )}
+          {!sidebarCollapsed && (
+            <div className="min-w-0 flex-1">
+              <div className="font-semibold text-forest-900 text-sm leading-tight truncate">
+                {liveBadges?.appName || 'QL Cơ sở nuôi ĐVHD'}
+              </div>
+              <div className="text-[11px] text-slate-500 truncate">
+                {liveBadges?.appSubtitle || 'Offline-first · Kiểm lâm VN'}
+              </div>
+            </div>
+          )}
+        </div>
+
+        <nav className="flex-1 overflow-y-auto p-2.5 space-y-1 scroll-thin">
+          {dynamicModules.map((m) => {
+            const Icon = m.icon;
+            const isActive = m.id === activeModule;
+            const badge =
+              m.id === 'audit' && (liveBadges?.openWarnings || 0) > 0
+                ? liveBadges?.openWarnings
+                : m.id === 'sync' && conflicts.length > 0
+                  ? conflicts.length
+                  : 0;
+
+            return (
+              <button
+                key={m.id}
+                onClick={() => handleNavigate(m.id)}
+                title={sidebarCollapsed ? m.label : undefined}
+                className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-left transition relative ${
+                  isActive
+                    ? 'bg-forest-600 text-white shadow-sm'
+                    : 'text-slate-700 hover:bg-forest-50 hover:text-forest-900'
+                }`}
+              >
+                <Icon className={`w-5 h-5 shrink-0 ${isActive ? 'text-white' : 'text-forest-600'}`} />
+                {!sidebarCollapsed && (
+                  <div className="min-w-0 flex-1">
+                    <div className="text-sm font-medium leading-tight truncate">{m.label}</div>
+                    <div
+                      className={`text-[11px] leading-tight truncate mt-0.5 ${
+                        isActive ? 'text-forest-100' : 'text-slate-400'
+                      }`}
+                    >
+                      {m.subtitle}
+                    </div>
+                  </div>
+                )}
+                {badge ? (
+                  <span
+                    className={`text-[11px] font-semibold rounded-full px-1.5 py-0.5 ${
+                      sidebarCollapsed ? 'absolute top-1 right-1' : ''
+                    } ${
+                      m.id === 'sync'
+                        ? 'bg-amber-500 text-white'
+                        : isActive
+                          ? 'bg-white text-forest-800'
+                          : 'bg-amber-100 text-amber-800'
+                    }`}
+                  >
+                    {badge}
+                  </span>
+                ) : null}
+              </button>
+            );
+          })}
+        </nav>
+
+        <div className="p-2.5 border-t border-forest-200 flex items-center justify-between text-xs text-slate-500">
+          {!sidebarCollapsed && (
+            <span className="inline-flex items-center gap-1 text-forest-700 font-medium">
+              <ShieldCheck className="w-4 h-4" />
+              {storageStatus.persisted ? 'IndexedDB được bảo vệ' : 'Lưu trữ cục bộ'}
+            </span>
+          )}
+          <button
+            onClick={() => setSidebarCollapsed(!sidebarCollapsed)}
+            className="w-8 h-8 grid place-items-center rounded-lg hover:bg-forest-50 text-forest-800 ml-auto"
+            title={sidebarCollapsed ? 'Mở rộng thanh bên' : 'Thu gọn thanh bên'}
+          >
+            {sidebarCollapsed ? <PanelLeftOpen className="w-4 h-4" /> : <PanelLeftClose className="w-4 h-4" />}
+          </button>
+        </div>
+      </aside>
+
+      {/* Main Content Area */}
+      <div className="flex-1 min-w-0 flex flex-col">
+        {/* Sticky Top Header */}
+        <header className="sticky top-0 z-30 bg-white/95 backdrop-blur border-b border-forest-200">
+          <div className="max-w-[1440px] mx-auto px-3 md:px-6 h-14 flex items-center gap-3">
+            {liveBadges?.logoBase64 ? (
+              <img
+                src={liveBadges.logoBase64}
+                alt="Logo"
+                className="md:hidden w-9 h-9 rounded-lg object-cover border border-forest-200 shrink-0 bg-white"
+              />
+            ) : (
+              <div className="md:hidden w-9 h-9 rounded-lg bg-forest-600 text-white grid place-items-center shrink-0">
+                <Trees className="w-5 h-5" />
+              </div>
+            )}
+            <div className="min-w-0">
+              <div className="font-semibold text-forest-900 leading-tight truncate text-sm sm:text-base">
+                {currentModMeta.label}
+              </div>
+              <div className="text-xs text-slate-500 leading-tight truncate hidden sm:block">
+                {liveBadges?.appName || 'Quản lý cơ sở nuôi động vật hoang dã'} · {currentModMeta.subtitle}
+              </div>
+            </div>
+
+            <div className="ml-auto flex items-center gap-1.5 sm:gap-2">
+              {/* Live Sync Status Pill */}
+              <button
+                type="button"
+                onClick={() => handleNavigate('sync')}
+                className={`hidden md:inline-flex items-center gap-1.5 text-xs font-medium px-2.5 py-1.5 rounded-full border transition ${
+                  isSyncingNow
+                    ? 'bg-sky-50 text-sky-800 border-sky-300'
+                    : (liveBadges?.pendingUploadsCount || 0) > 0
+                      ? 'bg-amber-50 text-amber-800 border-amber-300'
+                      : isOnline
+                        ? 'bg-forest-50 text-forest-800 border-forest-200'
+                        : 'bg-slate-100 text-slate-700 border-slate-300'
+                }`}
+                title="Mở trang Đồng bộ & Sao lưu"
+              >
+                {isSyncingNow ? (
+                  <>
+                    <RefreshCw className="w-3.5 h-3.5 animate-spin" /> Đang đồng bộ...
+                  </>
+                ) : (liveBadges?.pendingUploadsCount || 0) > 0 ? (
+                  <>Chờ đồng bộ ({liveBadges?.pendingUploadsCount} file)</>
+                ) : !isOnline ? (
+                  <>
+                    <WifiOff className="w-3.5 h-3.5" /> Đang Offline
+                  </>
+                ) : liveBadges?.lastSyncedAt ? (
+                  <>
+                    <Wifi className="w-3.5 h-3.5" /> Đã đồng bộ lúc {formatDateTimeVN(liveBadges.lastSyncedAt).slice(-5)}
+                  </>
+                ) : (
+                  <>
+                    <Wifi className="w-3.5 h-3.5" /> Online
+                  </>
+                )}
+              </button>
+
+              {/* Nút nổi bật "Đồng bộ & Đóng an toàn" */}
+              <button
+                type="button"
+                onClick={handleSafeSyncAndClose}
+                className="h-9 px-2.5 sm:px-3 rounded-full bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold inline-flex items-center gap-1.5 shadow-sm"
+                title="Đồng bộ toàn bộ dữ liệu & tài liệu lên Drive rồi đóng ứng dụng an toàn"
+              >
+                <ShieldCheck className="w-4 h-4" />
+                <span className="hidden lg:inline">Đồng bộ &amp; Đóng an toàn</span>
+              </button>
+
+              {/* Trung tâm Thông báo 🔔 */}
+              <button
+                onClick={() => setNotifOpen(true)}
+                className={`relative h-9 px-2.5 rounded-full border flex items-center gap-1.5 text-xs font-semibold transition ${
+                  notifications.length > 0
+                    ? 'bg-amber-50 border-amber-300 text-amber-800 hover:bg-amber-100'
+                    : 'bg-white border-forest-200 text-forest-700 hover:bg-forest-50'
+                }`}
+                title="Trung tâm Thông báo"
+                aria-label="Trung tâm Thông báo"
+              >
+                <Bell className={`w-4 h-4 ${notifications.length > 0 ? 'text-amber-600' : ''}`} />
+                <span className="hidden sm:inline">Thông báo</span>
+                {notifications.length > 0 && (
+                  <span className="min-w-[20px] h-5 px-1.5 rounded-full bg-red-600 text-white text-[11px] font-bold grid place-items-center">
+                    {notifications.length}
+                  </span>
+                )}
+              </button>
+
+              <button
+                onClick={() => setHelpOpen(true)}
+                className="w-9 h-9 grid place-items-center rounded-full border border-forest-200 text-forest-700 hover:bg-forest-50 transition"
+                title="Hướng dẫn sử dụng"
+                aria-label="Hướng dẫn sử dụng"
+              >
+                <HelpCircle className="w-5 h-5" />
+              </button>
+            </div>
+          </div>
+        </header>
+
+        <main className="flex-1 max-w-[1440px] w-full mx-auto px-3 md:px-6 py-4 md:py-5">
+          {/* Banner 1 chạm kết nối lại khi phiên Google Drive OAuth2 hết hạn (thay cho lỗi thô Drive API 401) */}
+          {driveSessionExpired && (
+            <div className="mb-4 p-3 rounded-xl bg-amber-50 border border-amber-400 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-950 shadow-sm">
+              <span className="font-semibold flex items-center gap-1.5">
+                <AlertOctagon className="w-4 h-4 text-amber-600 shrink-0" />
+                Phiên Google Drive đã hết hạn — Bấm để kết nối lại (đồng bộ tự động sẽ tiếp tục ngay sau khi đăng nhập)
+              </span>
+              <button
+                type="button"
+                disabled={reconnectingDrive}
+                onClick={handleReconnectGoogleDrive}
+                className="h-8 px-3.5 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:bg-slate-400 text-white font-semibold"
+              >
+                {reconnectingDrive ? 'Đang mở Google...' : 'Kết nối lại Google Drive'}
+              </button>
+            </div>
+          )}
+
+          {/* Banner thông báo chủ động khi có văn bản pháp lý mới hoặc sắp có hiệu lực trong 30 ngày */}
+          {!legalBannerDismissed && legalBannerAlerts.length > 0 && (
+            <div className="mb-4 p-3 rounded-xl bg-indigo-50 border border-indigo-300 flex flex-wrap items-center justify-between gap-2 text-xs text-indigo-950 shadow-sm">
+              <div className="space-y-0.5 flex-1 min-w-[220px]">
+                <div className="font-semibold text-indigo-900">
+                  ⚖️ Thông báo cập nhật Pháp lý ({legalBannerAlerts.length}):
+                </div>
+                <div className="text-indigo-800">{legalBannerAlerts[0].message}</div>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAuditInitialSubTab('legal');
+                    handleNavigate('audit');
+                  }}
+                  className="h-8 px-3 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-semibold"
+                >
+                  Rà soát tác động
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setLegalBannerDismissed(true)}
+                  className="w-8 h-8 grid place-items-center rounded-lg hover:bg-indigo-100 text-indigo-700"
+                  title="Thu gọn tạm thời"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Banner 1 chạm cấp lại quyền thư mục ổ cứng Windows sau khi khởi động lại trình duyệt */}
+          {liveBadges?.winHandle?.handle && liveBadges.winHandle.permissionState === 'prompt' && (
+            <div className="mb-4 p-3 rounded-xl bg-sky-50 border border-sky-300 flex flex-wrap items-center justify-between gap-2 text-xs text-sky-950">
+              <span>
+                💻 Thư mục ổ cứng Windows <b>{liveBadges.winHandle.folderName}</b> cần cấp lại quyền truy cập sau khi khởi động lại trình duyệt để tiếp tục đồng bộ ảnh &amp; tài liệu Offline.
+              </span>
+              <button
+                type="button"
+                onClick={async () => {
+                  const ok = await requestWindowsHandlePermission(liveBadges.winHandle?.handle);
+                  setWinPermTick((t) => t + 1);
+                  showToast(ok ? 'Đã cấp lại quyền thư mục ổ cứng Windows!' : 'Chưa được cấp quyền thư mục.');
+                }}
+                className="h-8 px-3 rounded-lg bg-sky-600 hover:bg-sky-700 text-white font-semibold"
+              >
+                Cấp lại quyền (1 chạm)
+              </button>
+            </div>
+          )}
+
+          {/* Cảnh báo đỏ khi mở 2 tab cùng lúc và tab khác vừa lưu */}
+          {otherTabSaved && (
+            <div className="mb-4 p-3.5 rounded-xl bg-red-600 text-white shadow-md flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 text-sm">
+                <AlertOctagon className="w-5 h-5 shrink-0" />
+                <div>
+                  <div className="font-semibold">
+                    Cảnh báo ghi đè dữ liệu (Mở nhiều tab cùng lúc)!
+                  </div>
+                  <div className="text-xs text-red-100">
+                    Một tab trình duyệt khác vừa lưu thay đổi vào bảng <b>{otherTabSaved.table}</b> lúc{' '}
+                    {formatDateTimeVN(otherTabSaved.at)}. Hãy tải lại trang để lấy dữ liệu mới nhất trước khi chỉnh sửa.
+                  </div>
+                </div>
+              </div>
+              <button
+                onClick={() => window.location.reload()}
+                className="h-9 px-3.5 rounded-lg bg-white text-red-700 hover:bg-red-50 text-xs font-semibold flex items-center gap-1.5 shrink-0"
+              >
+                <RefreshCw className="w-4 h-4" /> Tải lại dữ liệu mới
+              </button>
+            </div>
+          )}
+
+          {/* Thanh trạng thái nổi bật khi đang ở chế độ Thử gộp (Test Merge) */}
+          {liveBadges?.mergePreviewSnap && (
+            <div className="mb-4 p-3.5 rounded-xl bg-blue-50 border-2 border-blue-400 text-blue-950 shadow-sm flex flex-wrap items-center justify-between gap-3">
+              <div className="text-xs sm:text-sm">
+                <div className="font-semibold">
+                  Đang ở chế độ Thử gộp trường dữ liệu lõi ({liveBadges.mergePreviewSnap.file_name})
+                </div>
+                <div className="text-xs text-blue-800">
+                  Hãy kiểm tra thực tế trên bảng Cơ sở nuôi, Bộ lọc và Báo cáo. Bạn có thể giữ kết quả gộp hoặc phục hồi nguyên trạng 100% về như cũ.
+                </div>
+              </div>
+              <div className="flex flex-wrap gap-2 shrink-0">
+                <button
+                  onClick={handleRollbackTestMerge}
+                  className="h-9 px-3.5 rounded-lg border border-red-300 bg-white hover:bg-red-50 text-red-700 text-xs font-semibold flex items-center gap-1.5"
+                >
+                  <RotateCcw className="w-4 h-4" /> Phục hồi về như cũ
+                </button>
+                <button
+                  onClick={handleConfirmTestMerge}
+                  className="h-9 px-4 rounded-lg bg-forest-600 hover:bg-forest-700 text-white text-xs font-semibold"
+                >
+                  Xác nhận giữ kết quả gộp
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Cảnh báo kho dữ liệu chính trống bất thường -> Khôi phục S_best */}
+          {showSBestRecovery && (
+            <div className="mb-4 p-3.5 rounded-xl bg-amber-50 border-2 border-amber-400 text-amber-950 shadow-sm flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 text-sm">
+                <RotateCcw className="w-5 h-5 text-amber-700 shrink-0" />
+                <div>
+                  <div className="font-semibold">
+                    Phát hiện kho dữ liệu chính đang trống bất thường!
+                  </div>
+                  <div className="text-xs text-amber-800">
+                    Hệ thống tìm thấy bản dự phòng tốt nhất (<b>S_best</b>) gồm <b>{sBestMeta?.facilitiesCount}</b> cơ sở
+                    &amp; <b>{sBestMeta?.speciesCount}</b> loài (lưu lúc {formatDateTimeVN(sBestMeta?.savedAt)}).
+                  </div>
+                </div>
+              </div>
+              <button
+                onClick={handleRestoreFromSBest}
+                disabled={restoringSBest}
+                className="h-9 px-4 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold flex items-center gap-1.5 shrink-0"
+              >
+                <RotateCcw className="w-4 h-4" /> {restoringSBest ? 'Đang khôi phục...' : 'Khôi phục ngay từ S_best'}
+              </button>
+            </div>
+          )}
+
+          {bootstrapping ? (
+            <div className="bg-white rounded-xl border border-forest-200 p-8 text-center text-sm text-slate-600">
+              Đang khởi tạo IndexedDB và nạp cấu hình Field Registry + Danh mục loài pháp lý...
+            </div>
+          ) : (
+            <>
+              {activeModule === 'dashboard' && (
+                <DashboardModule
+                  onNavigate={handleNavigate}
+                  onLoadSample={handleLoadSample}
+                  loadingSample={loadingSample}
+                />
+              )}
+              {activeModule === 'facilities' && (
+                <FacilitiesModule
+                  presetFilter={facilityPreset}
+                  focusFacilityId={focusFacilityId}
+                  onClearPreset={() => {
+                    setFacilityPreset(null);
+                    setFocusFacilityId(null);
+                  }}
+                  onDirtyChange={setHasUnsavedChanges}
+                  registerSaveHandler={registerSaveHandler}
+                  showToast={showToast}
+                />
+              )}
+              {activeModule === 'inventory' && <InventoryModule showToast={showToast} />}
+              {activeModule === 'species' && (
+                <SpeciesModule
+                  onOpenLegalUpdates={() => {
+                    setAuditInitialSubTab('legal');
+                    handleNavigate('audit');
+                  }}
+                  showToast={showToast}
+                />
+              )}
+              {activeModule === 'reports' && (
+                <ReportsModule onOpenFacility={handleOpenFacility} showToast={showToast} />
+              )}
+              {activeModule === 'excel' && <ExcelModule showToast={showToast} />}
+              {activeModule === 'audit' && (
+                <AuditRegistryModule
+                  onOpenFacility={handleOpenFacility}
+                  onNavigate={handleNavigate}
+                  initialSubTab={auditInitialSubTab}
+                  showToast={showToast}
+                />
+              )}
+              {activeModule === 'sync' && (
+                <SyncBackupModule
+                  storageStatus={storageStatus}
+                  onLoadSample={handleLoadSample}
+                  loadingSample={loadingSample}
+                  installPromptEvent={installPromptEvent}
+                  onInstallPWA={handleInstallPWA}
+                  conflicts={conflicts}
+                  setConflicts={setConflicts}
+                  peerDevices={peerDevices}
+                  setPeerDevices={setPeerDevices}
+                  onSafeSyncAndClose={handleSafeSyncAndClose}
+                  showToast={showToast}
+                />
+              )}
+            </>
+          )}
+        </main>
+      </div>
+
+      {/* Mobile Bottom Navigation Bar */}
+      <nav className="md:hidden fixed bottom-0 inset-x-0 z-40 bg-white border-t border-forest-200 grid grid-cols-5">
+        {mobileQuickIds.map((id) => {
+          const item = MODULES.find((m) => m.id === id)!;
+          const Icon = item.icon;
+          const active = activeModule === id && !mobileMenuOpen;
+          return (
+            <button
+              key={id}
+              onClick={() => handleNavigate(id)}
+              className={`py-2 flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium relative ${
+                active ? 'text-forest-700 bg-forest-50' : 'text-slate-500'
+              }`}
+            >
+              <Icon className="w-5 h-5" />
+              <span className="truncate max-w-[68px]">{item.shortLabel}</span>
+              {id === 'sync' && conflicts.length > 0 && (
+                <span className="absolute top-1 right-3 text-[10px] bg-amber-500 text-white rounded-full px-1.5">
+                  {conflicts.length}
+                </span>
+              )}
+            </button>
+          );
+        })}
+
+        <button
+          onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
+          className={`py-2 flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium relative ${
+            mobileMenuOpen || !mobileQuickIds.includes(activeModule)
+              ? 'text-forest-700 bg-forest-50'
+              : 'text-slate-500'
+          }`}
+        >
+          <Grid2X2 className="w-5 h-5" />
+          <span>8 Phân hệ</span>
+          {(liveBadges?.openWarnings || 0) > 0 && (
+            <span className="absolute top-1 right-2.5 w-2 h-2 rounded-full bg-amber-500" />
+          )}
+        </button>
+      </nav>
+
+      {/* Mobile All-8-Subsystems Bottom Sheet */}
+      {mobileMenuOpen && (
+        <div
+          className="md:hidden fixed inset-0 z-50 bg-black/40 flex flex-col justify-end"
+          onClick={() => setMobileMenuOpen(false)}
+        >
+          <div
+            className="bg-white rounded-t-2xl border-t border-forest-200 p-4 pb-6 space-y-3"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-forest-100 pb-2">
+              <span className="font-semibold text-forest-900 text-sm">Chọn phân hệ nghiệp vụ (8 phân hệ)</span>
+              <button
+                onClick={() => setMobileMenuOpen(false)}
+                className="w-8 h-8 grid place-items-center rounded-lg hover:bg-slate-100"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              {dynamicModules.map((m) => {
+                const Icon = m.icon;
+                const isActive = m.id === activeModule;
+                return (
+                  <button
+                    key={m.id}
+                    onClick={() => handleNavigate(m.id)}
+                    className={`p-3 rounded-xl border text-left flex items-start gap-2.5 ${
+                      isActive
+                        ? 'bg-forest-600 text-white border-forest-600'
+                        : 'bg-forest-50/50 border-forest-200 text-forest-900'
+                    }`}
+                  >
+                    <Icon className="w-5 h-5 shrink-0 mt-0.5" />
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold leading-tight">{m.label}</div>
+                      <div
+                        className={`text-[10px] leading-tight mt-0.5 truncate ${
+                          isActive ? 'text-forest-100' : 'text-slate-500'
+                        }`}
+                      >
+                        {m.subtitle}
+                      </div>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Trung tâm Thông báo Modal */}
+      {notifOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-black/45 p-3 md:p-6 flex items-start justify-end overflow-y-auto"
+          onClick={() => setNotifOpen(false)}
+        >
+          <div
+            className="w-full max-w-lg bg-white rounded-xl shadow-2xl border border-forest-200 overflow-hidden mt-12"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-4 py-3 bg-forest-100 border-b border-forest-200 flex items-center justify-between gap-2">
+              <div className="font-semibold text-forest-900 flex items-center gap-2 text-sm">
+                <Bell className="w-5 h-5 text-forest-700" />
+                Trung tâm Thông báo ({notifications.length})
+              </div>
+              <div className="flex items-center gap-1.5">
+                {notifications.length > 0 && (
+                  <button
+                    onClick={() => {
+                      dismissNotificationIds(notifications.map((n) => n.id));
+                      setNotifTick((t) => t + 1);
+                      showToast('Đã bỏ qua tất cả thông báo hiện tại!');
+                    }}
+                    className="h-7 px-2.5 rounded-md border border-forest-300 bg-white hover:bg-forest-50 text-forest-800 text-xs font-medium"
+                  >
+                    Bỏ qua tất cả thông báo
+                  </button>
+                )}
+                <button
+                  onClick={() => setNotifOpen(false)}
+                  className="w-8 h-8 grid place-items-center rounded-lg hover:bg-forest-200/60"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+            </div>
+
+            <div className="max-h-[70vh] overflow-y-auto divide-y divide-forest-100">
+              {notifications.length === 0 ? (
+                <div className="p-8 text-center text-sm text-slate-500">
+                  Hiện không có thông báo nào cần xử lý. Hệ thống tự động theo dõi hạn báo cáo định kỳ (trước 1 ngày), giấy tờ sắp hết hạn, văn bản VN/CITES đến hiệu lực, lỗi nghiêm trọng, lịch sao lưu và dung lượng IndexedDB.
+                </div>
+              ) : (
+                notifications.map((n) => (
+                  <div
+                    key={n.id}
+                    className={`p-3.5 space-y-2 ${
+                      n.severity === 'critical'
+                        ? 'bg-red-50/60'
+                        : n.severity === 'warning'
+                          ? 'bg-amber-50/50'
+                          : 'bg-white'
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="space-y-0.5">
+                        <div className="flex items-center gap-1.5">
+                          <span
+                            className={`text-[10px] font-bold uppercase px-1.5 py-0.5 rounded ${
+                              n.severity === 'critical'
+                                ? 'bg-red-600 text-white'
+                                : n.severity === 'warning'
+                                  ? 'bg-amber-500 text-white'
+                                  : 'bg-sky-600 text-white'
+                            }`}
+                          >
+                            {n.severity === 'critical' ? 'Nghiêm trọng' : n.severity === 'warning' ? 'Cảnh báo' : 'Nhắc việc'}
+                          </span>
+                          <span className="font-semibold text-slate-900 text-sm">{n.title}</span>
+                        </div>
+                        <p className="text-xs text-slate-600">{n.message}</p>
+                      </div>
+                    </div>
+                    <div className="flex items-center justify-end gap-2">
+                      <button
+                        onClick={() => {
+                          setNotifOpen(false);
+                          if (n.targetFacilityId) {
+                            handleOpenFacility(n.targetFacilityId);
+                          } else {
+                            handleNavigate(n.targetModule);
+                          }
+                        }}
+                        className="h-7 px-2.5 rounded-md bg-forest-600 hover:bg-forest-700 text-white text-xs font-medium inline-flex items-center gap-1"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5" /> Mở hồ sơ / mục liên quan
+                      </button>
+                      <button
+                        onClick={() => {
+                          dismissNotificationIds([n.id]);
+                          setNotifTick((t) => t + 1);
+                        }}
+                        className="h-7 px-2.5 rounded-md border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-medium"
+                      >
+                        Bỏ qua
+                      </button>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Help / Hướng dẫn Modal (triggered by ? icon in top bar) */}
+      {helpOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-black/50 p-3 md:p-6 grid place-items-center overflow-y-auto"
+          onClick={() => setHelpOpen(false)}
+        >
+          <div
+            className="w-full max-w-3xl bg-white rounded-xl shadow-2xl border border-forest-200 overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-4 py-3 bg-forest-100 border-b border-forest-200 flex items-center justify-between">
+              <div className="font-semibold text-forest-900 flex items-center gap-2">
+                <HelpCircle className="w-5 h-5 text-forest-700" /> Hướng dẫn sử dụng ứng dụng
+              </div>
+              <button
+                onClick={() => setHelpOpen(false)}
+                className="w-8 h-8 grid place-items-center rounded-lg hover:bg-forest-200/60"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div className="p-4 space-y-3 text-sm text-slate-700 max-h-[76vh] overflow-y-auto">
+              <div className="p-3 rounded-lg bg-forest-50 border border-forest-200">
+                <div className="font-semibold text-forest-900 mb-1">1. Cài đặt PWA đa thiết bị &amp; Bảo vệ dữ liệu Offline</div>
+                <ul className="text-xs text-slate-600 list-disc pl-4 space-y-1">
+                  <li>Mở ứng dụng trên Chrome/Edge (Windows, Android) hoặc Safari (iOS) rồi chọn <b>Cài đặt ứng dụng / Thêm vào màn hình chính</b> để chạy hoàn toàn Offline.</li>
+                  <li>Dữ liệu lưu trong IndexedDB với <code>navigator.storage.persist()</code>, tự chụp bản dự phòng tốt nhất <b>S_best</b>, cảnh báo đỏ khi mở 2 tab cùng lúc và nhắc khi rời khỏi hồ sơ chưa lưu.</li>
+                  <li>Ngày tháng thống nhất chuẩn <code>dd-mm-yyyy</code>; chuông <b>Thông báo 🔔</b> trên thanh tiêu đề tự nhắc hạn báo cáo định kỳ trước 1 ngày, giấy tờ sắp hết hạn, văn bản VN/CITES đến hiệu lực, lỗi nghiêm trọng và lịch sao lưu.</li>
+                </ul>
+              </div>
+
+              <div className="p-3 rounded-lg bg-white border border-forest-200">
+                <div className="font-semibold text-forest-900 mb-1">2. Tổng quan (Dashboard) &amp; Biểu đồ tùy chỉnh</div>
+                <p className="text-xs text-slate-600">
+                  Theo dõi KPI <b>Đã cấp mã / Tổng số</b> (cơ sở nuôi loài CITES hoặc Phụ lục Việt Nam), 2 biểu đồ tách riêng <b>Phân loại Việt Nam</b> &amp; <b>Phân loại CITES</b>, thống kê <b>Đơn vị quản lý</b> (kèm số xã/phường) và <b>Mục đích nuôi</b>. Bấm nút <b>Chỉnh sửa</b> trên từng biểu đồ để đổi tên và tích chọn nhóm dữ liệu hiển thị.
+                </p>
+              </div>
+
+              <div className="p-3 rounded-lg bg-white border border-forest-200">
+                <div className="font-semibold text-forest-900 mb-1">3. Cơ sở nuôi, Bộ lọc thẻ chip, 5 mẫu cột &amp; Bản đồ độc lập</div>
+                <ul className="text-xs text-slate-600 list-disc pl-4 space-y-1">
+                  <li>Thanh tìm kiếm tự gợi ý chi tiết mọi trường lõi tạo thành <b>thẻ lọc (filter chips)</b> dùng chung cho cả Bảng và Bản đồ.</li>
+                  <li>Cơ sở nuôi nhiều loài hiển thị mỗi loài 1 dòng và <b>gộp ô (rowSpan)</b> thông tin chung của cơ sở. Hỗ trợ đổi tên, thêm/bớt, đổi vị trí cột cho <b>5 mẫu cột</b> và nút <b>Xuất Excel</b> giữ nguyên gộp tầng &amp; gộp ô.</li>
+                  <li>Trong Hồ sơ chi tiết: tách riêng <b>Chủ sở hữu</b> &amp; <b>Người quản lý trực tiếp</b> (có ô tick copy nhanh và ô tick đổi sang chủ cũ), tách riêng <b>Giấy ĐKKD</b> &amp; <b>Mã số thuế</b>, nút <b>Chuyển mã vào lịch sử</b>, nút <b>Xem</b> tải ảnh/file lên Drive, và click tên loài để sửa đồng bộ về Danh mục loài.</li>
+                  <li>Chế độ Bản đồ hỗ trợ <b>Xuất bản đồ HTML độc lập</b> (mở offline), <b>Xuất KML (Google Earth)</b> và danh sách cơ sở thiếu/sai tọa độ.</li>
+                </ul>
+              </div>
+
+              <div className="p-3 rounded-lg bg-white border border-forest-200">
+                <div className="font-semibold text-forest-900 mb-1">4. Tồn kho &amp; Biến động đàn (4 góc nhìn)</div>
+                <p className="text-xs text-slate-600">
+                  Bấm <b>Ghi giao dịch mới</b> với 1 bảng gộp duy nhất gồm 5 loại biến động (<i>Mua bán, Vận chuyển nội bộ, Giao cứu hộ, Sinh sản, Chết</i>), ô tìm gợi ý Cơ sở tăng/giảm, số lượng 5 nhóm tồn kho và đính kèm bảng kê. Hỗ trợ sửa/xóa giao dịch (cảnh báo tồn kho âm) và 4 góc nhìn: <b>Danh sách giao dịch</b>, <b>Thống kê kỳ</b>, <b>Sổ biến động</b> và <b>Biểu đồ</b>.
+                </p>
+              </div>
+
+              <div className="p-3 rounded-lg bg-white border border-forest-200">
+                <div className="font-semibold text-forest-900 mb-1">5. Danh mục loài &amp; Rà soát loài nuôi</div>
+                <p className="text-xs text-slate-600">
+                  Tự động cập nhật số hiệu Thông tư Việt Nam đang có hiệu lực, tách cột <b>Phân loại VN</b> &amp; <b>CITES</b>, hỗ trợ nhập nhiều <b>Tên khác</b> &amp; <b>Tên khoa học cũ</b>. Bấm <b>Rà soát loài nuôi</b> để đối chiếu sai lệch và duyệt hàng loạt (<i>Chấp nhận tất cả / Xóa tất cả / Bỏ qua tất cả</i>); hệ thống tự khóa xóa nếu loài đang có giao dịch hoặc giấy tờ liên quan.
+                </p>
+              </div>
+
+              <div className="p-3 rounded-lg bg-white border border-forest-200">
+                <div className="font-semibold text-forest-900 mb-1">6. Xuất/Nhập Excel, Phân loại VN/CITES &amp; Cây địa danh</div>
+                <ul className="text-xs text-slate-600 list-disc pl-4 space-y-1">
+                  <li>Mục <b>Thông tin cơ sở nuôi</b>: khi nhập file Excel có cột mới chưa có trong dữ liệu lõi, hệ thống cho chọn <b>Thêm mới trường lõi</b> hoặc <b>Gộp vào trường có sẵn</b>, kèm nút <b>Hoàn tác lần nhập gần nhất</b>.</li>
+                  <li>Mục <b>Phân loại</b> (tách riêng Việt Nam &amp; CITES): có đủ 3 chức năng <i>Xuất biểu mẫu chuẩn</i>, <i>Xem và chỉnh sửa danh sách</i>, và <i>Nhập biểu mẫu</i> (văn bản có ngày hiệu lực tương lai được lưu chờ và tự thông báo khi đến ngày).</li>
+                  <li><b>Cây địa danh 3 cấp</b> cho phép thêm/sửa/xóa đủ cả cấp Tỉnh/TP, Xã/Phường và Thôn/TDP.</li>
+                </ul>
+              </div>
+
+              <div className="p-3 rounded-lg bg-white border border-forest-200">
+                <div className="font-semibold text-forest-900 mb-1">7. Báo cáo định kỳ phân tầng ngang</div>
+                <p className="text-xs text-slate-600">
+                  Mỗi báo cáo hiển thị thành 1 thẻ riêng (chỉnh sửa lịch nộp, nhập biểu mẫu Excel &amp; ánh xạ cột, lọc theo <b>Đơn vị quản lý</b>). Có <b>bảng xem trước chỉnh sửa trực tiếp</b> mà không ảnh hưởng dữ liệu gốc, sau đó xuất <b>Excel (.xlsx)</b>, <b>Word (.docx)</b> hoặc <b>PDF (.pdf)</b> giữ đúng cấu trúc phân tầng ngang: <code>A, B, C...</code> (Xã/phường) → <code>I., II., III...</code> (Thôn/TDP) → <code>1, 2, 3...</code> (Cơ sở nuôi).
+                </p>
+              </div>
+
+              <div className="p-3 rounded-lg bg-white border border-forest-200 space-y-2">
+                <div className="font-semibold text-forest-900">8. Định danh Thiết bị, Cây thư mục Drive &amp; Chế độ Offline 2 luồng</div>
+                <ul className="text-xs text-slate-600 list-disc pl-4 space-y-1.5">
+                  <li>
+                    <b>Đặt tên thiết bị phân biệt các máy:</b> Vào <b>8. Đồng bộ &amp; Sao lưu</b> đặt tên dễ nhớ cho từng máy (VD: <code>MayTinh_CoQuan</code>, <code>Laptop_CaNhan</code>, <code>DienThoai_ThucDia</code>). Mỗi máy tự lưu file đồng bộ nhẹ riêng <code>QL_DVHD/DongBo/DongBo_&lt;TenThietBi&gt;_&lt;devId&gt;.json</code> và hiển thị rõ tên + biểu tượng (💻/📟/📱) khi so sánh xung đột 2 cột.
+                  </li>
+                  <li>
+                    <b>Cây thư mục tự động trên Google Drive &amp; Ổ cứng Windows:</b> Ảnh (nén ≤ 2000px) và PDF được đẩy nhị phân riêng theo đúng phân cấp <code>QL_DVHD/HoSo/&lt;Đơn vị quản lý&gt;/&lt;Tên cơ sở - Loài nuôi&gt;/&lt;Loại giấy tờ&gt;/&lt;Số giấy tờ&gt;/</code>. Khi cơ sở <b>đổi Đơn vị quản lý hoặc đổi tên/loài</b>, ứng dụng tự động di chuyển nguyên vẹn thư mục cơ sở sang nhánh mới.
+                  </li>
+                  <li>
+                    <b>Hai chế độ làm việc Offline:</b>
+                    <br />• <i>Máy tính Windows chính:</i> Chọn <b>Thư mục lưu trữ Offline trên ổ cứng Windows</b> để đồng bộ ngầm 2 chiều toàn bộ ảnh/PDF về máy — xem tức thì không cần mạng.
+                    <br />• <i>Máy tính phụ, Điện thoại, Máy tính bảng:</i> Bật <b>Lưu bản nén nhẹ (~900px)</b> để xem nhanh giấy tờ/ảnh khi Offline mà không tốn dung lượng (có nút <i>Dọn bộ nhớ đệm</i>).
+                  </li>
+                  <li>
+                    <b>Nguyên tắc chuyển qua lại nhiều máy tính &amp; &ldquo;Đồng bộ &amp; Đóng an toàn&rdquo;:</b> Luôn bật <i>Tự động đồng bộ khi có Internet</i>. Trước khi nghỉ làm hoặc tắt máy, bấm nút xanh <b>Đồng bộ &amp; Đóng an toàn</b> trên thanh tiêu đề và chờ màn hình xác nhận xanh <b>100%</b> mới tắt máy (ứng dụng cũng tự chặn đóng tab nếu còn file đang tải dở).
+                  </li>
+                  <li>
+                    <b>2 cách chuyển toàn bộ dữ liệu sang máy tính mới:</b>
+                    <br />• <i>Cách 1 (Tự động qua Google Drive):</i> Mở app trên máy mới, đặt tên thiết bị mới, kết nối Google Drive và chọn thư mục ổ cứng Windows → toàn bộ dữ liệu và hồ sơ ảnh/PDF sẽ tự đồng bộ về.
+                    <br />• <i>Cách 2 (Nhanh qua USB):</i> Copy cả thư mục <code>QL_DVHD</code> từ ổ cứng máy cũ + file sao lưu <code>.json</code> sang máy mới → Khôi phục <code>.json</code> và chọn đúng thư mục <code>QL_DVHD</code> trên máy mới (ứng dụng tự nhận diện file đã có sẵn, <b>không cần tải lại từ Drive</b>).
+                  </li>
+                </ul>
+              </div>
+              <div className="p-3 rounded-lg bg-white border border-forest-200 space-y-1.5">
+                <div className="font-semibold text-forest-900">9. Tự động rà soát &amp; Cập nhật Phụ lục Việt Nam / Phụ lục CITES</div>
+                <ul className="text-xs text-slate-600 list-disc pl-4 space-y-1">
+                  <li>
+                    <b>Theo dõi chuỗi văn bản pháp lý:</b> Vào <b>7. Rà soát &amp; Cấu hình → Cập nhật Pháp lý (VN &amp; CITES)</b> (hoặc bấm nút mở nhanh từ <b>4. Danh mục loài</b>) để xem sơ đồ chuỗi văn bản từ bản cũ → <i>Đang áp dụng</i> (<code>85/2025/TT-BNNMT</code>, <code>CITES-CoP20</code>) → <i>Chờ hiệu lực</i> (<code>66/2026/TT-BNNMT</code>, <code>CITES-CoP20-2027</code>).
+                  </li>
+                  <li>
+                    <b>Kiểm tra tự động (0 đồng) &amp; Nhập thủ công Offline:</b> Khi mở app có mạng, hệ thống tự kiểm tra nguồn <code>legal_registry.json</code> (tối đa 1 lần/24 giờ) hoặc bấm <b>Kiểm tra cập nhật ngay</b>. Khi làm việc Offline, bấm <b>Tải file mẫu nhập Phụ lục mới</b> rồi nạp file Excel/JSON thủ công.
+                  </li>
+                  <li>
+                    <b>Đối chiếu tác động &amp; Tự sao lưu trước khi áp dụng:</b> Bảng so sánh 2 cột tự phân loại <i>Nâng bậc / Hạ bậc / Loài mới / Đổi tên / Đưa ra khỏi phụ lục</i> và quét ngay các cơ sở đang có tồn kho &gt; 0 bị ảnh hưởng (cho phép xuất Excel danh sách cơ sở bị ảnh hưởng). Khi bấm <b>Áp dụng cập nhật</b>, hệ thống <b>bắt buộc tự tải xuống 1 file sao lưu JSON đầy đủ</b> trước khi ghi vào Danh mục loài và tự đồng bộ lên Google Drive.
+                  </li>
+                </ul>
+              </div>
+            </div>
+            <div className="p-3 bg-forest-50 border-t border-forest-200 flex justify-end">
+              <button
+                onClick={() => setHelpOpen(false)}
+                className="h-9 px-4 rounded-lg bg-forest-600 text-white text-sm font-medium"
+              >
+                Đã hiểu
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal đề xuất Lưu chỉnh sửa và Thoát khi chuyển tab lúc đang nhập liệu */}
+      {pendingNavAction && (
+        <div
+          className="fixed inset-0 z-[70] bg-black/50 p-4 grid place-items-center"
+          onClick={() => setPendingNavAction(null)}
+        >
+          <div
+            className="w-full max-w-md bg-white rounded-xl shadow-2xl border border-amber-300 overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-4 py-3 bg-amber-50 border-b border-amber-200 font-semibold text-amber-900 text-sm">
+              Bạn có thay đổi chưa được lưu
+            </div>
+            <div className="p-4 text-sm text-slate-700 space-y-2">
+              <p>
+                Hồ sơ đang được chỉnh sửa nhưng chưa lưu. Bạn muốn <b>Lưu chỉnh sửa và Thoát</b> hay rời đi mà không lưu?
+              </p>
+            </div>
+            <div className="p-3 bg-slate-50 border-t border-slate-200 flex flex-wrap justify-end gap-2">
+              <button
+                onClick={() => setPendingNavAction(null)}
+                className="h-9 px-3 rounded-lg border border-slate-300 bg-white text-slate-700 text-xs font-medium"
+              >
+                Ở lại sửa tiếp
+              </button>
+              <button
+                onClick={() => {
+                  const act = pendingNavAction;
+                  setPendingNavAction(null);
+                  act();
+                }}
+                className="h-9 px-3 rounded-lg border border-red-200 bg-red-50 text-red-700 hover:bg-red-100 text-xs font-medium"
+              >
+                Thoát không lưu
+              </button>
+              <button
+                disabled={savingBeforeLeave}
+                onClick={async () => {
+                  setSavingBeforeLeave(true);
+                  try {
+                    if (activeSaveHandlerRef.current) {
+                      await activeSaveHandlerRef.current();
+                    }
+                    const act = pendingNavAction;
+                    setPendingNavAction(null);
+                    act();
+                  } finally {
+                    setSavingBeforeLeave(false);
+                  }
+                }}
+                className="h-9 px-4 rounded-lg bg-forest-600 hover:bg-forest-700 text-white text-xs font-semibold"
+              >
+                {savingBeforeLeave ? 'Đang lưu...' : 'Lưu chỉnh sửa và Thoát'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal "Đồng bộ & Đóng an toàn" (Requirement #5) */}
+      {safeCloseModal && (
+        <div className="fixed inset-0 z-[80] bg-black/65 p-4 grid place-items-center">
+          <div className="w-full max-w-md bg-white rounded-2xl shadow-2xl border border-forest-200 overflow-hidden text-center">
+            <div
+              className={`px-5 py-4 font-semibold text-base flex items-center justify-center gap-2 ${
+                safeCloseModal.stage === 'done'
+                  ? 'bg-emerald-600 text-white'
+                  : safeCloseModal.stage === 'error'
+                    ? 'bg-red-600 text-white'
+                    : 'bg-forest-700 text-white'
+              }`}
+            >
+              {safeCloseModal.stage === 'syncing' && <RefreshCw className="w-5 h-5 animate-spin" />}
+              {safeCloseModal.stage === 'done' && <ShieldCheck className="w-6 h-6" />}
+              {safeCloseModal.stage === 'error' && <AlertOctagon className="w-5 h-5" />}
+              <span>
+                {safeCloseModal.stage === 'syncing'
+                  ? 'Đang đồng bộ & bảo vệ dữ liệu...'
+                  : safeCloseModal.stage === 'done'
+                    ? 'Đã đồng bộ hoàn tất 100%!'
+                    : 'Đồng bộ chưa hoàn tất'}
+              </span>
+            </div>
+            <div className="p-5 space-y-4 text-sm text-slate-700">
+              <p className="leading-relaxed font-medium">{safeCloseModal.message}</p>
+              {safeCloseModal.stage !== 'syncing' && (
+                <div className="flex justify-center gap-2">
+                  {safeCloseModal.stage === 'error' && (
+                    <button
+                      type="button"
+                      onClick={handleSafeSyncAndClose}
+                      className="h-9 px-4 rounded-lg bg-forest-600 hover:bg-forest-700 text-white text-xs font-semibold"
+                    >
+                      Thử đồng bộ lại
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setSafeCloseModal(null)}
+                    className="h-9 px-4 rounded-lg border border-slate-300 bg-white text-slate-700 text-xs font-medium"
+                  >
+                    Đóng thông báo
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Toast Notification */}
+      {toastMsg && (
+        <div className="fixed z-[60] left-1/2 -translate-x-1/2 bottom-20 md:bottom-6 bg-forest-900 text-white text-sm rounded-lg px-4 py-2.5 shadow-lg max-w-[92vw] text-center">
+          {toastMsg}
+        </div>
+      )}
+    </div>
+  );
+};

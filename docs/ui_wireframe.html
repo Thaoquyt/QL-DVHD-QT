@@ -1,0 +1,480 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Wireframe – Quản lý cơ sở nuôi động vật hoang dã</title>
+<script src="https://cdn.tailwindcss.com/3.4.17"></script>
+<script src="https://unpkg.com/lucide@0.469.0/dist/umd/lucide.min.js"></script>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&display=swap" rel="stylesheet">
+<script>
+tailwind.config = {
+  theme: { extend: {
+    fontFamily: { sans: ['"Be Vietnam Pro"', 'Segoe UI', 'system-ui', 'sans-serif'] },
+    colors: { forest: { 50:'#f2f9f3',100:'#e1f1e4',200:'#c3e3ca',300:'#97cda5',400:'#62b078',500:'#3f9459',600:'#2f7a47',700:'#27613b',800:'#224d31',900:'#1c3f2a' } }
+  } }
+};
+</script>
+<style>
+  body { background:#f6faf6; }
+  .scroll-thin::-webkit-scrollbar { height:8px; width:8px }
+  .scroll-thin::-webkit-scrollbar-thumb { background:#b7d9bf; border-radius:8px }
+  .mapbg { background:
+    linear-gradient(rgba(63,148,89,.08) 1px, transparent 1px) 0 0/48px 48px,
+    linear-gradient(90deg, rgba(63,148,89,.08) 1px, transparent 1px) 0 0/48px 48px,
+    linear-gradient(135deg,#e8f4ea,#d6ecdb 55%,#e4f1e6); }
+  input[type=number]::-webkit-inner-spin-button { opacity:1 }
+  @media (prefers-reduced-motion: reduce) { * { transition:none !important } }
+</style>
+</head>
+<body class="font-sans text-slate-800 pb-20 md:pb-0">
+
+<header class="sticky top-0 z-30 bg-white/95 backdrop-blur border-b border-forest-200">
+  <div class="max-w-[1400px] mx-auto px-3 md:px-6 h-14 flex items-center gap-3">
+    <div class="w-9 h-9 rounded-lg bg-forest-600 text-white grid place-items-center shrink-0"><i data-lucide="trees" class="w-5 h-5"></i></div>
+    <div class="min-w-0">
+      <div class="font-semibold text-forest-900 leading-tight truncate">Quản lý cơ sở nuôi động vật hoang dã</div>
+      <div class="text-xs text-slate-500 leading-tight hidden sm:block">Hạt Kiểm lâm Hải Phòng · Bản mẫu giao diện</div>
+    </div>
+    <nav id="navTop" class="hidden md:flex ml-6 gap-1"></nav>
+    <div class="ml-auto flex items-center gap-2">
+      <span class="hidden lg:inline text-xs text-slate-500">Đồng bộ gần nhất: 20/12/2026 08:40</span>
+      <button id="netBtn" onclick="toggleNet()" class="flex items-center gap-1.5 text-xs font-medium px-2.5 py-1.5 rounded-full bg-forest-100 text-forest-800 border border-forest-200"></button>
+    </div>
+  </div>
+</header>
+
+<nav id="navBottom" class="md:hidden fixed bottom-0 inset-x-0 z-30 bg-white border-t border-forest-200 grid grid-cols-3"></nav>
+
+<main class="max-w-[1400px] mx-auto px-3 md:px-6 py-4 md:py-6">
+
+  <section id="tab-list" class="space-y-3">
+    <div class="bg-white rounded-xl border border-forest-200 p-3 md:p-4 space-y-3">
+      <div class="flex flex-col lg:flex-row gap-2">
+        <div class="relative flex-1">
+          <i data-lucide="search" class="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"></i>
+          <input id="q" autocomplete="off" placeholder="Tìm theo tên cơ sở, chủ cơ sở, người quản lý, mã, xã/phường, loài nuôi…"
+            class="w-full h-11 pl-9 pr-3 rounded-lg border border-slate-300 focus:border-forest-500 focus:ring-2 focus:ring-forest-200 outline-none text-sm">
+          <div id="sugg" class="hidden absolute z-20 mt-1 w-full bg-white rounded-lg border border-forest-200 shadow-lg max-h-72 overflow-auto"></div>
+        </div>
+        <div class="grid grid-cols-3 gap-2 lg:w-[480px]">
+          <select id="fTt" class="h-11 rounded-lg border border-slate-300 text-sm px-2 bg-white"><option value="">Trạng thái</option><option>Hoạt động</option><option>Ngừng hoạt động</option><option>Thu hồi mã</option></select>
+          <select id="fMa" class="h-11 rounded-lg border border-slate-300 text-sm px-2 bg-white"><option value="">Tình trạng mã</option><option>Có mã</option><option>Chưa có mã</option></select>
+          <select id="fVp" class="h-11 rounded-lg border border-slate-300 text-sm px-2 bg-white"><option value="">Vi phạm</option><option value="co">Có vi phạm</option><option value="khong">Không</option></select>
+        </div>
+      </div>
+      <div id="chips" class="flex flex-wrap gap-2 empty:hidden"></div>
+
+      <div class="flex flex-wrap items-center gap-2 justify-between">
+        <div class="inline-flex p-1 rounded-lg bg-forest-100 border border-forest-200">
+          <button id="vTable" onclick="setView('table')" class="px-3 py-1.5 rounded-md text-sm font-medium flex items-center gap-1.5"><i data-lucide="table-2" class="w-4 h-4"></i>Bảng dữ liệu</button>
+          <button id="vMap" onclick="setView('map')" class="px-3 py-1.5 rounded-md text-sm font-medium flex items-center gap-1.5"><i data-lucide="map" class="w-4 h-4"></i>Bản đồ Leaflet</button>
+        </div>
+        <div class="flex items-center gap-2">
+          <span id="count" class="text-sm text-slate-500"></span>
+          <button onclick="toast('Mở biểu mẫu thêm cơ sở mới')" class="h-9 px-3 rounded-lg bg-forest-600 hover:bg-forest-700 text-white text-sm font-medium flex items-center gap-1.5"><i data-lucide="plus" class="w-4 h-4"></i>Thêm cơ sở</button>
+        </div>
+      </div>
+
+      <div id="tplBar" class="hidden md:flex flex-wrap items-center gap-2 pt-3 border-t border-forest-100">
+        <span class="text-sm text-slate-500 mr-1">Mẫu cột:</span>
+        <div id="tpls" class="flex flex-wrap gap-2"></div>
+        <div class="relative ml-auto">
+          <button onclick="toggleCols(event)" class="h-9 px-3 rounded-lg border border-forest-300 text-forest-800 text-sm font-medium flex items-center gap-1.5 hover:bg-forest-50"><i data-lucide="columns-3" class="w-4 h-4"></i>Tùy chỉnh cột</button>
+          <div id="colPop" class="hidden absolute right-0 z-20 mt-1 w-72 bg-white rounded-lg border border-forest-200 shadow-lg p-3 max-h-96 overflow-auto"></div>
+        </div>
+      </div>
+    </div>
+
+    <div id="viewTable">
+      <div class="hidden md:block bg-white rounded-xl border border-forest-200 overflow-auto scroll-thin"><table id="tbl" class="min-w-full text-sm border-collapse"></table></div>
+      <div id="cards" class="md:hidden grid gap-3"></div>
+    </div>
+
+    <div id="viewMap" class="hidden bg-white rounded-xl border border-forest-200 overflow-hidden">
+      <div id="mapBox" class="mapbg relative h-[460px]">
+        <div class="absolute top-3 left-3 text-xs bg-white/90 rounded-md px-2.5 py-1.5 border border-forest-200">Khung bản đồ Leaflet + OpenStreetMap · Marker lọc theo bộ lọc chung</div>
+        <div class="absolute top-3 right-3 bg-white rounded-md border border-forest-200 text-lg leading-none divide-y divide-forest-100"><button class="block w-8 h-8">+</button><button class="block w-8 h-8">−</button></div>
+        <div class="absolute bottom-3 left-3 bg-white/95 rounded-md border border-forest-200 p-2.5 text-xs space-y-1">
+          <div class="flex items-center gap-2"><span class="w-3 h-3 rounded-full bg-forest-500"></span>Hoạt động</div>
+          <div class="flex items-center gap-2"><span class="w-3 h-3 rounded-full bg-slate-400"></span>Ngừng hoạt động</div>
+          <div class="flex items-center gap-2"><span class="w-3 h-3 rounded-full bg-red-500"></span>Thu hồi mã</div>
+        </div>
+        <div id="pins"></div>
+        <div id="pop" class="hidden absolute bottom-3 right-3 left-3 sm:left-auto sm:w-80 bg-white rounded-lg border border-forest-300 shadow-lg p-3"></div>
+      </div>
+    </div>
+  </section>
+
+  <section id="tab-detail" class="hidden space-y-4"></section>
+
+  <section id="tab-sync" class="hidden space-y-4">
+    <div class="bg-white rounded-xl border border-forest-200 p-4 flex flex-wrap items-center gap-3">
+      <div class="w-10 h-10 rounded-lg bg-amber-100 text-amber-700 grid place-items-center"><i data-lucide="git-compare-arrows" class="w-5 h-5"></i></div>
+      <div class="flex-1 min-w-[220px]">
+        <h2 class="font-semibold text-forest-900">Xử lý xung đột đồng bộ Google Drive</h2>
+        <p class="text-sm text-slate-500">Cơ sở “Trại nai Đồ Sơn” được sửa trên máy này và trên Drive từ cùng phiên bản gốc v7. Chưa có dữ liệu nào bị ghi đè.</p>
+      </div>
+      <span class="text-sm font-medium bg-amber-100 text-amber-800 rounded-full px-3 py-1">Xung đột 1/3</span>
+    </div>
+
+    <div class="bg-white rounded-xl border border-forest-200 overflow-hidden">
+      <div class="hidden md:grid grid-cols-[190px_1fr_1fr] bg-forest-100 border-b border-forest-200 text-sm">
+        <div class="p-3 font-semibold text-forest-900">Trường dữ liệu</div>
+        <div class="p-3 border-l border-forest-200"><div class="font-semibold text-forest-900 flex items-center gap-1.5"><i data-lucide="laptop" class="w-4 h-4"></i>Dữ liệu trên máy</div><div class="text-xs text-slate-500">Máy này · sửa 20/12/2026 07:55 · từ v7</div></div>
+        <div class="p-3 border-l border-forest-200"><div class="font-semibold text-forest-900 flex items-center gap-1.5"><i data-lucide="cloud" class="w-4 h-4"></i>Dữ liệu trên Drive</div><div class="text-xs text-slate-500">Điện thoại Samsung · sửa 19/12/2026 16:20 · v8</div></div>
+      </div>
+      <div id="diffRows"></div>
+      <div class="p-3 md:p-4 bg-forest-50 border-t border-forest-200 flex flex-col md:flex-row md:items-center gap-3">
+        <div id="diffSum" class="text-sm text-slate-600 flex-1"></div>
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+          <button onclick="resolveAll('local')" class="h-11 px-4 rounded-lg border border-forest-400 bg-white text-forest-800 font-medium text-sm flex items-center justify-center gap-1.5 hover:bg-forest-50"><i data-lucide="laptop" class="w-4 h-4"></i>Giữ bản máy</button>
+          <button onclick="resolveAll('drive')" class="h-11 px-4 rounded-lg border border-forest-400 bg-white text-forest-800 font-medium text-sm flex items-center justify-center gap-1.5 hover:bg-forest-50"><i data-lucide="cloud" class="w-4 h-4"></i>Giữ bản Drive</button>
+          <button id="btnMerge" onclick="resolveMerge()" class="h-11 px-4 rounded-lg bg-forest-600 text-white font-medium text-sm flex items-center justify-center gap-1.5 hover:bg-forest-700 disabled:opacity-40 disabled:cursor-not-allowed"><i data-lucide="merge" class="w-4 h-4"></i>Gộp từng trường</button>
+        </div>
+      </div>
+    </div>
+    <p class="text-xs text-slate-500">Hệ thống lưu bản sao của cả hai phiên bản vào thư mục BACKUPS trước khi áp dụng lựa chọn.</p>
+  </section>
+</main>
+
+<div id="modal" class="hidden fixed inset-0 z-50 bg-black/50 p-3 md:p-8 overflow-auto">
+  <div class="max-w-3xl mx-auto bg-white rounded-xl shadow-xl overflow-hidden">
+    <div class="flex items-center gap-2 p-3 border-b border-forest-200">
+      <div class="min-w-0 flex-1"><div id="mTitle" class="font-semibold text-forest-900 truncate"></div><div id="mSub" class="text-xs text-slate-500 truncate"></div></div>
+      <button onclick="closeModal()" class="w-9 h-9 grid place-items-center rounded-lg hover:bg-slate-100" aria-label="Đóng"><i data-lucide="x" class="w-5 h-5"></i></button>
+    </div>
+    <div class="flex gap-1 px-3 pt-2">
+      <button id="mtImg" onclick="mTab('img')" class="px-3 py-1.5 rounded-t-md text-sm font-medium flex items-center gap-1.5"><i data-lucide="image" class="w-4 h-4"></i>Ảnh</button>
+      <button id="mtPdf" onclick="mTab('pdf')" class="px-3 py-1.5 rounded-t-md text-sm font-medium flex items-center gap-1.5"><i data-lucide="file-text" class="w-4 h-4"></i>PDF</button>
+    </div>
+    <div class="p-3 bg-forest-50 border-t border-forest-200">
+      <div id="mImg" class="h-[50vh] rounded-lg border-2 border-dashed border-forest-300 grid place-items-center text-center text-sm text-slate-500 bg-white"><div><i data-lucide="image" class="w-10 h-10 mx-auto mb-2 text-forest-400"></i>Ảnh quyết định tải từ Google Drive<br><span class="text-xs">Ảnh nén tối đa 2.000 px</span></div></div>
+      <div id="mPdf" class="hidden h-[50vh] rounded-lg border-2 border-dashed border-forest-300 grid place-items-center text-center text-sm text-slate-500 bg-white"><div><i data-lucide="file-text" class="w-10 h-10 mx-auto mb-2 text-forest-400"></i>Khung xem PDF (PDF.js) · trang 1/8</div></div>
+    </div>
+    <div class="p-3 flex flex-wrap gap-2 justify-end border-t border-forest-200">
+      <button onclick="toast('Đang mở trên Google Drive')" class="h-10 px-3 rounded-lg border border-forest-300 text-forest-800 text-sm font-medium flex items-center gap-1.5"><i data-lucide="external-link" class="w-4 h-4"></i>Mở trên Drive</button>
+      <button onclick="closeModal()" class="h-10 px-4 rounded-lg bg-forest-600 text-white text-sm font-medium">Đóng</button>
+    </div>
+  </div>
+</div>
+
+<div id="toast" class="hidden fixed z-[60] left-1/2 -translate-x-1/2 bottom-24 md:bottom-6 bg-forest-900 text-white text-sm rounded-lg px-4 py-2.5 shadow-lg max-w-[90vw]"></div>
+
+<script>
+const S = {
+  1: [['Nai (Cervus unicolor)', 'Cervus unicolor', 6, 12, 9, 11, 4]],
+  2: [['Rắn hổ mang', 'Naja atra', 4, 6, 20, 18, 12], ['Ba ba gai', 'Palea steindachneri', 2, 3, 15, 10, 0]],
+  3: [['Gấu ngựa', 'Ursus thibetanus', 1, 2, 0, 0, 0], ['Cầy vòi hương', 'Paradoxurus hermaphroditus', 3, 4, 6, 5, 2]],
+  4: [['Cá sấu nước ngọt', 'Crocodylus siamensis', 5, 8, 22, 17, 6]],
+  5: [['Khỉ đuôi dài', 'Macaca fascicularis', 4, 9, 10, 8, 3], ['Rùa hộp lưng đen', 'Cuora amboinensis', 6, 6, 14, 12, 0]],
+  6: [['Nhím bờm', 'Hystrix brachyura', 2, 2, 0, 0, 0]]
+};
+const F = [
+  { id:1, ten:'Trại nai Đồ Sơn', ma:'HP-0012', ngay:'14/03/2024', ttma:'Có mã', chu:'Nguyễn Văn Hòa', dcChu:'Tổ 5, P. Đồ Sơn, Hải Phòng', cccd:'031085******12', mst:'0201****88', ql:'Nguyễn Văn Hòa', dv:'Hạt Kiểm lâm Đồ Sơn', thon:'Tổ 5', xa:'P. Đồ Sơn', tt:'Hoạt động', lat:20.7109, lng:106.7886, x:66, y:62 },
+  { id:2, ten:'Trại rắn Vĩnh Bảo', ma:'HP-0027', ngay:'02/08/2023', ttma:'Có mã', chu:'Trần Thị Mai', dcChu:'Thôn Đông, X. Vĩnh Bảo, Hải Phòng', cccd:'031090******45', mst:'0200****31', ql:'Trần Văn Lực', dv:'Hạt Kiểm lâm Vĩnh Bảo', thon:'Thôn Đông', xa:'X. Vĩnh Bảo', tt:'Hoạt động', lat:20.6841, lng:106.4936, x:22, y:70 },
+  { id:3, ten:'Cơ sở gấu Thủy Nguyên', ma:'HP-0033', ngay:'21/11/2022', ttma:'Có mã', chu:'Phạm Quốc Bảo', dcChu:'Tổ 3, P. Thủy Nguyên, Hải Phòng', cccd:'031078******09', mst:'0202****14', ql:'Phạm Quốc Bảo', dv:'Hạt Kiểm lâm Thủy Nguyên', thon:'Tổ 3', xa:'P. Thủy Nguyên', tt:'Hoạt động', lat:20.9022, lng:106.6619, x:44, y:24 },
+  { id:4, ten:'Trại cá sấu An Dương', ma:'', ngay:'', ttma:'Chưa có mã', chu:'Lê Hữu Nghĩa', dcChu:'Thôn 2, X. An Dương, Hải Phòng', cccd:'031082******77', mst:'0203****52', ql:'Lê Thị Hạnh', dv:'Hạt Kiểm lâm An Dương', thon:'Thôn 2', xa:'X. An Dương', tt:'Hoạt động', lat:20.8217, lng:106.6045, x:34, y:42 },
+  { id:5, ten:'Trại khỉ - rùa Cát Hải', ma:'HP-0041', ngay:'09/05/2021', ttma:'Có mã', chu:'Đặng Minh Tuấn', dcChu:'Tổ 8, TT. Cát Bà, Hải Phòng', cccd:'031081******63', mst:'0204****07', ql:'Đặng Minh Tuấn', dv:'Hạt Kiểm lâm Cát Hải', thon:'Tổ 8', xa:'TT. Cát Bà', tt:'Thu hồi mã', lat:20.7273, lng:107.0486, x:84, y:50 },
+  { id:6, ten:'Trại nhím Kiến Thụy', ma:'HP-0019', ngay:'30/01/2020', ttma:'Có mã', chu:'Vũ Thị Lan', dcChu:'Thôn 4, X. Kiến Thụy, Hải Phòng', cccd:'031093******28', mst:'0205****66', ql:'Vũ Văn Đạt', dv:'Hạt Kiểm lâm Kiến Thụy', thon:'Thôn 4', xa:'X. Kiến Thụy', tt:'Ngừng hoạt động', lat:20.7516, lng:106.6964, x:56, y:46 }
+];
+const V = {
+  3: [['QĐ 118/QĐ-XPHC', '12/06/2025', 'Nuôi quá số lượng đăng ký', '35.000.000 đ', 'Đã chấp hành'], ['QĐ 207/QĐ-XPHC', '03/10/2026', 'Không cập nhật sổ theo dõi', '12.000.000 đ', 'Chưa chấp hành']],
+  5: [['QĐ 064/QĐ-XPHC', '18/04/2026', 'Hết hạn giấy phép, vẫn hoạt động', '25.000.000 đ', 'Chưa chấp hành']]
+};
+F.forEach(f => {
+  f.sp = S[f.id];
+  f.tong = f.sp.reduce((a, s) => a + s.slice(2).reduce((x, y) => x + y, 0), 0);
+  f.loai = f.sp.map(s => s[0]).join(', ');
+  const v = V[f.id]; const last = v && v[v.length - 1];
+  f.vpSo = last ? last[0] : '—'; f.vpTt = last ? last[4] : 'Không'; f.vpN = v ? v.length : 0;
+});
+
+const COLS = [
+  { k:'ten', g:[], l:'Tên cơ sở' },
+  { k:'ma', g:['Mã số'], l:'Mã cơ sở' },
+  { k:'ngay', g:['Mã số'], l:'Ngày cấp' },
+  { k:'ttma', g:['Mã số'], l:'Tình trạng mã' },
+  { k:'chu', g:['Chủ sở hữu'], l:'Họ tên' },
+  { k:'cccd', g:['Chủ sở hữu','Định danh'], l:'CCCD' },
+  { k:'mst', g:['Chủ sở hữu','Định danh'], l:'Mã số thuế' },
+  { k:'ql', g:['Người quản lý'], l:'Họ tên' },
+  { k:'dv', g:['Địa chỉ'], l:'Đơn vị quản lý' },
+  { k:'thon', g:['Địa chỉ','Hành chính'], l:'Thôn/tổ dân phố' },
+  { k:'xa', g:['Địa chỉ','Hành chính'], l:'Xã/phường' },
+  { k:'vpSo', g:['Vi phạm'], l:'QĐ gần nhất' },
+  { k:'vpTt', g:['Vi phạm'], l:'Tình trạng' },
+  { k:'tt', g:[], l:'Hoạt động' },
+  { k:'tong', g:[], l:'Tổng ĐV' }
+];
+const TPL = [
+  { n:'Rút gọn', c:['ten','ma','chu','xa','tt'] },
+  { n:'Đầy đủ', c:COLS.map(c => c.k) },
+  { n:'Pháp lý & mã số', c:['ten','ma','ngay','ttma','chu','cccd','mst'] },
+  { n:'Địa bàn quản lý', c:['ten','dv','thon','xa','ql','tong'] },
+  { n:'Theo dõi vi phạm', c:['ten','chu','vpSo','vpTt','tt'] }
+];
+const FIELDS = [['ten','Tên cơ sở'],['chu','Chủ cơ sở'],['ql','Người quản lý'],['xa','Xã/phường'],['ma','Mã cơ sở'],['loai','Loài nuôi']];
+
+const $ = id => document.getElementById(id);
+const ic = (n, c = 'w-4 h-4') => `<i data-lucide="${n}" class="${c}"></i>`;
+const norm = s => (s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/g, 'd').toLowerCase();
+const refresh = () => lucide.createIcons();
+let tplIdx = 0, vis = new Set(TPL[0].c), view = 'table', chips = [], cur = F[2], online = true;
+
+function badge(t) {
+  const m = { 'Hoạt động':'bg-forest-100 text-forest-800', 'Ngừng hoạt động':'bg-slate-200 text-slate-700', 'Thu hồi mã':'bg-red-100 text-red-700',
+    'Có mã':'bg-forest-100 text-forest-800', 'Chưa có mã':'bg-amber-100 text-amber-800', 'Đã chấp hành':'bg-forest-100 text-forest-800',
+    'Chưa chấp hành':'bg-red-100 text-red-700', 'Không':'bg-slate-100 text-slate-500' };
+  return `<span class="inline-block px-2 py-0.5 rounded-full text-xs font-medium whitespace-nowrap ${m[t] || 'bg-slate-100'}">${t}</span>`;
+}
+function cell(f, k) {
+  if (k === 'ten') return `<button onclick="openDetail(${f.id})" class="font-medium text-forest-700 hover:underline text-left">${f.ten}</button>`;
+  if (['tt','ttma','vpTt'].includes(k)) return badge(f[k]);
+  if (k === 'tong') return `<span class="font-semibold">${f.tong}</span>`;
+  return f[k] || '<span class="text-slate-400">Chưa có</span>';
+}
+function toast(m) {
+  const t = $('toast'); t.textContent = m; t.classList.remove('hidden');
+  clearTimeout(t._h); t._h = setTimeout(() => t.classList.add('hidden'), 2600);
+}
+
+const TABS = [['list','Cơ sở nuôi','building-2'], ['detail','Chi tiết cơ sở','file-text'], ['sync','Xung đột Drive','refresh-cw']];
+function renderNav(active) {
+  $('navTop').innerHTML = TABS.map(([id, n, i]) => `<button onclick="showTab('${id}')" class="px-3 h-14 flex items-center gap-1.5 text-sm font-medium border-b-2 ${id === active ? 'border-forest-600 text-forest-800' : 'border-transparent text-slate-500 hover:text-forest-700'}">${ic(i)}${n}${id === 'sync' ? '<span class="ml-1 text-[11px] bg-amber-500 text-white rounded-full px-1.5">3</span>' : ''}</button>`).join('');
+  $('navBottom').innerHTML = TABS.map(([id, n, i]) => `<button onclick="showTab('${id}')" class="py-2 flex flex-col items-center gap-0.5 text-[11px] font-medium relative ${id === active ? 'text-forest-700 bg-forest-50' : 'text-slate-500'}">${ic(i, 'w-5 h-5')}${n}${id === 'sync' ? '<span class="absolute top-1 right-[28%] text-[10px] bg-amber-500 text-white rounded-full px-1.5">3</span>' : ''}</button>`).join('');
+}
+function showTab(id) {
+  TABS.forEach(([t]) => $('tab-' + t).classList.toggle('hidden', t !== id));
+  renderNav(id); refresh(); window.scrollTo({ top: 0 });
+}
+function toggleNet() {
+  online = !online;
+  $('netBtn').className = `flex items-center gap-1.5 text-xs font-medium px-2.5 py-1.5 rounded-full border ${online ? 'bg-forest-100 text-forest-800 border-forest-200' : 'bg-slate-200 text-slate-700 border-slate-300'}`;
+  $('netBtn').innerHTML = `${ic(online ? 'wifi' : 'wifi-off')}${online ? 'Online' : 'Offline'}`;
+  refresh();
+}
+
+function filtered() {
+  const tt = $('fTt').value, ma = $('fMa').value, vp = $('fVp').value;
+  return F.filter(f => {
+    if (tt && f.tt !== tt) return false;
+    if (ma && f.ttma !== ma) return false;
+    if (vp === 'co' && !f.vpN) return false;
+    if (vp === 'khong' && f.vpN) return false;
+    return chips.every(c => c.f === 'all'
+      ? norm([f.ten, f.chu, f.ql, f.xa, f.ma, f.loai].join(' ')).includes(norm(c.v))
+      : norm(f[c.f]).includes(norm(c.v)));
+  });
+}
+function renderList() {
+  const rows = filtered(), cols = COLS.filter(c => vis.has(c.k));
+  $('count').textContent = `${rows.length}/${F.length} cơ sở`;
+  $('chips').innerHTML = chips.map((c, i) => `<span class="inline-flex items-center gap-1 pl-3 pr-1.5 py-1 rounded-full bg-forest-100 text-forest-900 text-sm">${c.label}: <b class="font-semibold">${c.v}</b><button onclick="rmChip(${i})" class="w-5 h-5 grid place-items-center rounded-full hover:bg-forest-200" aria-label="Bỏ lọc">${ic('x', 'w-3 h-3')}</button></span>`).join('');
+
+  const D = Math.max(...cols.map(c => c.g.length)) + 1;
+  const th = 'border border-forest-200 bg-forest-100 text-forest-900 px-3 py-2 font-semibold whitespace-nowrap';
+  let head = '';
+  for (let l = 0; l < D; l++) {
+    let cells = '', i = 0;
+    while (i < cols.length) {
+      const c = cols[i];
+      if (c.g.length > l) {
+        const p = c.g.slice(0, l + 1).join('>'); let j = i;
+        while (j < cols.length && cols[j].g.slice(0, l + 1).join('>') === p) j++;
+        cells += `<th colspan="${j - i}" class="${th} text-center">${c.g[l]}</th>`; i = j;
+      } else {
+        if (c.g.length === l) cells += `<th rowspan="${D - l}" class="${th} text-left ${c.k === 'ten' ? 'sticky left-0 z-10' : ''}">${c.l}</th>`;
+        i++;
+      }
+    }
+    head += `<tr>${l === 0 ? '' : ''}${cells}${l === 0 ? `<th rowspan="${D}" class="${th} w-24">Thao tác</th>` : ''}</tr>`;
+  }
+  const body = rows.map(f => `<tr class="hover:bg-forest-50">${cols.map(c => `<td class="border border-forest-100 px-3 py-2 whitespace-nowrap ${c.k === 'tong' ? 'text-right' : ''} ${c.k === 'ten' ? 'sticky left-0 bg-white' : ''}">${cell(f, c.k)}</td>`).join('')}
+    <td class="border border-forest-100 px-2 py-1 whitespace-nowrap"><button onclick="openDetail(${f.id})" class="w-8 h-8 inline-grid place-items-center rounded-md hover:bg-forest-100 text-forest-700" title="Xem chi tiết">${ic('eye')}</button><button onclick="toast('Đã chuyển “${f.ten}” vào thùng rác (xóa mềm)')" class="w-8 h-8 inline-grid place-items-center rounded-md hover:bg-red-50 text-red-600" title="Xóa mềm">${ic('trash-2')}</button></td></tr>`).join('');
+  $('tbl').innerHTML = `<thead>${head}</thead><tbody>${body || `<tr><td colspan="${cols.length + 1}" class="p-8 text-center text-slate-500">Không có cơ sở phù hợp. Hãy bỏ bớt điều kiện lọc.</td></tr>`}</tbody>`;
+
+  $('cards').innerHTML = rows.map(f => `<article class="bg-white rounded-xl border border-forest-200 p-3 space-y-2">
+    <div class="flex items-start justify-between gap-2"><button onclick="openDetail(${f.id})" class="font-semibold text-forest-800 text-left">${f.ten}</button>${badge(f.tt)}</div>
+    <dl class="grid grid-cols-[110px_1fr] gap-y-1 text-sm">
+      <dt class="text-slate-500">Mã cơ sở</dt><dd>${f.ma || 'Chưa có'}</dd>
+      <dt class="text-slate-500">Chủ sở hữu</dt><dd>${f.chu}</dd>
+      <dt class="text-slate-500">Người quản lý</dt><dd>${f.ql}</dd>
+      <dt class="text-slate-500">Xã/phường</dt><dd>${f.xa}</dd>
+      <dt class="text-slate-500">Tổng cá thể</dt><dd class="font-semibold">${f.tong}</dd>
+      <dt class="text-slate-500">Vi phạm</dt><dd>${f.vpN ? f.vpN + ' QĐ · ' : ''}${badge(f.vpTt)}</dd>
+    </dl>
+    <div class="flex gap-2 pt-1"><button onclick="openDetail(${f.id})" class="flex-1 h-10 rounded-lg bg-forest-600 text-white text-sm font-medium">Xem chi tiết</button><button onclick="toast('Đã chuyển vào thùng rác (xóa mềm)')" class="w-10 h-10 grid place-items-center rounded-lg border border-red-200 text-red-600">${ic('trash-2')}</button></div>
+  </article>`).join('') || '<div class="p-8 text-center text-slate-500 bg-white rounded-xl border border-forest-200">Không có cơ sở phù hợp.</div>';
+
+  const col = { 'Hoạt động':'text-forest-500', 'Ngừng hoạt động':'text-slate-400', 'Thu hồi mã':'text-red-500' };
+  $('pins').innerHTML = rows.map(f => `<button onclick="showPop(${f.id})" class="absolute -translate-x-1/2 -translate-y-full ${col[f.tt]}" style="left:${f.x}%;top:${f.y}%" title="${f.ten}"><i data-lucide="map-pin" class="w-9 h-9 fill-current stroke-white"></i></button>`).join('');
+  $('pop').classList.add('hidden');
+  refresh();
+}
+function showPop(id) {
+  const f = F.find(x => x.id === id);
+  $('pop').innerHTML = `<div class="flex items-start justify-between gap-2"><div class="font-semibold text-forest-900">${f.ten}</div>${badge(f.tt)}</div>
+    <div class="text-sm text-slate-600 mt-1">${f.chu} · ${f.xa}</div><div class="text-xs text-slate-500">${f.lat}, ${f.lng} · ${f.tong} cá thể</div>
+    <button onclick="openDetail(${f.id})" class="mt-2 h-9 w-full rounded-lg bg-forest-600 text-white text-sm font-medium">Mở thông tin cơ sở</button>`;
+  $('pop').classList.remove('hidden');
+}
+function setView(v) {
+  view = v;
+  $('viewTable').classList.toggle('hidden', v !== 'table');
+  $('viewMap').classList.toggle('hidden', v !== 'map');
+  $('tplBar').classList.toggle('md:flex', v === 'table');
+  $('tplBar').classList.toggle('hidden', v !== 'table' ? true : window.innerWidth < 768);
+  const on = 'bg-white text-forest-800 shadow-sm', off = 'text-forest-700';
+  $('vTable').className = `px-3 py-1.5 rounded-md text-sm font-medium flex items-center gap-1.5 ${v === 'table' ? on : off}`;
+  $('vMap').className = `px-3 py-1.5 rounded-md text-sm font-medium flex items-center gap-1.5 ${v === 'map' ? on : off}`;
+}
+function renderTpls() {
+  $('tpls').innerHTML = TPL.map((t, i) => `<button onclick="pickTpl(${i})" class="h-9 px-3 rounded-full text-sm font-medium border ${i === tplIdx ? 'bg-forest-600 text-white border-forest-600' : 'border-forest-300 text-forest-800 hover:bg-forest-50'}">${t.n}</button>`).join('');
+  const groups = {};
+  COLS.forEach(c => (groups[c.g.join(' › ') || 'Thông tin chính'] ||= []).push(c));
+  $('colPop').innerHTML = `<div class="text-sm font-semibold text-forest-900 mb-2">Chọn cột hiển thị</div>` + Object.entries(groups).map(([g, cs]) =>
+    `<div class="mb-2"><div class="text-xs text-slate-500 mb-1">${g}</div>${cs.map(c => `<label class="flex items-center gap-2 py-1 text-sm"><input type="checkbox" class="accent-[#2f7a47] w-4 h-4" ${vis.has(c.k) ? 'checked' : ''} ${c.k === 'ten' ? 'disabled' : ''} onchange="togCol('${c.k}')">${c.l}</label>`).join('')}</div>`).join('')
+    + `<button onclick="toast('Đã lưu cấu hình vào mẫu đang chọn')" class="mt-1 w-full h-9 rounded-lg bg-forest-600 text-white text-sm font-medium">Lưu vào mẫu hiện tại</button>`;
+}
+function pickTpl(i) { tplIdx = i; vis = new Set(TPL[i].c); renderTpls(); renderList(); }
+function togCol(k) { vis.has(k) ? vis.delete(k) : vis.add(k); renderList(); }
+function toggleCols(e) { e.stopPropagation(); $('colPop').classList.toggle('hidden'); }
+function rmChip(i) { chips.splice(i, 1); renderList(); }
+
+const q = $('q');
+q.addEventListener('input', () => {
+  const v = norm(q.value.trim()); if (!v) return $('sugg').classList.add('hidden');
+  let html = '';
+  FIELDS.forEach(([k, label]) => {
+    const vals = [...new Set(F.flatMap(f => k === 'loai' ? f.sp.map(s => s[0]) : [f[k]]).filter(Boolean))].filter(x => norm(x).includes(v)).slice(0, 3);
+    vals.forEach(x => html += `<button class="w-full text-left px-3 py-2 hover:bg-forest-50 text-sm flex gap-2" onclick="addChip('${k}','${label}','${x.replace(/'/g, "\\'")}')"><span class="text-slate-500 w-28 shrink-0">${label}</span><span class="font-medium">${x}</span></button>`);
+  });
+  html += `<button class="w-full text-left px-3 py-2 hover:bg-forest-50 text-sm border-t border-forest-100 text-forest-700" onclick="addChip('all','Tất cả trường','${q.value.trim().replace(/'/g, "\\'")}')">Tìm “${q.value.trim()}” ở mọi trường</button>`;
+  $('sugg').innerHTML = html; $('sugg').classList.remove('hidden');
+});
+q.addEventListener('keydown', e => { if (e.key === 'Enter' && q.value.trim()) addChip('all', 'Tất cả trường', q.value.trim()); });
+function addChip(f, label, v) { chips.push({ f, label, v }); q.value = ''; $('sugg').classList.add('hidden'); renderList(); }
+document.addEventListener('click', e => {
+  if (!$('sugg').contains(e.target)) $('sugg').classList.add('hidden');
+  if (!$('colPop').contains(e.target)) $('colPop').classList.add('hidden');
+});
+['fTt', 'fMa', 'fVp'].forEach(id => $(id).addEventListener('change', renderList));
+
+const dl = rows => `<dl class="grid grid-cols-[130px_1fr] gap-y-2.5 text-sm">${rows.map(([k, v]) => `<dt class="text-slate-500">${k}</dt><dd class="font-medium break-words">${v || '<span class="text-slate-400 font-normal">Chưa có</span>'}</dd>`).join('')}</dl>`;
+const card = (title, icon, inner, extra = '') => `<div class="bg-white rounded-xl border border-forest-200 overflow-hidden"><div class="px-4 py-2.5 bg-forest-100 border-b border-forest-200 font-semibold text-forest-900 flex items-center gap-2">${ic(icon)}${title}${extra}</div><div class="p-4">${inner}</div></div>`;
+
+function openDetail(id) { cur = F.find(f => f.id === id); renderDetail(); showTab('detail'); }
+function renderDetail() {
+  const f = cur, v = V[f.id] || [];
+  const nums = ['BM Đực', 'BM Cái', 'Khác Đực', 'Khác Cái', 'Chưa XĐ'];
+  const th = 'px-3 py-2 font-semibold text-forest-900 bg-forest-100 border-b border-forest-200 whitespace-nowrap';
+  $('tab-detail').innerHTML = `
+  <div class="flex flex-wrap items-center gap-3">
+    <button onclick="showTab('list')" class="h-10 px-3 rounded-lg border border-forest-300 text-forest-800 text-sm font-medium flex items-center gap-1.5 bg-white">${ic('arrow-left')}Danh sách</button>
+    <h2 class="text-xl font-semibold text-forest-900">${f.ten}</h2>${badge(f.tt)}${badge(f.ttma)}
+    <div class="ml-auto flex gap-2"><button onclick="toast('Mở biểu mẫu sửa cơ sở')" class="h-10 px-3 rounded-lg bg-forest-600 text-white text-sm font-medium flex items-center gap-1.5">${ic('pencil')}Sửa</button>
+    <button onclick="toast('Đã chuyển vào thùng rác (xóa mềm)')" class="h-10 px-3 rounded-lg border border-red-200 text-red-600 text-sm font-medium flex items-center gap-1.5 bg-white">${ic('trash-2')}Xóa mềm</button></div>
+  </div>
+  <div class="grid lg:grid-cols-2 gap-4">
+    ${card('Thông tin chung & Mã số', 'badge-info', dl([['Tên cơ sở', f.ten], ['Mã cơ sở', f.ma], ['Ngày cấp', f.ngay], ['Tình trạng mã', f.ttma], ['Trạng thái', f.tt], ['Đơn vị quản lý', f.dv]]))}
+    ${card('Chủ sở hữu', 'user', dl([['Họ tên', f.chu], ['Địa chỉ', f.dcChu], ['CCCD', f.cccd], ['Mã số thuế', f.mst]]))}
+    ${card('Người quản lý', 'user-cog', dl([['Họ tên', f.ql]]))}
+    ${card('Địa chỉ & Tọa độ', 'map-pin', dl([['Thôn/tổ dân phố', f.thon], ['Xã/phường', f.xa], ['Latitude', `<span id="dLat">${f.lat}</span>`], ['Longitude', `<span id="dLng">${f.lng}</span>`]]) + `
+      <div class="grid sm:grid-cols-3 gap-2 mt-4">
+        <button onclick="getGPS()" class="h-10 rounded-lg border border-forest-300 text-forest-800 text-sm font-medium flex items-center justify-center gap-1.5 hover:bg-forest-50">${ic('locate-fixed')}Lấy GPS</button>
+        <a href="https://www.google.com/maps/dir/?api=1&destination=${f.lat},${f.lng}" target="_blank" rel="noopener" class="h-10 rounded-lg border border-forest-300 text-forest-800 text-sm font-medium flex items-center justify-center gap-1.5 hover:bg-forest-50">${ic('navigation')}Dẫn đường Google Maps</a>
+        <a href="https://earth.google.com/web/search/${f.lat},${f.lng}" target="_blank" rel="noopener" class="h-10 rounded-lg border border-forest-300 text-forest-800 text-sm font-medium flex items-center justify-center gap-1.5 hover:bg-forest-50">${ic('globe')}Xem Google Earth</a>
+      </div>`)}
+  </div>
+  <div class="bg-white rounded-xl border border-forest-200 overflow-hidden">
+    <div class="px-4 py-2.5 bg-forest-100 border-b border-forest-200 flex items-center gap-2"><span class="font-semibold text-forest-900 flex items-center gap-2">${ic('paw-print')}Loài đang nuôi</span>
+      <button onclick="toast('Mở biểu mẫu thêm loài')" class="ml-auto h-9 px-3 rounded-lg bg-forest-600 text-white text-sm font-medium flex items-center gap-1.5">${ic('plus')}Thêm loài</button></div>
+    <div class="overflow-x-auto scroll-thin"><table class="min-w-full text-sm">
+      <thead><tr><th class="${th} text-left">Loài</th>${nums.map(n => `<th class="${th} text-center">${n}</th>`).join('')}<th class="${th} text-center">Tổng</th><th class="${th} w-20"></th></tr></thead>
+      <tbody>${f.sp.map((s, r) => `<tr class="border-b border-forest-100">
+        <td class="px-3 py-2"><div class="font-medium">${s[0]}</div><div class="text-xs italic text-slate-500">${s[1]}</div></td>
+        ${s.slice(2).map(n => `<td class="px-2 py-2 text-center"><input type="number" min="0" value="${n}" oninput="calc()" class="sp w-16 h-9 text-center rounded-md border border-slate-300 focus:border-forest-500 outline-none" data-r="${r}"></td>`).join('')}
+        <td class="px-3 py-2 text-center font-semibold bg-forest-50" id="tot${r}" title="Tự tính, không nhập tay"></td>
+        <td class="px-2 text-center whitespace-nowrap"><button class="w-8 h-8 rounded-md hover:bg-forest-100 text-forest-700" onclick="toast('Sửa loài')">${ic('pencil')}</button><button class="w-8 h-8 rounded-md hover:bg-red-50 text-red-600" onclick="toast('Đã xóa mềm loài khỏi cơ sở')">${ic('trash-2')}</button></td></tr>`).join('')}</tbody>
+      <tfoot><tr class="bg-forest-50 font-semibold"><td class="px-3 py-2">Cộng toàn cơ sở</td>${nums.map((_, c) => `<td class="px-3 py-2 text-center" id="col${c}"></td>`).join('')}<td class="px-3 py-2 text-center text-forest-800" id="grand"></td><td></td></tr></tfoot>
+    </table></div>
+  </div>
+  <div class="bg-white rounded-xl border border-forest-200 overflow-hidden">
+    <div class="px-4 py-2.5 bg-forest-100 border-b border-forest-200 font-semibold text-forest-900 flex items-center gap-2">${ic('gavel')}Lịch sử xử lý vi phạm<span class="text-sm font-normal text-slate-500">(${v.length} quyết định)</span></div>
+    <div class="overflow-x-auto scroll-thin"><table class="min-w-full text-sm">
+      <thead><tr><th class="${th} text-left">Số quyết định</th><th class="${th} text-left">Ngày ban hành</th><th class="${th} text-left">Hành vi</th><th class="${th} text-right">Mức phạt</th><th class="${th} text-left">Tình trạng</th><th class="${th}">Hồ sơ</th></tr></thead>
+      <tbody>${v.map(x => `<tr class="border-b border-forest-100"><td class="px-3 py-2 font-medium whitespace-nowrap">${x[0]}</td><td class="px-3 py-2 whitespace-nowrap">${x[1]}</td><td class="px-3 py-2 min-w-[200px]">${x[2]}</td><td class="px-3 py-2 text-right whitespace-nowrap">${x[3]}</td><td class="px-3 py-2">${badge(x[4])}</td>
+        <td class="px-3 py-2 text-center"><button onclick="openModal('${x[0]}','${x[1]}')" class="h-9 px-3 rounded-lg border border-forest-300 text-forest-800 text-sm font-medium inline-flex items-center gap-1.5 hover:bg-forest-50">${ic('eye')}Xem nhanh</button></td></tr>`).join('') || '<tr><td colspan="6" class="p-6 text-center text-slate-500">Cơ sở này chưa có quyết định xử phạt.</td></tr>'}</tbody>
+    </table></div>
+  </div>`;
+  calc(); refresh();
+}
+function calc() {
+  const sums = [0, 0, 0, 0, 0]; let grand = 0;
+  const rows = {};
+  document.querySelectorAll('.sp').forEach((el, i) => { const n = +el.value || 0; sums[i % 5] += n; rows[el.dataset.r] = (rows[el.dataset.r] || 0) + n; grand += n; });
+  Object.entries(rows).forEach(([r, t]) => $('tot' + r).textContent = t);
+  sums.forEach((s, c) => $('col' + c).textContent = s); $('grand').textContent = grand;
+}
+function getGPS() {
+  if (!navigator.geolocation) return toast('Thiết bị không hỗ trợ GPS');
+  navigator.geolocation.getCurrentPosition(p => { $('dLat').textContent = p.coords.latitude.toFixed(5); $('dLng').textContent = p.coords.longitude.toFixed(5); toast('Đã cập nhật tọa độ hiện tại'); },
+    () => toast('Không lấy được vị trí. Hãy cho phép truy cập GPS.'));
+}
+function openModal(so, ngay) {
+  $('mTitle').textContent = so; $('mSub').textContent = `${cur.ten} · ${ngay} · Drive/DOCUMENTS`;
+  $('modal').classList.remove('hidden'); mTab('img'); refresh();
+}
+function closeModal() { $('modal').classList.add('hidden'); }
+function mTab(t) {
+  $('mImg').classList.toggle('hidden', t !== 'img'); $('mPdf').classList.toggle('hidden', t !== 'pdf');
+  $('mtImg').className = `px-3 py-1.5 rounded-t-md text-sm font-medium flex items-center gap-1.5 ${t === 'img' ? 'bg-forest-50 text-forest-800' : 'text-slate-500'}`;
+  $('mtPdf').className = `px-3 py-1.5 rounded-t-md text-sm font-medium flex items-center gap-1.5 ${t === 'pdf' ? 'bg-forest-50 text-forest-800' : 'text-slate-500'}`;
+}
+$('modal').addEventListener('click', e => { if (e.target === $('modal')) closeModal(); });
+
+const DIFF = [
+  { k:'Tên cơ sở', l:'Trại nai Đồ Sơn', d:'Trại nai Đồ Sơn' },
+  { k:'Họ tên chủ sở hữu', l:'Nguyễn Văn Hòa', d:'Nguyễn Văn Hoà' },
+  { k:'Họ tên người quản lý', l:'Nguyễn Văn Hòa', d:'Nguyễn Minh Khôi' },
+  { k:'Xã/phường', l:'P. Đồ Sơn', d:'P. Đồ Sơn' },
+  { k:'Latitude', l:'20.7109', d:'20.7114' },
+  { k:'Longitude', l:'106.7886', d:'106.7891' },
+  { k:'Tình trạng mã', l:'Có mã', d:'Có mã' },
+  { k:'Số lượng Nai – Chưa XĐ', l:'4', d:'7' },
+  { k:'Trạng thái hoạt động', l:'Hoạt động', d:'Hoạt động' }
+];
+const pick = {};
+function renderDiff() {
+  $('diffRows').innerHTML = DIFF.map((r, i) => {
+    const diff = r.l !== r.d;
+    const side = (s, v, name) => diff
+      ? `<label class="p-3 md:border-l border-forest-200 flex items-start gap-2 cursor-pointer has-[:checked]:bg-forest-100 has-[:checked]:ring-2 has-[:checked]:ring-inset has-[:checked]:ring-forest-500"><input type="radio" name="r${i}" value="${s}" ${pick[i] === s ? 'checked' : ''} onchange="setPick(${i},'${s}')" class="mt-1 accent-[#2f7a47] w-4 h-4"><span><span class="md:hidden block text-xs text-slate-500">${name}</span><span class="font-medium">${v}</span></span></label>`
+      : `<div class="p-3 md:border-l border-forest-100 text-slate-500"><span class="md:hidden block text-xs">${name}</span>${v}</div>`;
+    return `<div class="grid md:grid-cols-[190px_1fr_1fr] border-b border-forest-100 ${diff ? 'bg-amber-50 border-l-4 border-l-amber-400' : 'border-l-4 border-l-transparent'}">
+      <div class="p-3 text-sm ${diff ? 'font-semibold text-amber-900' : 'text-slate-500'} flex items-center gap-1.5">${diff ? ic('alert-triangle', 'w-4 h-4 text-amber-600') : ''}${r.k}</div>
+      ${side('local', r.l, 'Dữ liệu trên máy')}${side('drive', r.d, 'Dữ liệu trên Drive')}</div>`;
+  }).join('');
+  sumDiff(); refresh();
+}
+function setPick(i, s) { pick[i] = s; sumDiff(); }
+function sumDiff() {
+  const idx = DIFF.map((r, i) => r.l !== r.d ? i : -1).filter(i => i >= 0);
+  const n = idx.length, a = idx.filter(i => pick[i] === 'local').length, b = idx.filter(i => pick[i] === 'drive').length, left = n - a - b;
+  $('diffSum').innerHTML = `<b>${n} trường khác nhau</b> · Đã chọn ${a} từ máy, ${b} từ Drive` + (left ? ` · <span class="text-amber-700 font-medium">còn ${left} trường chưa chọn</span>` : ' · <span class="text-forest-700 font-medium">sẵn sàng gộp</span>');
+  $('btnMerge').disabled = left > 0;
+}
+function resolveAll(s) {
+  DIFF.forEach((r, i) => { if (r.l !== r.d) pick[i] = s; }); renderDiff();
+  toast(s === 'local' ? 'Đã giữ bản trên máy và sẽ đẩy lên Drive' : 'Đã giữ bản trên Drive và cập nhật về máy');
+}
+function resolveMerge() { toast('Đã gộp theo lựa chọn từng trường và lưu phiên bản v9'); }
+
+toggleNet(); toggleNet();
+renderNav('list'); renderTpls(); renderList(); renderDiff(); setView('table');
+window.addEventListener('resize', () => setView(view));
+</script>
+</body>
+</html>

@@ -1,0 +1,1710 @@
+import React, { useMemo, useState } from 'react';
+import { useLiveQuery } from 'dexie-react-hooks';
+import * as XLSX from 'xlsx';
+import {
+  Upload,
+  Download,
+  CheckCircle2,
+  AlertTriangle,
+  PlusCircle,
+  MapPin,
+  Building,
+  Tags,
+  Navigation,
+  Pencil,
+  Trash2,
+  ChevronRight,
+  ChevronDown,
+  Plus,
+  RotateCcw,
+  BookOpenCheck,
+  LocateFixed,
+  ArrowUp,
+  ArrowDown,
+  X
+} from 'lucide-react';
+import { ClassificationSubTab } from './ClassificationSubTab';
+import { formatDateVN, formatDateForFilename } from '../utils/formatters';
+import { buildStyledWorksheet, writeStyledWorkbook } from '../utils/excelStyleHelper';
+import { AutocompleteInput } from '../components/AutocompleteInput';
+import {
+  parseThreeTierExcel,
+  exportThreeTierTemplate,
+  type FieldRegistryItem,
+  type DataType,
+  type ImportPreviewResult,
+  type NewColumnSuggestion
+} from '../engines/excelEngine';
+import {
+  db,
+  createBaseMeta,
+  computeInventoryTotal,
+  logAudit,
+  type FieldRegistryRecord,
+  type Facility,
+  type Species,
+  type ViolationRecord,
+  type ManagementUnitRecord,
+  type BreedingPurposeRecord,
+  type LocationRecord
+} from '../db/database';
+import {
+  runDataAudit,
+  syncBreedingPurposesToFieldRegistry,
+  syncUnifiedVnClassificationFields,
+  syncVnOptionsFromData
+} from '../db/seed';
+
+function toEngineRegistry(records: FieldRegistryRecord[]): FieldRegistryItem[] {
+  return [...records]
+    .filter((r) => (r.entity_type || 'facility') === 'facility')
+    .sort((a, b) => (a.order || 0) - (b.order || 0))
+    .map((r) => {
+      let dt: DataType = 'text';
+      if (['number', 'date', 'select', 'multiselect', 'boolean'].includes(r.data_type)) {
+        dt = r.data_type as DataType;
+      } else if (r.data_type === 'coordinate') {
+        dt = 'number';
+      }
+      return {
+        key: r.key,
+        label: r.label,
+        group_l1: r.group_l1 || '',
+        group_l2: r.group_l2 || '',
+        data_type: dt,
+        options: r.options,
+        aliases: r.aliases,
+        legacy_names: r.legacy_names,
+        is_system_locked: r.is_system_locked,
+        required: r.required,
+        is_violation: r.is_violation
+      };
+    });
+}
+
+interface Props {
+  showToast: (msg: string) => void;
+}
+
+export const ExcelModule: React.FC<Props> = ({ showToast }) => {
+  const [subTab, setSubTab] = useState<'main' | 'classification' | 'units' | 'purposes' | 'locations'>('main');
+  const [preview, setPreview] = useState<ImportPreviewResult | null>(null);
+  const [fileName, setFileName] = useState('');
+  const [parseErr, setParseErr] = useState('');
+  // New column resolution: 'add' (Thêm mới vào dữ liệu lõi) | 'merge:<targetKey>' (Gộp vào trường sẵn có) | 'skip'
+  const [newColActions, setNewColActions] = useState<Record<string, string>>({});
+
+  // Auxiliary modals
+  const [unitModal, setUnitModal] = useState<Partial<ManagementUnitRecord> | null>(null);
+  const [unitCommuneSearch, setUnitCommuneSearch] = useState('');
+  const [purposeModal, setPurposeModal] = useState<Partial<BreedingPurposeRecord> | null>(null);
+  const [locModal, setLocModal] = useState<Partial<LocationRecord> | null>(null);
+  const [expandedNodes, setExpandedNodes] = useState<Record<string, boolean>>({ 'p:Hải Phòng': true });
+
+  // Smart Dedup & Overlapping-Tier Import Preview Modal (for Units, Locations, etc.)
+  const [catalogImportModal, setCatalogImportModal] = useState<{
+    kind: 'units' | 'locations';
+    title: string;
+    skippedExactCount: number;
+    items: Array<{
+      id: string;
+      status: 'new' | 'overlap';
+      label: string;
+      detail: string;
+      selected: boolean;
+      payload: any;
+      existingId?: string;
+    }>;
+  } | null>(null);
+
+  // Per-row selection for overlapping facilities in 3-tier Excel import
+  const [facRowSelected, setFacRowSelected] = useState<Record<number, boolean>>({});
+
+  const data = useLiveQuery(async () => {
+    const [registry, facilities, species, facilitySpecies, inventories, violations, locations, units, purposes, lastSnapshot] =
+      await Promise.all([
+        db.field_registry.filter((r) => !r.is_deleted).toArray(),
+        db.facilities.filter((f) => !f.is_deleted).toArray(),
+        db.species.filter((s) => !s.is_deleted).toArray(),
+        db.facility_species.filter((fs) => !fs.is_deleted).toArray(),
+        db.inventory.filter((i) => !i.is_deleted).toArray(),
+        db.violations.filter((v) => !v.is_deleted).toArray(),
+        db.locations.filter((l) => !l.is_deleted).toArray(),
+        db.management_units.filter((u) => !u.is_deleted).toArray(),
+        db.breeding_purposes.filter((p) => !p.is_deleted).toArray(),
+        db.import_snapshots.get('latest-excel-import')
+      ]);
+    return { registry, facilities, species, facilitySpecies, inventories, violations, locations, units, purposes, lastSnapshot };
+  }, []);
+
+  const engineRegistry = useMemo(() => (data ? toEngineRegistry(data.registry) : []), [data]);
+
+  const sortedUnits = useMemo(
+    () =>
+      [...(data?.units || [])].sort(
+        (a, b) => (a.order ?? 9999) - (b.order ?? 9999) || a.name.localeCompare(b.name, 'vi')
+      ),
+    [data?.units]
+  );
+
+  const allCommunesFromTree = useMemo(
+    () => [...new Set((data?.locations || []).map((l) => l.commune?.trim()).filter(Boolean) as string[])].sort((a, b) => a.localeCompare(b, 'vi')),
+    [data?.locations]
+  );
+
+  const moveUnitOrder = async (unitId: string, dir: -1 | 1) => {
+    const idx = sortedUnits.findIndex((u) => u.id === unitId);
+    const targetIdx = idx + dir;
+    if (idx < 0 || targetIdx < 0 || targetIdx >= sortedUnits.length) return;
+    const nextList = [...sortedUnits];
+    [nextList[idx], nextList[targetIdx]] = [nextList[targetIdx], nextList[idx]];
+    const now = new Date().toISOString();
+    await db.transaction('rw', [db.management_units], async () => {
+      for (let i = 0; i < nextList.length; i++) {
+        await db.management_units.update(nextList[i].id, {
+          order: i + 1,
+          updated_at: now,
+          version: (nextList[i].version || 0) + 1,
+          sync_status: 'pending'
+        });
+      }
+    });
+  };
+
+  const handleCaptureUnitGPS = () => {
+    if (!unitModal) return;
+    if (!navigator.geolocation) {
+      showToast('Thiết bị không hỗ trợ GPS');
+      return;
+    }
+    if (unitModal.lat !== null && unitModal.lat !== undefined && unitModal.lng !== null && unitModal.lng !== undefined) {
+      if (
+        !window.confirm(
+          `Đơn vị này đã có tọa độ GPS (${unitModal.lat}, ${unitModal.lng}). Bạn có muốn ghi đè bằng tọa độ GPS mới không?`
+        )
+      ) {
+        return;
+      }
+    }
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        const lat = Number(pos.coords.latitude.toFixed(5));
+        const lng = Number(pos.coords.longitude.toFixed(5));
+        setUnitModal((prev) => (prev ? { ...prev, lat, lng } : null));
+        showToast(`Đã cập nhật tọa độ GPS đơn vị: ${lat}, ${lng}`);
+      },
+      () => showToast('Không lấy được GPS. Hãy cấp quyền truy cập vị trí.')
+    );
+  };
+
+  // Purpose statistics (Requirement #4: auto stats of species count & total individuals per purpose)
+  const purposeStats = useMemo(() => {
+    if (!data) return [];
+    const invByFs = new Map(data.inventories.map((i) => [i.facility_species_id, i.total || 0]));
+    return data.purposes.map((p) => {
+      const matchingFs = data.facilitySpecies.filter(
+        (fs) =>
+          fs.purpose?.toUpperCase() === p.code.toUpperCase() ||
+          fs.purpose?.toLowerCase() === p.name.toLowerCase()
+      );
+      const uniqueSpecies = new Set(matchingFs.map((fs) => fs.species_id)).size;
+      const totalIndividuals = matchingFs.reduce((sum, fs) => sum + (invByFs.get(fs.id) || 0), 0);
+      return { ...p, speciesCount: uniqueSpecies, totalIndividuals, linkCount: matchingFs.length };
+    });
+  }, [data]);
+
+  // 3-Level Location Tree (Tỉnh/TP -> Xã/Phường -> Thôn/TDP)
+  const locationTree = useMemo(() => {
+    if (!data) return [];
+    const provinces = new Map<string, Map<string, LocationRecord[]>>();
+    for (const loc of data.locations) {
+      const p = loc.province?.trim() || 'Chưa phân Tỉnh/TP';
+      const c = loc.commune?.trim() || 'Chưa phân Xã/Phường';
+      if (!provinces.has(p)) provinces.set(p, new Map());
+      const commMap = provinces.get(p)!;
+      if (!commMap.has(c)) commMap.set(c, []);
+      commMap.get(c)!.push(loc);
+    }
+    return [...provinces.entries()].map(([province, commMap]) => ({
+      province,
+      communes: [...commMap.entries()].map(([commune, villages]) => ({
+        commune,
+        villages
+      }))
+    }));
+  }, [data]);
+
+  const handleExportTemplate = (withCurrentData: boolean) => {
+    if (!data) return;
+    if (!withCurrentData) {
+      exportThreeTierTemplate(engineRegistry, []);
+      showToast(`Đã tải xuống biểu mẫu Excel 3 tầng trống (${engineRegistry.length} cột từ Field Registry)`);
+      return;
+    }
+
+    const spMap = new Map(data.species.map((s) => [s.id, s]));
+    const rows: Record<string, any>[] = [];
+    let stt = 1;
+
+    for (const f of data.facilities) {
+      const invs = data.inventories.filter((i) => i.facility_id === f.id);
+      const vios = data.violations
+        .filter((v) => v.facility_id === f.id)
+        .map((v) => ({
+          violation_subject: v.subject,
+          violation_decision_date: v.decision_date,
+          violation_decision_number: v.decision_number,
+          violation_authority: v.authority,
+          violation_act: v.act,
+          violation_legal_basis: v.legal_basis
+        }));
+
+      const list = invs.length ? invs : [null];
+      const facStt = stt++;
+      for (const inv of list) {
+        const sp = inv ? spMap.get(inv.species_id) : undefined;
+        rows.push({
+          ...f,
+          __facility_id: f.id,
+          stt: facStt,
+          facility_province: f.province || 'Hải Phòng',
+          facility_commune: f.commune || '',
+          facility_village: f.village || '',
+          facility_address_detail: f.address_full,
+          species_vietnamese_name: sp?.vietnamese_name || '',
+          species_scientific_name: sp?.scientific_name || '',
+          vn_classification: sp?.vn_classification || 'Thông thường',
+          cites_classification: sp?.cites_appendix || 'Không',
+          breeding_purpose: 'Thương mại',
+          breeding_code_number: f.facility_code,
+          breeding_code_issue_date: f.code_issue_date,
+          owner_is_manager: f.owner_is_manager ? 'Có' : 'Không',
+          coord_google_x: f.lat ?? '',
+          coord_google_y: f.lng ?? '',
+          quantity_total: inv?.total ?? 0,
+          quantity_parent_male: inv?.bm_duc ?? 0,
+          quantity_parent_female: inv?.bm_cai ?? 0,
+          quantity_other_male: inv?.k_duc ?? 0,
+          quantity_other_female: inv?.k_cai ?? 0,
+          quantity_other_unknown: inv?.k_cxd ?? 0,
+          violation_status: vios.length ? 'Đã xử lý' : 'Không vi phạm',
+          violations: vios,
+          notes: f.note
+        });
+      }
+    }
+
+    exportThreeTierTemplate(engineRegistry, rows);
+    showToast(`Đã xuất ${rows.length} dòng dữ liệu ra Excel header gộp 3 tầng!`);
+  };
+
+  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setFileName(file.name);
+    setParseErr('');
+    try {
+      const res = await parseThreeTierExcel(file, engineRegistry);
+      setPreview(res);
+      const initActions: Record<string, string> = {};
+      res.newColumns.forEach((nc) => (initActions[nc.suggested_key] = 'add'));
+      setNewColActions(initActions);
+      // Initialize row selection (auto-skip exact duplicate facility+species rows!)
+      const initSel: Record<number, boolean> = {};
+      res.rows.forEach((r, idx) => {
+        const fName = String(r.facility_name || '').trim().toLowerCase();
+        const spName = String(r.species_vietnamese_name || '').trim().toLowerCase();
+        const existingFac = data?.facilities.find((f) => f.facility_name.trim().toLowerCase() === fName);
+        const exactMatch =
+          existingFac &&
+          (!spName ||
+            data?.inventories.some((inv) => {
+              if (inv.facility_id !== existingFac.id) return false;
+              const sp = data?.species.find((s) => s.id === inv.species_id);
+              return (
+                sp?.vietnamese_name.trim().toLowerCase() === spName &&
+                (inv.total || 0) === (Number(r.quantity_total) || 0)
+              );
+            }));
+        initSel[idx] = !exactMatch;
+      });
+      setFacRowSelected(initSel);
+    } catch (err: any) {
+      setPreview(null);
+      setParseErr(err?.message || 'Không thể đọc cấu trúc Excel 3 tầng');
+    }
+  };
+
+  const handleApproveNewColumn = async (nc: NewColumnSuggestion) => {
+    if (!data) return;
+    const facFields = data.registry.filter((r) => (r.entity_type || 'facility') === 'facility');
+    const nextOrder = Math.max(0, ...facFields.map((r) => r.order || 0)) + 1;
+    await db.field_registry.put({
+      ...createBaseMeta({ id: `fr-facility-${nc.suggested_key}` }),
+      entity_type: 'facility',
+      key: nc.suggested_key,
+      label: nc.header,
+      default_label: nc.header,
+      group_l1: nc.group_l1 || null,
+      group_l2: nc.group_l2 || null,
+      data_type: nc.suggested_type,
+      required: false,
+      options: [],
+      aliases: [nc.header],
+      legacy_names: [],
+      is_system_locked: false,
+      is_custom: true,
+      order: nextOrder
+    });
+    // Auto-add new core column to Facilities table's saved templates so it appears immediately
+    try {
+      const rawTpls = localStorage.getItem('wf_col_templates_v2');
+      if (rawTpls) {
+        const parsed = JSON.parse(rawTpls);
+        if (Array.isArray(parsed)) {
+          const updatedTpls = parsed.map((t: any, idx: number) =>
+            idx === 1 && Array.isArray(t.cols) && !t.cols.includes(nc.suggested_key)
+              ? { ...t, cols: [...t.cols, nc.suggested_key] }
+              : t
+          );
+          localStorage.setItem('wf_col_templates_v2', JSON.stringify(updatedTpls));
+        }
+      }
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleConfirmAtomicImport = async () => {
+    if (!preview || !data) return;
+    if (preview.errors.length > 0) {
+      showToast('Không thể nhập: File đang có lỗi nghiêm trọng. Hệ thống rollback!');
+      return;
+    }
+
+    // 1. Capture pre-import snapshot in IndexedDB so user can Undo completely (Requirement #2)
+    const snapshotPayload = {
+      facilities: await db.facilities.toArray(),
+      species: await db.species.toArray(),
+      facility_species: await db.facility_species.toArray(),
+      inventory: await db.inventory.toArray(),
+      violations: await db.violations.toArray(),
+      field_registry: await db.field_registry.toArray()
+    };
+    await db.import_snapshots.put({
+      ...createBaseMeta({ id: 'latest-excel-import' }),
+      file_name: fileName || 'excel_import.xlsx',
+      imported_rows: preview.rows.length,
+      snapshot_json: JSON.stringify(snapshotPayload)
+    });
+
+    let mergedVnAliases: string[] | null = null;
+    const importedVnGroups = new Set<string>();
+
+    await db.transaction(
+      'rw',
+      [db.field_registry, db.facilities, db.species, db.facility_species, db.inventory, db.violations],
+      async () => {
+        const mergeMap = new Map<string, string>();
+        for (const nc of preview.newColumns) {
+          const action = newColActions[nc.suggested_key] || 'add';
+          if (action === 'add') {
+            await handleApproveNewColumn(nc);
+          } else if (action.startsWith('merge:')) {
+            const targetKey = action.slice(6);
+            mergeMap.set(nc.suggested_key, targetKey);
+            const targetField = data.registry.find(
+              (f) => (f.entity_type || 'facility') === 'facility' && f.key === targetKey
+            );
+            if (targetField) {
+              const nextAliases = [...new Set([...(targetField.aliases || []), nc.header])];
+              await db.field_registry.update(targetField.id, {
+                aliases: nextAliases,
+                updated_at: new Date().toISOString(),
+                version: (targetField.version || 1) + 1
+              });
+              if (targetKey === 'vn_classification') {
+                mergedVnAliases = nextAliases;
+              }
+            }
+          }
+        }
+        const vioByRow = new Map(preview.violations.map((v) => [v.row, v.items]));
+
+        for (let rowIdx = 0; rowIdx < preview.rows.length; rowIdx++) {
+          if (facRowSelected[rowIdx] === false) continue;
+          const rawRow = preview.rows[rowIdx];
+          const r: Record<string, any> = { ...rawRow };
+          for (const [srcKey, tgtKey] of mergeMap.entries()) {
+            if (r[srcKey] !== undefined && (r[tgtKey] === undefined || r[tgtKey] === '')) {
+              r[tgtKey] = r[srcKey];
+            }
+          }
+          if (r.vn_classification && String(r.vn_classification).trim()) {
+            importedVnGroups.add(String(r.vn_classification).trim());
+          }
+          const facName = String(r.facility_name || '').trim();
+          if (!facName) continue;
+
+          const facId = crypto.randomUUID();
+          const fac: Facility = {
+            ...createBaseMeta({ id: facId }),
+            facility_code: String(r.breeding_code_number || ''),
+            code_status: r.breeding_code_number ? 'Hiện hành' : '',
+            code_issue_date: String(r.breeding_code_issue_date || ''),
+            facility_name: facName,
+            activity_status: String(r.activity_status || 'Đang hoạt động'),
+            owner_name: String(r.owner_name || ''),
+            owner_type: String(r.owner_type || 'Cá nhân'),
+            owner_phone: String(r.owner_phone || ''),
+            owner_cccd: String(r.owner_id_number || ''),
+            owner_is_manager: r.owner_is_manager === 'Có' || r.owner_is_manager === true,
+            manager_name: String(r.manager_name || r.owner_name || ''),
+            province: String(r.facility_province || 'Hải Phòng'),
+            commune: String(r.facility_commune || ''),
+            village: String(r.facility_village || ''),
+            address_full:
+              String(r.facility_address_detail || '') ||
+              [r.facility_village, r.facility_commune, r.facility_province].filter(Boolean).join(', '),
+            lat: typeof r.coord_google_x === 'number' ? r.coord_google_x : null,
+            lng: typeof r.coord_google_y === 'number' ? r.coord_google_y : null,
+            management_unit: String(r.management_unit || 'Hạt Kiểm lâm khu vực I'),
+            violation_status: vioByRow.has(r._row) ? 'Đã xử phạt' : 'Chưa xử phạt',
+            note: String(r.notes || '')
+          };
+          await db.facilities.put(fac);
+
+          if (r.species_vietnamese_name) {
+            let sp = await db.species
+              .filter((s) => !s.is_deleted && s.vietnamese_name.toLowerCase() === String(r.species_vietnamese_name).toLowerCase())
+              .first();
+            if (!sp) {
+              const spId = crypto.randomUUID();
+              sp = {
+                ...createBaseMeta({ id: spId }),
+                species_code: `SP-IMP-${Math.floor(100 + Math.random() * 900)}`,
+                vietnamese_name: String(r.species_vietnamese_name),
+                scientific_name: String(r.species_scientific_name || ''),
+                other_names: r.species_other_name ? [String(r.species_other_name)] : [],
+                vn_classification: String(r.vn_classification || 'Thông thường'),
+                vn_priority: false,
+                cites_appendix: String(r.cites_classification || 'Không'),
+                legal_source: '85/2025/TT-BNNMT',
+                effective_date: '2026-01-01',
+                status: 'Đang áp dụng'
+              } as Species;
+              await db.species.put(sp);
+            }
+
+            const fsId = crypto.randomUUID();
+            await db.facility_species.put({
+              ...createBaseMeta({ id: fsId }),
+              facility_id: facId,
+              species_id: sp.id,
+              purpose: String(r.breeding_purpose || 'T')
+            });
+
+            const invNums = {
+              bm_duc: Number(r.quantity_parent_male || 0),
+              bm_cai: Number(r.quantity_parent_female || 0),
+              k_duc: Number(r.quantity_other_male || 0),
+              k_cai: Number(r.quantity_other_female || 0),
+              k_cxd: Number(r.quantity_other_unknown || 0)
+            };
+            await db.inventory.put({
+              ...createBaseMeta(),
+              facility_species_id: fsId,
+              facility_id: facId,
+              species_id: sp.id,
+              ...invNums,
+              total: computeInventoryTotal(invNums)
+            });
+          }
+
+          for (const vItem of vioByRow.get(r._row) || []) {
+            const vio: ViolationRecord = {
+              ...createBaseMeta(),
+              facility_id: facId,
+              decision_number: String(vItem.violation_decision_number || ''),
+              decision_date: String(vItem.violation_decision_date || ''),
+              authority: String(vItem.violation_authority || ''),
+              subject: String(vItem.violation_subject || fac.owner_name),
+              act: String(vItem.violation_act || ''),
+              legal_basis: String(vItem.violation_legal_basis || ''),
+              fine_amount: 0,
+              status: 'Đã xử lý',
+              note: 'Tách tự động từ ô Alt+Enter Excel 3 tầng'
+            };
+            await db.violations.put(vio);
+          }
+        }
+      }
+    );
+
+    if (mergedVnAliases) {
+      await syncUnifiedVnClassificationFields({ aliases: mergedVnAliases });
+    }
+    if (importedVnGroups.size > 0) {
+      await syncVnOptionsFromData([...importedVnGroups]);
+    }
+
+    await logAudit('IMPORT_EXCEL_3TIER', 'facilities', 'batch', `Nhập thành công ${preview.rows.length} dòng từ ${fileName}`);
+    await runDataAudit();
+    showToast(`Đã nhập toàn vẹn ${preview.rows.length} dòng dữ liệu từ Excel 3 tầng (đã lưu bản chụp Hoàn tác)!`);
+    setPreview(null);
+  };
+
+  const handleUndoLastImport = async () => {
+    const snap = data?.lastSnapshot;
+    if (!snap) return;
+    const ok = window.confirm(
+      `Xác nhận HOÀN TÁC lần nhập file "${snap.file_name}" (${snap.imported_rows} dòng, lúc ${new Date(snap.created_at).toLocaleString('vi-VN')})?\nToàn bộ dữ liệu cơ sở, loài, tồn kho, vi phạm và Field Registry sẽ trở về nguyên trạng trước khi nhập.`
+    );
+    if (!ok) return;
+
+    const restored = JSON.parse(snap.snapshot_json);
+    await db.transaction(
+      'rw',
+      [db.facilities, db.species, db.facility_species, db.inventory, db.violations, db.field_registry, db.import_snapshots],
+      async () => {
+        await db.facilities.clear();
+        await db.species.clear();
+        await db.facility_species.clear();
+        await db.inventory.clear();
+        await db.violations.clear();
+        await db.field_registry.clear();
+
+        if (restored.facilities?.length) await db.facilities.bulkPut(restored.facilities);
+        if (restored.species?.length) await db.species.bulkPut(restored.species);
+        if (restored.facility_species?.length) await db.facility_species.bulkPut(restored.facility_species);
+        if (restored.inventory?.length) await db.inventory.bulkPut(restored.inventory);
+        if (restored.violations?.length) await db.violations.bulkPut(restored.violations);
+        if (restored.field_registry?.length) await db.field_registry.bulkPut(restored.field_registry);
+        await db.import_snapshots.delete('latest-excel-import');
+      }
+    );
+
+    await logAudit('UNDO_EXCEL_IMPORT', 'facilities', 'batch', `Hoàn tác lần nhập Excel "${snap.file_name}"`);
+    await runDataAudit();
+    showToast(`Đã hoàn tác nguyên trạng trước khi nhập file "${snap.file_name}"!`);
+  };
+
+  // Export / Import Management Units Excel (with Styled A4 + Smart Dedup Preview + Reset)
+  const exportUnitsExcel = () => {
+    if (!data) return;
+    const headers = ['STT', 'Tên đơn vị', 'Địa bàn phụ trách', 'Địa chỉ', 'Điện thoại', 'Người phụ trách', 'Vĩ độ (Lat)', 'Kinh độ (Lng)'];
+    const body = sortedUnits.map((u, idx) => [
+      idx + 1,
+      u.name,
+      u.area || '',
+      u.address || '',
+      u.phone || '',
+      u.leader_name || '',
+      u.lat ?? '',
+      u.lng ?? ''
+    ]);
+    const aoa = [headers, ...body];
+    const ws = buildStyledWorksheet({
+      aoa,
+      headerStartRow: 0,
+      headerRowCount: 1,
+      dataStartRow: 1,
+      dataEndRow: Math.max(1, aoa.length - 1),
+      colCount: headers.length,
+      centerColIndices: [0, 6, 7]
+    });
+    writeStyledWorkbook([{ name: 'DonViQuanLy', ws }], `danh_muc_don_vi_quan_ly_${formatDateForFilename()}.xlsx`);
+    showToast('Đã xuất file Excel danh mục Đơn vị quản lý chuẩn A4!');
+  };
+
+  const importUnitsExcel = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file || !data) return;
+    const wb = XLSX.read(await file.arrayBuffer(), { type: 'array' });
+    const ws = wb.Sheets[wb.SheetNames[0]];
+    const rows: any[] = XLSX.utils.sheet_to_json(ws);
+
+    const norm = (s: string) => s.trim().toLowerCase();
+    let skippedExactCount = 0;
+    const items: NonNullable<typeof catalogImportModal>['items'] = [];
+
+    rows.forEach((r, idx) => {
+      const name = String(r['Tên đơn vị'] || r['name'] || '').trim();
+      if (!name) return;
+      const area = String(r['Địa bàn phụ trách'] || r['area'] || '').trim();
+      const address = String(r['Địa chỉ'] || r['address'] || '').trim();
+      const phone = String(r['Điện thoại'] || r['phone'] || '').trim();
+      const leader_name = String(r['Người phụ trách'] || r['leader_name'] || '').trim();
+      const lat = r['Vĩ độ (Lat)'] !== undefined && r['Vĩ độ (Lat)'] !== '' ? Number(r['Vĩ độ (Lat)']) : null;
+      const lng = r['Kinh độ (Lng)'] !== undefined && r['Kinh độ (Lng)'] !== '' ? Number(r['Kinh độ (Lng)']) : null;
+
+      const existing = data.units.find((u) => norm(u.name) === norm(name));
+      if (existing) {
+        const isExact =
+          norm(existing.area || '') === norm(area) &&
+          norm(existing.address || '') === norm(address) &&
+          norm(existing.phone || '') === norm(phone) &&
+          norm(existing.leader_name || '') === norm(leader_name);
+        if (isExact) {
+          skippedExactCount++;
+          return;
+        }
+        items.push({
+          id: `u-${idx}`,
+          status: 'overlap',
+          label: name,
+          detail: `Trùng tên đơn vị — Địa bàn mới: "${area || '—'}", SĐT: "${phone || '—'}" (Cũ: "${existing.area || '—'}")`,
+          selected: true,
+          existingId: existing.id,
+          payload: { name, area, address, phone, leader_name, lat, lng }
+        });
+      } else {
+        items.push({
+          id: `u-${idx}`,
+          status: 'new',
+          label: name,
+          detail: `Mới hoàn toàn — Địa bàn: "${area || '—'}"`,
+          selected: true,
+          payload: { name, area, address, phone, leader_name, lat, lng }
+        });
+      }
+    });
+
+    e.target.value = '';
+    if (items.length === 0) {
+      showToast(`Tất cả ${skippedExactCount} đơn vị trong file đều trùng hoàn toàn với dữ liệu hiện có (đã tự động bỏ qua)!`);
+      return;
+    }
+    setCatalogImportModal({
+      kind: 'units',
+      title: `Xem trước nhập Đơn vị quản lý (${file.name})`,
+      skippedExactCount,
+      items
+    });
+  };
+
+  const handleResetUnits = async () => {
+    if (!data || data.units.length === 0) {
+      showToast('Danh mục Đơn vị quản lý hiện đang trống.');
+      return;
+    }
+    if (
+      !window.confirm(
+        `Xác nhận XÓA TOÀN BỘ ${data.units.length} Đơn vị quản lý hiện có để nạp lại từ đầu?\n(Hệ thống sẽ tự lưu 1 bản snapshot tạm và ghi Nhật ký thao tác trước khi xóa).`
+      )
+    ) {
+      return;
+    }
+    const allUnits = await db.management_units.toArray();
+    await db.import_snapshots.put({
+      ...createBaseMeta({ id: 'reset-units-snapshot' }),
+      file_name: 'snapshot_truoc_khi_xoa_don_vi_ql.json',
+      imported_rows: allUnits.length,
+      snapshot_json: JSON.stringify({ management_units: allUnits })
+    });
+    await db.management_units.clear();
+    await logAudit('RESET_MANAGEMENT_UNITS', 'management_units', 'all', `Xóa sạch ${allUnits.length} đơn vị quản lý (đã lưu snapshot tạm)`);
+    showToast(`Đã xóa sạch ${allUnits.length} đơn vị quản lý (đã lưu snapshot dự phòng)!`);
+  };
+
+  // Export / Import Locations 3-level Excel (with Styled A4 + Smart Dedup Preview + Reset)
+  const exportLocationsExcel = () => {
+    if (!data) return;
+    const headers = ['STT', 'Tỉnh/Thành phố', 'Xã/Phường', 'Thôn/TDP'];
+    const body = data.locations.map((l, idx) => [idx + 1, l.province, l.commune, l.village]);
+    const aoa = [headers, ...body];
+    const ws = buildStyledWorksheet({
+      aoa,
+      headerStartRow: 0,
+      headerRowCount: 1,
+      dataStartRow: 1,
+      dataEndRow: Math.max(1, aoa.length - 1),
+      colCount: headers.length,
+      centerColIndices: [0]
+    });
+    writeStyledWorkbook([{ name: 'DiaDanh3Cap', ws }], `cay_dia_danh_3_cap_${formatDateForFilename()}.xlsx`);
+    showToast('Đã xuất file Excel Cây địa danh 3 cấp chuẩn A4!');
+  };
+
+  const importLocationsExcel = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file || !data) return;
+    const wb = XLSX.read(await file.arrayBuffer(), { type: 'array' });
+    const ws = wb.Sheets[wb.SheetNames[0]];
+    const rows: any[] = XLSX.utils.sheet_to_json(ws);
+
+    const norm = (s: string) => s.trim().toLowerCase();
+    let skippedExactCount = 0;
+    const items: NonNullable<typeof catalogImportModal>['items'] = [];
+    const seenInFile = new Set<string>();
+
+    rows.forEach((r, idx) => {
+      const province = String(r['Tỉnh/Thành phố'] || r['province'] || '').trim();
+      const commune = String(r['Xã/Phường'] || r['commune'] || '').trim();
+      const village = String(r['Thôn/TDP'] || r['village'] || '').trim();
+      if (!province && !commune) return;
+
+      const sig = `${norm(province)}|${norm(commune)}|${norm(village)}`;
+      if (seenInFile.has(sig)) return;
+      seenInFile.add(sig);
+
+      const exact = data.locations.find(
+        (l) => norm(l.province) === norm(province) && norm(l.commune) === norm(commune) && norm(l.village) === norm(village)
+      );
+      if (exact) {
+        skippedExactCount++;
+        return;
+      }
+
+      const overlapParent = data.locations.some(
+        (l) => norm(l.province) === norm(province) && norm(l.commune) === norm(commune)
+      );
+      items.push({
+        id: `loc-${idx}`,
+        status: overlapParent ? 'overlap' : 'new',
+        label: [province, commune, village].filter(Boolean).join(' › '),
+        detail: overlapParent
+          ? `Trùng phân tầng Tỉnh/Xã đã có — bổ sung Thôn/TDP mới: "${village || '(Cấp xã)'}"`
+          : 'Phân tầng địa danh mới hoàn toàn',
+        selected: true,
+        payload: { province, commune, village }
+      });
+    });
+
+    e.target.value = '';
+    if (items.length === 0) {
+      showToast(`Tất cả ${skippedExactCount} địa danh trong file đều trùng hoàn toàn với Cây địa danh hiện có (đã tự động bỏ qua)!`);
+      return;
+    }
+    setCatalogImportModal({
+      kind: 'locations',
+      title: `Xem trước nhập Cây Địa danh 3 cấp (${file.name})`,
+      skippedExactCount,
+      items
+    });
+  };
+
+  const handleConfirmCatalogImport = async () => {
+    if (!catalogImportModal) return;
+    const chosen = catalogImportModal.items.filter((i) => i.selected);
+    if (chosen.length === 0) {
+      setCatalogImportModal(null);
+      showToast('Không có mục nào được chọn để nhập.');
+      return;
+    }
+    if (catalogImportModal.kind === 'units') {
+      const now = new Date().toISOString();
+      for (const it of chosen) {
+        const existing = it.existingId ? await db.management_units.get(it.existingId) : undefined;
+        await db.management_units.put({
+          ...createBaseMeta({
+            id: existing?.id || it.existingId,
+            created_at: existing?.created_at || now,
+            updated_at: now,
+            version: (existing?.version || 0) + 1,
+            sync_status: 'pending'
+          }),
+          ...it.payload
+        });
+      }
+      await logAudit('IMPORT_UNITS_EXCEL', 'management_units', 'batch', `Nhập ${chosen.length} đơn vị quản lý (bỏ qua ${catalogImportModal.skippedExactCount} trùng)`);
+      showToast(`Đã áp dụng ${chosen.length} đơn vị quản lý (tự bỏ qua ${catalogImportModal.skippedExactCount} dòng trùng hoàn toàn)!`);
+    } else {
+      for (const it of chosen) {
+        await db.locations.put({
+          ...createBaseMeta(),
+          ...it.payload
+        });
+      }
+      await logAudit('IMPORT_LOCATIONS_EXCEL', 'locations', 'batch', `Nhập ${chosen.length} địa danh 3 cấp (bỏ qua ${catalogImportModal.skippedExactCount} trùng)`);
+      showToast(`Đã thêm ${chosen.length} địa danh mới (tự bỏ qua ${catalogImportModal.skippedExactCount} dòng trùng hoàn toàn)!`);
+    }
+    setCatalogImportModal(null);
+  };
+
+  const handleResetLocations = async () => {
+    if (!data || data.locations.length === 0) {
+      showToast('Cây Địa danh 3 cấp hiện đang trống.');
+      return;
+    }
+    if (
+      !window.confirm(
+        `Xác nhận XÓA TOÀN BỘ ${data.locations.length} địa danh trong Cây Địa danh 3 cấp để nạp lại từ đầu?\n(Hệ thống sẽ tự lưu 1 bản snapshot tạm và ghi Nhật ký thao tác trước khi xóa).`
+      )
+    ) {
+      return;
+    }
+    const allLocs = await db.locations.toArray();
+    await db.import_snapshots.put({
+      ...createBaseMeta({ id: 'reset-locations-snapshot' }),
+      file_name: 'snapshot_truoc_khi_xoa_dia_danh.json',
+      imported_rows: allLocs.length,
+      snapshot_json: JSON.stringify({ locations: allLocs })
+    });
+    await db.locations.clear();
+    await logAudit('RESET_LOCATIONS', 'locations', 'all', `Xóa sạch ${allLocs.length} địa danh 3 cấp (đã lưu snapshot tạm)`);
+    showToast(`Đã xóa sạch ${allLocs.length} địa danh 3 cấp (đã lưu snapshot dự phòng)!`);
+  };
+
+  if (!data) return <div className="p-6 text-sm text-slate-500">Đang tải bộ máy Excel & Danh mục phụ trợ...</div>;
+
+  return (
+    <div className="space-y-4">
+      <div className="bg-white rounded-xl border border-forest-200 p-3 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap gap-1.5">
+          {[
+            { id: 'main', label: 'Thông tin cơ sở nuôi', icon: Download },
+            { id: 'classification', label: 'Phân loại (VN & CITES)', icon: BookOpenCheck },
+            { id: 'units', label: `Đơn vị quản lý (${data.units.length})`, icon: Building },
+            { id: 'purposes', label: `Mục đích nuôi (${data.purposes.length})`, icon: Tags },
+            { id: 'locations', label: `Cây Địa danh 3 cấp (${data.locations.length})`, icon: MapPin }
+          ].map((t) => {
+            const Icon = t.icon;
+            const active = subTab === t.id;
+            return (
+              <button
+                key={t.id}
+                onClick={() => setSubTab(t.id as any)}
+                className={`h-9 px-3 rounded-lg text-xs font-medium flex items-center gap-1.5 border transition ${
+                  active
+                    ? 'bg-forest-600 text-white border-forest-600'
+                    : 'bg-forest-50/50 text-forest-800 border-forest-200 hover:bg-forest-100'
+                }`}
+              >
+                <Icon className="w-4 h-4" /> {t.label}
+              </button>
+            );
+          })}
+        </div>
+
+        {subTab === 'main' && (
+          <div className="flex flex-wrap gap-2">
+            {data.lastSnapshot && (
+              <button
+                onClick={handleUndoLastImport}
+                className="h-9 px-3 rounded-lg border border-amber-400 bg-amber-50 hover:bg-amber-100 text-amber-900 text-xs font-semibold flex items-center gap-1.5"
+                title={`Khôi phục trước khi nhập ${data.lastSnapshot.file_name}`}
+              >
+                <RotateCcw className="w-4 h-4" /> Hoàn tác lần nhập gần nhất ({data.lastSnapshot.imported_rows} dòng)
+              </button>
+            )}
+            <button
+              onClick={() => handleExportTemplate(false)}
+              className="h-9 px-3 rounded-lg border border-forest-300 bg-white hover:bg-forest-50 text-forest-800 text-xs font-medium flex items-center gap-1.5"
+            >
+              <Download className="w-4 h-4" /> Tải mẫu trống ({engineRegistry.length} cột)
+            </button>
+            <button
+              onClick={() => handleExportTemplate(true)}
+              className="h-9 px-3 rounded-lg bg-forest-600 hover:bg-forest-700 text-white text-xs font-medium flex items-center gap-1.5"
+            >
+              <Download className="w-4 h-4" /> Xuất dữ liệu ra Excel 3 tầng
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* TAB 1: EXCEL 3 TIERS */}
+      {subTab === 'main' && (
+        <div className="space-y-4">
+          <div className="bg-white rounded-xl border-2 border-dashed border-forest-300 p-6 text-center space-y-2">
+            <Upload className="w-10 h-10 mx-auto text-forest-500" />
+            <h3 className="font-semibold text-forest-900">Nhập file Excel (.xlsx) Header gộp tối đa 3 tầng</h3>
+            <p className="text-xs text-slate-500 max-w-xl mx-auto">
+              Tự động đọc cấu trúc cột mới nhất từ Field Registry (kể cả tên đổi mới, <code>aliases</code>, <code>legacy_names</code> và trường mở rộng), tách nhiều quyết định xử phạt theo <code>Alt+Enter</code> và kiểm tra toàn vẹn trước khi lưu.
+            </p>
+            <div className="pt-2">
+              <label className="inline-flex items-center gap-2 h-10 px-4 rounded-lg bg-forest-600 hover:bg-forest-700 text-white text-sm font-medium cursor-pointer">
+                <Upload className="w-4 h-4" /> Chọn file Excel từ thiết bị
+                <input type="file" accept=".xlsx,.xls" onChange={handleFileChange} className="hidden" />
+              </label>
+            </div>
+            {fileName && <div className="text-xs text-forest-700 font-medium">Đã chọn: {fileName}</div>}
+            {parseErr && <div className="text-xs text-red-600 font-medium">{parseErr}</div>}
+          </div>
+
+          {preview && (
+            <div className="bg-white rounded-xl border border-forest-200 p-4 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-forest-100 pb-3">
+                <div>
+                  <h4 className="font-semibold text-forest-900">Xem trước trước khi nhập</h4>
+                  <p className="text-xs text-slate-500">
+                    Đọc được <b>{preview.total}</b> dòng · Khớp <b>{Object.keys(preview.mapped).length}</b> cột ·{' '}
+                    <b>{preview.violations.length}</b> dòng có vi phạm · <b>{preview.errors.length}</b> lỗi
+                  </p>
+                </div>
+                <button
+                  onClick={handleConfirmAtomicImport}
+                  disabled={preview.errors.length > 0 || preview.total === 0}
+                  className="h-10 px-4 rounded-lg bg-forest-600 hover:bg-forest-700 text-white text-sm font-medium flex items-center gap-1.5 disabled:opacity-40"
+                >
+                  <CheckCircle2 className="w-4 h-4" /> Xác nhận nhập vào IndexedDB
+                </button>
+              </div>
+
+              {preview.newColumns.length > 0 && (
+                <div className="rounded-lg bg-amber-50 border border-amber-200 p-3 space-y-2">
+                  <div className="text-xs font-semibold text-amber-900 flex items-center gap-1.5">
+                    <PlusCircle className="w-4 h-4" /> Phát hiện {preview.newColumns.length} cột mới — Chọn Thêm mới vào dữ liệu lõi HOẶC Gộp vào trường có sẵn:
+                  </div>
+                  {preview.newColumns.map((nc) => (
+                    <div key={nc.suggested_key} className="flex flex-wrap items-center justify-between gap-2 text-xs bg-white p-2 rounded border border-amber-200">
+                      <span>
+                        <b>{nc.header}</b> → <code>{nc.suggested_key}</code> ({nc.suggested_type})
+                      </span>
+                      <select
+                        value={newColActions[nc.suggested_key] || 'add'}
+                        onChange={(e) => setNewColActions({ ...newColActions, [nc.suggested_key]: e.target.value })}
+                        className="h-8 rounded border border-amber-300 bg-white px-2 text-xs font-medium"
+                      >
+                        <option value="add">(a) Thêm mới vào dữ liệu lõi (Field Registry)</option>
+                        <option value="skip">Bỏ qua cột này</option>
+                        {engineRegistry.map((f) => (
+                          <option key={f.key} value={`merge:${f.key}`}>
+                            (b) Gộp vào trường: {f.label} ({f.key})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {preview.errors.length > 0 && (
+                <div className="rounded-lg bg-red-50 border border-red-200 p-3 space-y-1">
+                  <div className="text-xs font-semibold text-red-800 flex items-center gap-1.5">
+                    <AlertTriangle className="w-4 h-4" /> Danh sách lỗi cần sửa:
+                  </div>
+                  <ul className="text-xs text-red-700 list-disc pl-5 max-h-40 overflow-auto">
+                    {preview.errors.map((e, i) => (
+                      <li key={i}>Dòng {e.row} · <code>{e.key}</code>: {e.message}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* TAB 1B: PHÂN LOẠI (VIỆT NAM & CITES) */}
+      {subTab === 'classification' && <ClassificationSubTab showToast={showToast} />}
+
+      {/* TAB 2: ĐƠN VỊ QUẢN LÝ */}
+      {subTab === 'units' && (
+        <div className="bg-white rounded-xl border border-forest-200 overflow-hidden">
+          <div className="px-4 py-3 bg-forest-100 border-b border-forest-200 flex flex-wrap items-center justify-between gap-2">
+            <span className="font-semibold text-forest-900 text-sm">Danh mục Đơn vị Kiểm lâm quản lý ({data.units.length})</span>
+            <div className="flex flex-wrap gap-2">
+              <button onClick={exportUnitsExcel} className="h-8 px-3 rounded-lg border border-forest-300 bg-white text-forest-800 text-xs font-medium flex items-center gap-1">
+                <Download className="w-3.5 h-3.5" /> Xuất Excel
+              </button>
+              <label className="h-8 px-3 rounded-lg border border-forest-300 bg-white text-forest-800 text-xs font-medium flex items-center gap-1 cursor-pointer">
+                <Upload className="w-3.5 h-3.5" /> Nhập Excel
+                <input type="file" accept=".xlsx,.xls" onChange={importUnitsExcel} className="hidden" />
+              </label>
+              <button
+                onClick={handleResetUnits}
+                className="h-8 px-3 rounded-lg border border-red-200 bg-white hover:bg-red-50 text-red-700 text-xs font-medium flex items-center gap-1"
+              >
+                <Trash2 className="w-3.5 h-3.5" /> Xóa dữ liệu
+              </button>
+              <button
+                onClick={() => setUnitModal({ name: '', area: '', address: '', phone: '', leader_name: '', lat: null, lng: null })}
+                className="h-8 px-3 rounded-lg bg-forest-600 text-white text-xs font-medium flex items-center gap-1"
+              >
+                <Plus className="w-3.5 h-3.5" /> Thêm đơn vị
+              </button>
+            </div>
+          </div>
+          <div className="overflow-x-auto scroll-thin">
+            <table className="min-w-full text-sm">
+              <thead>
+                <tr className="bg-forest-50 border-b border-forest-200 text-forest-900">
+                  <th className="px-3 py-2 text-left font-semibold">Tên đơn vị</th>
+                  <th className="px-3 py-2 text-left font-semibold">Địa bàn phụ trách</th>
+                  <th className="px-3 py-2 text-left font-semibold">Địa chỉ trụ sở</th>
+                  <th className="px-3 py-2 text-left font-semibold">Người phụ trách & SĐT</th>
+                  <th className="px-3 py-2 text-center font-semibold">Tọa độ & Dẫn đường</th>
+                  <th className="px-3 py-2 text-center font-semibold w-24">Thao tác</th>
+                </tr>
+              </thead>
+              <tbody>
+                {sortedUnits.map((u, uIdx) => (
+                  <tr key={u.id} className="border-b border-forest-100 hover:bg-forest-50/40">
+                    <td className="px-3 py-2 font-semibold text-forest-900">{u.name}</td>
+                    <td className="px-3 py-2 text-xs">{u.area || '—'}</td>
+                    <td className="px-3 py-2 text-xs text-slate-600">{u.address || '—'}</td>
+                    <td className="px-3 py-2 text-xs">
+                      <div className="font-medium">{u.leader_name || '—'}</div>
+                      <div className="text-slate-500 font-mono">{u.phone || '—'}</div>
+                    </td>
+                    <td className="px-3 py-2 text-center text-xs">
+                      {u.lat && u.lng ? (
+                        <a
+                          href={`https://www.google.com/maps/dir/?api=1&destination=${u.lat},${u.lng}`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-forest-300 text-forest-800 hover:bg-forest-50 font-medium"
+                        >
+                          <Navigation className="w-3.5 h-3.5" /> Google Maps
+                        </a>
+                      ) : (
+                        <span className="text-slate-400">Chưa có tọa độ</span>
+                      )}
+                    </td>
+                    <td className="px-3 py-2 text-center whitespace-nowrap">
+                      <button
+                        type="button"
+                        disabled={uIdx === 0}
+                        onClick={() => moveUnitOrder(u.id, -1)}
+                        className="w-7 h-7 inline-grid place-items-center rounded hover:bg-forest-100 text-slate-600 disabled:opacity-30"
+                        title="Di chuyển lên"
+                      >
+                        <ArrowUp className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={uIdx === sortedUnits.length - 1}
+                        onClick={() => moveUnitOrder(u.id, 1)}
+                        className="w-7 h-7 inline-grid place-items-center rounded hover:bg-forest-100 text-slate-600 disabled:opacity-30"
+                        title="Di chuyển xuống"
+                      >
+                        <ArrowDown className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        onClick={() => {
+                          setUnitCommuneSearch('');
+                          setUnitModal(u);
+                        }}
+                        className="w-7 h-7 inline-grid place-items-center rounded hover:bg-forest-100 text-forest-700"
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        onClick={async () => {
+                          if (!window.confirm(`Xóa mềm đơn vị "${u.name}"?`)) return;
+                          await db.management_units.update(u.id, {
+                            is_deleted: true,
+                            updated_at: new Date().toISOString(),
+                            version: (u.version || 0) + 1,
+                            sync_status: 'pending'
+                          });
+                          showToast(`Đã xóa đơn vị "${u.name}"`);
+                        }}
+                        className="w-7 h-7 inline-grid place-items-center rounded hover:bg-red-50 text-red-600"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 3: MỤC ĐÍCH NUÔI */}
+      {subTab === 'purposes' && (
+        <div className="bg-white rounded-xl border border-forest-200 overflow-hidden">
+          <div className="px-4 py-3 bg-forest-100 border-b border-forest-200 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <span className="font-semibold text-forest-900 text-sm">Danh mục Mục đích nuôi (Mã ký hiệu CITES / VN)</span>
+              <p className="text-xs text-slate-600">Tự động thống kê số loài và tổng số cá thể đang nuôi theo từng mã mục đích.</p>
+            </div>
+            <button
+              onClick={() => setPurposeModal({ code: '', name: '', description: '' })}
+              className="h-8 px-3 rounded-lg bg-forest-600 text-white text-xs font-medium flex items-center gap-1"
+            >
+              <Plus className="w-3.5 h-3.5" /> Thêm mục đích nuôi
+            </button>
+          </div>
+          <div className="overflow-x-auto scroll-thin">
+            <table className="min-w-full text-sm">
+              <thead>
+                <tr className="bg-forest-50 border-b border-forest-200 text-forest-900">
+                  <th className="px-3 py-2 text-center font-semibold w-24">Mã ký hiệu</th>
+                  <th className="px-3 py-2 text-left font-semibold">Tên mục đích nuôi</th>
+                  <th className="px-3 py-2 text-left font-semibold">Mô tả</th>
+                  <th className="px-3 py-2 text-center font-semibold">Số loài nuôi</th>
+                  <th className="px-3 py-2 text-right font-semibold">Tổng cá thể</th>
+                  <th className="px-3 py-2 text-center font-semibold w-24">Thao tác</th>
+                </tr>
+              </thead>
+              <tbody>
+                {purposeStats.map((p) => (
+                  <tr key={p.id} className="border-b border-forest-100 hover:bg-forest-50/40">
+                    <td className="px-3 py-2 text-center">
+                      <span className="inline-block w-8 py-0.5 rounded bg-forest-600 text-white font-mono font-bold text-xs">
+                        {p.code}
+                      </span>
+                    </td>
+                    <td className="px-3 py-2 font-semibold text-forest-900">{p.name}</td>
+                    <td className="px-3 py-2 text-xs text-slate-600">{p.description || '—'}</td>
+                    <td className="px-3 py-2 text-center font-semibold text-forest-800">{p.speciesCount} loài</td>
+                    <td className="px-3 py-2 text-right font-bold text-forest-900">
+                      {p.totalIndividuals.toLocaleString('vi-VN')} cá thể
+                    </td>
+                    <td className="px-3 py-2 text-center whitespace-nowrap">
+                      <button onClick={() => setPurposeModal(p)} className="w-8 h-8 inline-grid place-items-center rounded hover:bg-forest-100 text-forest-700"><Pencil className="w-4 h-4" /></button>
+                      <button
+                        onClick={async () => {
+                          await db.breeding_purposes.update(p.id, { is_deleted: true, updated_at: new Date().toISOString() });
+                          await syncBreedingPurposesToFieldRegistry();
+                          showToast(`Đã xóa mục đích nuôi [${p.code}] và cập nhật dữ liệu lõi!`);
+                        }}
+                        className="w-8 h-8 inline-grid place-items-center rounded hover:bg-red-50 text-red-600"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 4: CÂY ĐỊA DANH 3 CẤP */}
+      {subTab === 'locations' && (
+        <div className="bg-white rounded-xl border border-forest-200 overflow-hidden">
+          <div className="px-4 py-3 bg-forest-100 border-b border-forest-200 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <span className="font-semibold text-forest-900 text-sm">Cây Địa danh hành chính 3 cấp (Tỉnh/TP → Xã/Phường → Thôn/TDP)</span>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <button onClick={exportLocationsExcel} className="h-8 px-3 rounded-lg border border-forest-300 bg-white text-forest-800 text-xs font-medium flex items-center gap-1">
+                <Download className="w-3.5 h-3.5" /> Xuất Excel
+              </button>
+              <label className="h-8 px-3 rounded-lg border border-forest-300 bg-white text-forest-800 text-xs font-medium flex items-center gap-1 cursor-pointer">
+                <Upload className="w-3.5 h-3.5" /> Nhập Excel
+                <input type="file" accept=".xlsx,.xls" onChange={importLocationsExcel} className="hidden" />
+              </label>
+              <button
+                onClick={handleResetLocations}
+                className="h-8 px-3 rounded-lg border border-red-200 bg-white hover:bg-red-50 text-red-700 text-xs font-medium flex items-center gap-1"
+              >
+                <Trash2 className="w-3.5 h-3.5" /> Xóa dữ liệu
+              </button>
+              <button
+                onClick={() => setLocModal({ province: 'Hải Phòng', commune: '', village: '' })}
+                className="h-8 px-3 rounded-lg bg-forest-600 text-white text-xs font-medium flex items-center gap-1"
+              >
+                <Plus className="w-3.5 h-3.5" /> Thêm địa danh
+              </button>
+            </div>
+          </div>
+
+          <div className="p-4 space-y-2">
+            {locationTree.map((pNode) => {
+              const pKey = `p:${pNode.province}`;
+              const pOpen = expandedNodes[pKey] ?? true;
+              return (
+                <div key={pKey} className="rounded-lg border border-forest-200 overflow-hidden">
+                  <div className="px-3 py-2 bg-forest-50 flex items-center justify-between gap-2">
+                    <button
+                      onClick={() => setExpandedNodes({ ...expandedNodes, [pKey]: !pOpen })}
+                      className="flex items-center gap-1.5 font-semibold text-sm text-forest-900"
+                    >
+                      {pOpen ? <ChevronDown className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
+                      Tỉnh/TP: {pNode.province}
+                      <span className="text-xs font-normal text-slate-500">({pNode.communes.length} xã/phường)</span>
+                    </button>
+                    <div className="flex items-center gap-2">
+                      <button
+                        onClick={() => setLocModal({ province: pNode.province, commune: '', village: '' })}
+                        className="text-xs text-forest-700 hover:underline font-medium"
+                      >
+                        + Thêm xã/phường
+                      </button>
+                      <button
+                        onClick={async () => {
+                          const newProv = window.prompt(`Đổi tên Tỉnh/Thành phố "${pNode.province}" thành:`, pNode.province);
+                          if (!newProv || !newProv.trim() || newProv.trim() === pNode.province) return;
+                          const targets = data.locations.filter((l) => l.province === pNode.province);
+                          await Promise.all(
+                            targets.map((l) =>
+                              db.locations.update(l.id, { province: newProv.trim(), updated_at: new Date().toISOString() })
+                            )
+                          );
+                          showToast(`Đã đổi tên Tỉnh/TP thành "${newProv.trim()}" (${targets.length} địa danh)`);
+                        }}
+                        className="p-1 rounded hover:bg-forest-200/70 text-forest-700"
+                        title="Sửa tên Tỉnh/TP"
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        onClick={async () => {
+                          if (!window.confirm(`Xóa mềm toàn bộ Tỉnh/TP "${pNode.province}" cùng các xã/phường và thôn/TDP trực thuộc?`)) return;
+                          const targets = data.locations.filter((l) => l.province === pNode.province);
+                          await Promise.all(
+                            targets.map((l) =>
+                              db.locations.update(l.id, { is_deleted: true, updated_at: new Date().toISOString() })
+                            )
+                          );
+                          showToast(`Đã xóa mềm Tỉnh/TP "${pNode.province}"`);
+                        }}
+                        className="p-1 rounded hover:bg-red-50 text-red-600"
+                        title="Xóa Tỉnh/TP"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                  {pOpen && (
+                    <div className="p-2 pl-6 space-y-1.5 bg-white">
+                      {pNode.communes.map((cNode) => {
+                        const cKey = `c:${pNode.province}|${cNode.commune}`;
+                        const cOpen = expandedNodes[cKey] ?? true;
+                        return (
+                          <div key={cKey} className="border-l-2 border-forest-200 pl-3 py-1">
+                            <div className="flex items-center justify-between gap-2">
+                              <button
+                                onClick={() => setExpandedNodes({ ...expandedNodes, [cKey]: !cOpen })}
+                                className="flex items-center gap-1.5 font-medium text-sm text-slate-800"
+                              >
+                                {cOpen ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
+                                {cNode.commune}
+                                <span className="text-xs text-slate-400">({cNode.villages.length} thôn/TDP)</span>
+                              </button>
+                              <div className="flex items-center gap-2">
+                                <button
+                                  onClick={() => setLocModal({ province: pNode.province, commune: cNode.commune, village: '' })}
+                                  className="text-xs text-forest-700 hover:underline font-medium"
+                                >
+                                  + Thêm thôn/TDP
+                                </button>
+                                <button
+                                  onClick={async () => {
+                                    const newComm = window.prompt(
+                                      `Đổi tên Xã/Phường "${cNode.commune}" (thuộc ${pNode.province}) thành:`,
+                                      cNode.commune
+                                    );
+                                    if (!newComm || !newComm.trim() || newComm.trim() === cNode.commune) return;
+                                    const targets = data.locations.filter(
+                                      (l) =>
+                                        (l.province?.trim() || 'Chưa phân Tỉnh/TP') === pNode.province &&
+                                        (l.commune?.trim() || 'Chưa phân Xã/Phường') === cNode.commune
+                                    );
+                                    const now = new Date().toISOString();
+                                    await Promise.all(
+                                      targets.map((l) =>
+                                        db.locations.update(l.id, {
+                                          commune: newComm.trim(),
+                                          updated_at: now,
+                                          version: (l.version || 1) + 1,
+                                          sync_status: 'pending'
+                                        })
+                                      )
+                                    );
+                                    await logAudit(
+                                      'UPDATE_LOCATION',
+                                      'locations',
+                                      cKey,
+                                      `Đổi tên Xã/Phường "${cNode.commune}" → "${newComm.trim()}" (${targets.length} bản ghi)`
+                                    );
+                                    showToast(`Đã đổi tên Xã/Phường thành "${newComm.trim()}" (${targets.length} địa danh)`);
+                                  }}
+                                  className="p-1 rounded hover:bg-forest-100 text-forest-700"
+                                  title="Sửa tên Xã/Phường"
+                                >
+                                  <Pencil className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  onClick={async () => {
+                                    if (
+                                      !window.confirm(
+                                        `Xóa mềm toàn bộ Xã/Phường "${cNode.commune}" (thuộc ${pNode.province}) cùng ${cNode.villages.length} thôn/TDP trực thuộc?`
+                                      )
+                                    ) {
+                                      return;
+                                    }
+                                    const targets = data.locations.filter(
+                                      (l) =>
+                                        (l.province?.trim() || 'Chưa phân Tỉnh/TP') === pNode.province &&
+                                        (l.commune?.trim() || 'Chưa phân Xã/Phường') === cNode.commune
+                                    );
+                                    const now = new Date().toISOString();
+                                    await Promise.all(
+                                      targets.map((l) =>
+                                        db.locations.update(l.id, {
+                                          is_deleted: true,
+                                          updated_at: now,
+                                          version: (l.version || 1) + 1,
+                                          sync_status: 'pending'
+                                        })
+                                      )
+                                    );
+                                    await logAudit(
+                                      'DELETE_LOCATION',
+                                      'locations',
+                                      cKey,
+                                      `Xóa mềm Xã/Phường "${cNode.commune}" (${targets.length} bản ghi)`
+                                    );
+                                    showToast(`Đã xóa mềm Xã/Phường "${cNode.commune}"`);
+                                  }}
+                                  className="p-1 rounded hover:bg-red-50 text-red-600"
+                                  title="Xóa Xã/Phường"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            </div>
+                            {cOpen && (
+                              <div className="mt-2 pl-3 flex flex-wrap gap-1.5">
+                                {cNode.villages.map((v) => (
+                                  <div
+                                    key={v.id}
+                                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-forest-200 bg-forest-50/50 hover:bg-forest-100/70 text-xs text-slate-800 transition"
+                                  >
+                                    <span className="font-medium">{v.village || '(Cấp xã/phường)'}</span>
+                                    <button
+                                      onClick={() => setLocModal(v)}
+                                      className="p-0.5 rounded hover:bg-white text-forest-700"
+                                      title="Sửa thôn/TDP"
+                                    >
+                                      <Pencil className="w-3 h-3" />
+                                    </button>
+                                    <button
+                                      onClick={async () => {
+                                        await db.locations.update(v.id, { is_deleted: true, updated_at: new Date().toISOString() });
+                                        showToast('Đã xóa địa danh');
+                                      }}
+                                      className="p-0.5 rounded hover:bg-red-50 text-red-600"
+                                      title="Xóa thôn/TDP"
+                                    >
+                                      <Trash2 className="w-3 h-3" />
+                                    </button>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+            {locationTree.length === 0 && (
+              <div className="p-6 text-center text-sm text-slate-500">Chưa có dữ liệu địa danh 3 cấp.</div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Smart Dedup & Overlapping-Tier Catalog Import Preview Modal */}
+      {catalogImportModal && (
+        <div className="fixed inset-0 z-50 bg-black/50 p-3 grid place-items-center overflow-y-auto">
+          <div className="w-full max-w-2xl bg-white rounded-xl shadow-2xl border border-forest-200 overflow-hidden">
+            <div className="px-4 py-3 bg-forest-100 border-b border-forest-200 flex items-center justify-between">
+              <div>
+                <h3 className="font-semibold text-forest-900 text-sm">{catalogImportModal.title}</h3>
+                <p className="text-xs text-slate-600">
+                  Đã tự động bỏ qua <b>{catalogImportModal.skippedExactCount}</b> dòng trùng hoàn toàn · Tích chọn các dòng muốn <b>Thêm vào</b>:
+                </p>
+              </div>
+              <button onClick={() => setCatalogImportModal(null)}><X className="w-5 h-5 text-slate-500" /></button>
+            </div>
+            <div className="px-4 py-2 bg-forest-50 border-b border-forest-100 flex items-center justify-between text-xs">
+              <span className="font-medium text-forest-900">
+                Đang chọn: {catalogImportModal.items.filter((i) => i.selected).length}/{catalogImportModal.items.length} mục
+              </span>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setCatalogImportModal({
+                      ...catalogImportModal,
+                      items: catalogImportModal.items.map((i) => ({ ...i, selected: true }))
+                    })
+                  }
+                  className="text-forest-700 hover:underline font-semibold"
+                >
+                  Chọn tất cả
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setCatalogImportModal({
+                      ...catalogImportModal,
+                      items: catalogImportModal.items.map((i) => ({ ...i, selected: false }))
+                    })
+                  }
+                  className="text-slate-600 hover:underline font-medium"
+                >
+                  Bỏ chọn tất cả
+                </button>
+              </div>
+            </div>
+            <div className="p-3 max-h-[60vh] overflow-y-auto divide-y divide-forest-100 text-xs">
+              {catalogImportModal.items.map((it) => (
+                <label
+                  key={it.id}
+                  className={`flex items-start gap-2.5 p-2 rounded-lg cursor-pointer ${
+                    it.status === 'overlap' ? 'bg-amber-50/60 hover:bg-amber-50' : 'hover:bg-forest-50'
+                  }`}
+                >
+                  <input
+                    type="checkbox"
+                    checked={it.selected}
+                    onChange={(e) =>
+                      setCatalogImportModal({
+                        ...catalogImportModal,
+                        items: catalogImportModal.items.map((x) =>
+                          x.id === it.id ? { ...x, selected: e.target.checked } : x
+                        )
+                      })
+                    }
+                    className="accent-[#2f7a47] mt-0.5 w-4 h-4 shrink-0"
+                  />
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1.5 font-semibold text-forest-900">
+                      <span>{it.label}</span>
+                      <span
+                        className={`text-[10px] px-1.5 py-0.5 rounded font-medium ${
+                          it.status === 'overlap' ? 'bg-amber-200 text-amber-900' : 'bg-forest-100 text-forest-800'
+                        }`}
+                      >
+                        {it.status === 'overlap' ? 'Trùng phân tầng (có thông tin mới)' : 'Mới'}
+                      </span>
+                    </div>
+                    <div className="text-slate-600 text-[11px]">{it.detail}</div>
+                  </div>
+                </label>
+              ))}
+            </div>
+            <div className="p-3 bg-forest-50 border-t border-forest-200 flex justify-end gap-2">
+              <button onClick={() => setCatalogImportModal(null)} className="h-9 px-3 rounded-lg border border-slate-300 bg-white text-xs">
+                Hủy
+              </button>
+              <button onClick={handleConfirmCatalogImport} className="h-9 px-4 rounded-lg bg-forest-600 hover:bg-forest-700 text-white text-xs font-semibold">
+                Xác nhận thêm các mục đã chọn
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Unit Modal */}
+      {unitModal && (
+        <div className="fixed inset-0 z-50 bg-black/50 p-3 grid place-items-center">
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (!unitModal.name?.trim()) return;
+              const existingUnit = unitModal.id ? await db.management_units.get(unitModal.id) : undefined;
+              const now = new Date().toISOString();
+              await db.management_units.put({
+                ...createBaseMeta({
+                  id: existingUnit?.id || unitModal.id,
+                  created_at: existingUnit?.created_at || unitModal.created_at || now,
+                  updated_at: now,
+                  version: (existingUnit?.version || unitModal.version || 0) + 1,
+                  sync_status: 'pending'
+                }),
+                order: existingUnit?.order ?? unitModal.order,
+                name: unitModal.name.trim(),
+                area: unitModal.area || '',
+                address: unitModal.address || '',
+                phone: unitModal.phone || '',
+                leader_name: unitModal.leader_name || '',
+                lat: unitModal.lat !== null && unitModal.lat !== undefined && String(unitModal.lat) !== '' ? Number(unitModal.lat) : null,
+                lng: unitModal.lng !== null && unitModal.lng !== undefined && String(unitModal.lng) !== '' ? Number(unitModal.lng) : null
+              });
+              setUnitModal(null);
+              showToast('Đã lưu thông tin Đơn vị quản lý!');
+            }}
+            className="w-full max-w-lg bg-white rounded-xl shadow-xl border border-forest-200 overflow-hidden"
+          >
+            <div className="px-4 py-3 bg-forest-100 border-b border-forest-200 flex items-center justify-between">
+              <h3 className="font-semibold text-forest-900">Thông tin Đơn vị quản lý</h3>
+              <button type="button" onClick={() => setUnitModal(null)}><X className="w-5 h-5 text-slate-500" /></button>
+            </div>
+            <div className="p-4 grid sm:grid-cols-2 gap-3 text-sm">
+              <div className="sm:col-span-2">
+                <label className="block font-medium text-slate-700 mb-1">Tên đơn vị *</label>
+                <input required value={unitModal.name || ''} onChange={(e) => setUnitModal({ ...unitModal, name: e.target.value })} className="w-full h-9 rounded-lg border border-slate-300 px-2.5" />
+              </div>
+              <div className="sm:col-span-2 space-y-1.5">
+                <label className="block font-medium text-slate-700">
+                  Địa bàn phụ trách (Chọn Xã/Phường từ Cây Địa danh 3 cấp — tự đề xuất cho Cơ sở nuôi)
+                </label>
+                <div className="flex flex-wrap gap-1">
+                  {(unitModal.area || '')
+                    .split(/[,;\n]+/)
+                    .map((s) => s.trim())
+                    .filter(Boolean)
+                    .map((comm) => (
+                      <span
+                        key={comm}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-forest-100 text-forest-900 text-xs font-medium"
+                      >
+                        {comm}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const next = (unitModal.area || '')
+                              .split(/[,;\n]+/)
+                              .map((s) => s.trim())
+                              .filter((s) => s && s !== comm);
+                            setUnitModal({ ...unitModal, area: next.join(', ') });
+                          }}
+                        >
+                          ×
+                        </button>
+                      </span>
+                    ))}
+                </div>
+                <AutocompleteInput
+                  value={unitCommuneSearch}
+                  onChange={setUnitCommuneSearch}
+                  options={allCommunesFromTree}
+                  placeholder="Tìm kiếm & chọn Xã/Phường trong Cây Địa danh..."
+                  clearable
+                  onSelectOption={(opt) => {
+                    const cur = (unitModal.area || '')
+                      .split(/[,;\n]+/)
+                      .map((s) => s.trim())
+                      .filter(Boolean);
+                    if (!cur.includes(opt.value)) cur.push(opt.value);
+                    setUnitModal({ ...unitModal, area: cur.join(', ') });
+                    setUnitCommuneSearch('');
+                  }}
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">Người phụ trách</label>
+                <input value={unitModal.leader_name || ''} onChange={(e) => setUnitModal({ ...unitModal, leader_name: e.target.value })} className="w-full h-9 rounded-lg border border-slate-300 px-2.5" />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">Điện thoại</label>
+                <input value={unitModal.phone || ''} onChange={(e) => setUnitModal({ ...unitModal, phone: e.target.value })} className="w-full h-9 rounded-lg border border-slate-300 px-2.5" />
+              </div>
+              <div className="sm:col-span-2">
+                <label className="block font-medium text-slate-700 mb-1">Địa chỉ trụ sở</label>
+                <input value={unitModal.address || ''} onChange={(e) => setUnitModal({ ...unitModal, address: e.target.value })} className="w-full h-9 rounded-lg border border-slate-300 px-2.5" />
+              </div>
+              <div className="sm:col-span-2 grid grid-cols-[1fr_1fr_auto] gap-2 items-end">
+                <div>
+                  <label className="block font-medium text-slate-700 mb-1 text-xs">Vĩ độ (Lat)</label>
+                  <input type="number" step="any" value={unitModal.lat ?? ''} onChange={(e) => setUnitModal({ ...unitModal, lat: e.target.value === '' ? null : Number(e.target.value) })} className="w-full h-9 rounded-lg border border-slate-300 px-2 text-xs" />
+                </div>
+                <div>
+                  <label className="block font-medium text-slate-700 mb-1 text-xs">Kinh độ (Lng)</label>
+                  <input type="number" step="any" value={unitModal.lng ?? ''} onChange={(e) => setUnitModal({ ...unitModal, lng: e.target.value === '' ? null : Number(e.target.value) })} className="w-full h-9 rounded-lg border border-slate-300 px-2 text-xs" />
+                </div>
+                <button
+                  type="button"
+                  onClick={handleCaptureUnitGPS}
+                  className="h-9 px-3 rounded-lg border border-forest-300 bg-forest-50 hover:bg-forest-100 text-forest-800 text-xs font-medium inline-flex items-center gap-1"
+                >
+                  <LocateFixed className="w-3.5 h-3.5" /> Lấy GPS
+                </button>
+              </div>
+            </div>
+            <div className="p-3 bg-forest-50 border-t border-forest-200 flex justify-end gap-2">
+              <button type="button" onClick={() => setUnitModal(null)} className="h-9 px-3 rounded-lg border border-slate-300 bg-white text-sm">Hủy</button>
+              <button type="submit" className="h-9 px-4 rounded-lg bg-forest-600 text-white text-sm font-medium">Lưu đơn vị</button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Purpose Modal */}
+      {purposeModal && (
+        <div className="fixed inset-0 z-50 bg-black/50 p-3 grid place-items-center">
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (!purposeModal.code?.trim() || !purposeModal.name?.trim()) return;
+              await db.breeding_purposes.put({
+                ...createBaseMeta({ id: purposeModal.id || `purpose-${purposeModal.code.trim().toUpperCase()}` }),
+                code: purposeModal.code.trim().toUpperCase(),
+                name: purposeModal.name.trim(),
+                description: purposeModal.description || ''
+              });
+              await syncBreedingPurposesToFieldRegistry();
+              setPurposeModal(null);
+              showToast('Đã lưu Mục đích nuôi & tự động đồng bộ vào Dữ liệu lõi (chỉ lấy tên)!');
+            }}
+            className="w-full max-w-md bg-white rounded-xl shadow-xl border border-forest-200 overflow-hidden"
+          >
+            <div className="px-4 py-3 bg-forest-100 border-b border-forest-200 flex items-center justify-between">
+              <h3 className="font-semibold text-forest-900">Thông tin Mục đích nuôi</h3>
+              <button type="button" onClick={() => setPurposeModal(null)}><X className="w-5 h-5 text-slate-500" /></button>
+            </div>
+            <div className="p-4 space-y-3 text-sm">
+              <div className="grid grid-cols-3 gap-2">
+                <div>
+                  <label className="block font-medium text-slate-700 mb-1">Mã ký hiệu *</label>
+                  <input required value={purposeModal.code || ''} onChange={(e) => setPurposeModal({ ...purposeModal, code: e.target.value })} placeholder="T, Z, Q..." className="w-full h-9 rounded-lg border border-slate-300 px-2.5 uppercase font-mono" />
+                </div>
+                <div className="col-span-2">
+                  <label className="block font-medium text-slate-700 mb-1">Tên mục đích *</label>
+                  <input required value={purposeModal.name || ''} onChange={(e) => setPurposeModal({ ...purposeModal, name: e.target.value })} className="w-full h-9 rounded-lg border border-slate-300 px-2.5" />
+                </div>
+              </div>
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">Mô tả chi tiết</label>
+                <input value={purposeModal.description || ''} onChange={(e) => setPurposeModal({ ...purposeModal, description: e.target.value })} className="w-full h-9 rounded-lg border border-slate-300 px-2.5" />
+              </div>
+            </div>
+            <div className="p-3 bg-forest-50 border-t border-forest-200 flex justify-end gap-2">
+              <button type="button" onClick={() => setPurposeModal(null)} className="h-9 px-3 rounded-lg border border-slate-300 bg-white text-sm">Hủy</button>
+              <button type="submit" className="h-9 px-4 rounded-lg bg-forest-600 text-white text-sm font-medium">Lưu</button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Location Modal */}
+      {locModal && (
+        <div className="fixed inset-0 z-50 bg-black/50 p-3 grid place-items-center">
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (!locModal.province?.trim() || !locModal.commune?.trim()) return;
+              await db.locations.put({
+                ...createBaseMeta({ id: locModal.id }),
+                province: locModal.province.trim(),
+                commune: locModal.commune.trim(),
+                village: locModal.village?.trim() || ''
+              });
+              setLocModal(null);
+              showToast('Đã lưu địa danh vào cây 3 cấp!');
+            }}
+            className="w-full max-w-md bg-white rounded-xl shadow-xl border border-forest-200 overflow-hidden"
+          >
+            <div className="px-4 py-3 bg-forest-100 border-b border-forest-200 flex items-center justify-between">
+              <h3 className="font-semibold text-forest-900">Thông tin Địa danh 3 cấp</h3>
+              <button type="button" onClick={() => setLocModal(null)}><X className="w-5 h-5 text-slate-500" /></button>
+            </div>
+            <div className="p-4 space-y-3 text-sm">
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">Cấp 1: Tỉnh / Thành phố *</label>
+                <input required value={locModal.province || ''} onChange={(e) => setLocModal({ ...locModal, province: e.target.value })} className="w-full h-9 rounded-lg border border-slate-300 px-2.5" />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">Cấp 2: Xã / Phường *</label>
+                <input required value={locModal.commune || ''} onChange={(e) => setLocModal({ ...locModal, commune: e.target.value })} className="w-full h-9 rounded-lg border border-slate-300 px-2.5" />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">Cấp 3: Thôn / Tổ dân phố</label>
+                <input value={locModal.village || ''} onChange={(e) => setLocModal({ ...locModal, village: e.target.value })} className="w-full h-9 rounded-lg border border-slate-300 px-2.5" />
+              </div>
+            </div>
+            <div className="p-3 bg-forest-50 border-t border-forest-200 flex justify-end gap-2">
+              <button type="button" onClick={() => setLocModal(null)} className="h-9 px-3 rounded-lg border border-slate-300 bg-white text-sm">Hủy</button>
+              <button type="submit" className="h-9 px-4 rounded-lg bg-forest-600 text-white text-sm font-medium">Lưu địa danh</button>
+            </div>
+          </form>
+        </div>
+      )}
+    </div>
+  );
+};

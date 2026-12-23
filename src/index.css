@@ -1,0 +1,69 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html {
+    font-size: clamp(13px, 0.85vw + 9px, 16px);
+  }
+
+  body {
+    background-color: #f6faf6;
+    font-variant-numeric: tabular-nums;
+  }
+
+  table th {
+    text-align: center !important;
+    vertical-align: middle !important;
+    font-size: clamp(11px, 0.72vw + 6px, 13px);
+  }
+
+  table td {
+    vertical-align: middle;
+    font-size: clamp(11.5px, 0.75vw + 6px, 13.5px);
+    overflow-wrap: break-word;
+  }
+}
+
+.scroll-thin::-webkit-scrollbar {
+  height: 8px;
+  width: 8px;
+}
+
+.scroll-thin::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.scroll-thin::-webkit-scrollbar-thumb {
+  background: #b7d9bf;
+  border-radius: 8px;
+}
+
+.scroll-thin::-webkit-scrollbar-thumb:hover {
+  background: #97cda5;
+}
+
+.leaflet-container {
+  font-family: 'Be Vietnam Pro', 'Segoe UI', system-ui, sans-serif;
+  z-index: 10;
+}
+
+@media print {
+  @page {
+    size: A4 landscape;
+    margin: 8mm;
+  }
+  body {
+    background: #ffffff !important;
+  }
+  table {
+    table-layout: fixed;
+    width: 100% !important;
+    border-collapse: collapse;
+  }
+  th,
+  td {
+    word-break: break-word;
+    overflow-wrap: anywhere;
+  }
+}

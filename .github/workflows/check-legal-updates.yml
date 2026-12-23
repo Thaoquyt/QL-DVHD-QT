@@ -1,0 +1,37 @@
+name: Quet cap nhat phap ly DVHD & CITES hang tuan
+
+on:
+  schedule:
+    # Chay luc 00:00 UTC thu Hai hang tuan (= 07:00 sang gio Viet Nam)
+    - cron: '0 0 * * 1'
+  workflow_dispatch: # Cho phep bam nut "Run workflow" chay thu bang tay
+
+permissions:
+  contents: write # Quyen tu dong ghi cap nhat vao file legal_registry.json
+
+jobs:
+  check-updates:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Tai ma nguon kho luu tru
+        uses: actions/checkout@v4
+
+      - name: Thiet lap Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Chay kich ban ra soat van ban moi
+        run: node scripts/check-legal-updates.mjs
+
+      - name: Luu ket qua neu co thay doi
+        run: |
+          git config --local user.name "QL-DVHD Legal Bot"
+          git config --local user.email "bot@ql-dvhd.local"
+          git add public/data/legal_registry.json
+          if git diff --staged --quiet; then
+            echo "Khong co thay doi moi."
+          else
+            git commit -m "chore(legal): cap nhat kiem tra phap ly hang tuan $(date +'%d/%m/%Y')"
+            git push
+          fi
