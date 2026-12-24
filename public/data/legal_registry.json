@@ -74,8 +74,1084 @@
           "note": "Bổ sung vào Phụ lục II CITES theo CoP20 (hiệu lực muộn 05/06/2027)"
         }
       ]
+    },
+    {
+      "code": "CITES-SPECIESPLUS-2026-12-24",
+      "domain": "CITES_APPENDIX",
+      "title": "Cập nhật biến động loài động vật CITES từ Species+ (2026-12-24)",
+      "issued_date": "2026-12-24",
+      "effective_date": "2026-12-24",
+      "relation_type": "AMENDS",
+      "target_doc_code": "CITES-CoP20",
+      "policy_changes": "Cập nhật tự động từ Species+ API ngày 2026-12-24 (177 loài động vật CITES có biến động kể từ 2026-11-24).",
+      "source_url": "https://www.speciesplus.net/",
+      "species_changes": [
+        {
+          "scientific_name": "Capra falconeri",
+          "vietnamese_name": "",
+          "cites_appendix": "I",
+          "note": "Tên tiếng Anh: Markhor · Chú thích CITES: All subspecies."
+        },
+        {
+          "scientific_name": "Ovis bochariensis",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Bukhara urial"
+        },
+        {
+          "scientific_name": "Cervus elaphus bactrianus",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Bokharan Deer"
+        },
+        {
+          "scientific_name": "Moschus moschiferus",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Siberian Musk Deer · Chú thích CITES: [GENUS listing Moschus spp.] Except the populations of Afghanistan, Bhutan, India, Myanmar, Nepal and Pakistan, which are included in Appendix I."
+        },
+        {
+          "scientific_name": "Canis lupus",
+          "vietnamese_name": "",
+          "cites_appendix": "I/II",
+          "note": "Tên tiếng Anh: Wolf · Chú thích CITES: Only the populations of Bhutan, India, Nepal and Pakistan; all other populations are included in Appendix II. Excludes the domesticated form and the dingo which are referenced as Canis lupus familiaris and Canis lupus di"
+        },
+        {
+          "scientific_name": "Vulpes zerda",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Fennec Fox"
+        },
+        {
+          "scientific_name": "Cryptoprocta ferox",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Fosa"
+        },
+        {
+          "scientific_name": "Felis margarita",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Sand Cat · Chú thích CITES: [FAMILY listing Felidae spp.] Included in Appendix II, except for the species included in Appendix I. Specimens of the domesticated form are not subject to the provisions of the Convention."
+        },
+        {
+          "scientific_name": "Panthera leo",
+          "vietnamese_name": "",
+          "cites_appendix": "I/II",
+          "note": "Tên tiếng Anh: Lion · Chú thích CITES: Only the populations of India; all other populations are included in Appendix II."
+        },
+        {
+          "scientific_name": "Odobenus rosmarus",
+          "vietnamese_name": "",
+          "cites_appendix": "III",
+          "note": "Tên tiếng Anh: Walrus"
+        },
+        {
+          "scientific_name": "Monachus monachus",
+          "vietnamese_name": "",
+          "cites_appendix": "I",
+          "note": "Tên tiếng Anh: Mediterranean Monk Seal · Chú thích CITES: [GENUS listing Monachus spp.] "
+        },
+        {
+          "scientific_name": "Ursus arctos",
+          "vietnamese_name": "",
+          "cites_appendix": "I/II",
+          "note": "Tên tiếng Anh: Grizzly Bear · Chú thích CITES: Only the populations of Bhutan, China, Mexico and Mongolia; all other populations are included in Appendix II."
+        },
+        {
+          "scientific_name": "Ursus thibetanus",
+          "vietnamese_name": "",
+          "cites_appendix": "I",
+          "note": "Tên tiếng Anh: Himalayan Black Bear"
+        },
+        {
+          "scientific_name": "Cercopithecus dryas",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Dryas Guenon · Chú thích CITES: [ORDER listing Primates spp.] "
+        },
+        {
+          "scientific_name": "Miopithecus talapoin",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Talapoin · Chú thích CITES: [ORDER listing Primates spp.] "
+        },
+        {
+          "scientific_name": "Piliocolobus badius",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Red Colobus · Chú thích CITES: [ORDER listing Primates spp.] "
+        },
+        {
+          "scientific_name": "Piliocolobus temminckii",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Temminck's Red Colobus · Chú thích CITES: [ORDER listing Primates spp.] "
+        },
+        {
+          "scientific_name": "Perodicticus potto",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Potto Gibbon · Chú thích CITES: [ORDER listing Primates spp.] Included in PRIMATES spp."
+        },
+        {
+          "scientific_name": "Chiropotes chiropotes",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Bearded Saki · Chú thích CITES: [ORDER listing Primates spp.] "
+        },
+        {
+          "scientific_name": "Loxodonta africana",
+          "vietnamese_name": "",
+          "cites_appendix": "I/II",
+          "note": "Tên tiếng Anh: African Elephant · Chú thích CITES: [GENUS listing Loxodonta spp.] Except the populations of Loxodonta africana of Botswana, Namibia, South Africa and Zimbabwe, which are included in Appendix II subject to annotation A11."
+        },
+        {
+          "scientific_name": "Loxodonta cyclotis",
+          "vietnamese_name": "",
+          "cites_appendix": "I",
+          "note": "Tên tiếng Anh: African Elephant · Chú thích CITES: [GENUS listing Loxodonta spp.] Except the populations of Loxodonta africana of Botswana, Namibia, South Africa and Zimbabwe, which are included in Appendix II subject to annotation A11."
+        },
+        {
+          "scientific_name": "Trichechus manatus",
+          "vietnamese_name": "",
+          "cites_appendix": "I",
+          "note": "Tên tiếng Anh: Caribbean Manatee"
+        },
+        {
+          "scientific_name": "Balaeniceps rex",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Shoebill"
+        },
+        {
+          "scientific_name": "Accipiter erythropus",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Red-thighed Sparrowhawk · Chú thích CITES: [ORDER listing Falconiformes spp.] Except Caracara lutosa and the species of the family Cathartidae, which are not included in the Appendices; and the species included in Appendices I and III."
+        },
+        {
+          "scientific_name": "Accipiter melanoleucus",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Great Sparrowhawk · Chú thích CITES: [ORDER listing Falconiformes spp.] Except Caracara lutosa and the species of the family Cathartidae, which are not included in the Appendices; and the species included in Appendices I and III."
+        },
+        {
+          "scientific_name": "Accipiter ovampensis",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Ovampo Sparrowhawk · Chú thích CITES: [ORDER listing Falconiformes spp.] Except Caracara lutosa and the species of the family Cathartidae, which are not included in the Appendices; and the species included in Appendices I and III."
+        },
+        {
+          "scientific_name": "Aquila rapax",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Tawny Eagle · Chú thích CITES: [ORDER listing Falconiformes spp.] Except Caracara lutosa and the species of the family Cathartidae, which are not included in the Appendices; and the species included in Appendices I and III."
+        },
+        {
+          "scientific_name": "Aviceda cuculoides",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: African Baza · Chú thích CITES: [ORDER listing Falconiformes spp.] Except Caracara lutosa and the species of the family Cathartidae, which are not included in the Appendices; and the species included in Appendices I and III."
+        },
+        {
+          "scientific_name": "Gyps africanus",
+          "vietnamese_name": "",
+          "cites_appendix": "I",
+          "note": "Tên tiếng Anh: White-backed Vulture"
+        },
+        {
+          "scientific_name": "Gyps bengalensis",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: White-rumped Vulture · Chú thích CITES: [ORDER listing Falconiformes spp.] Except Caracara lutosa and the species of the family Cathartidae, which are not included in the Appendices; and the species included in Appendices I and III."
+        },
+        {
+          "scientific_name": "Gyps indicus",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Long-billed Vulture · Chú thích CITES: [ORDER listing Falconiformes spp.] Except Caracara lutosa and the species of the family Cathartidae, which are not included in the Appendices; and the species included in Appendices I and III."
+        },
+        {
+          "scientific_name": "Gyps rueppellii",
+          "vietnamese_name": "",
+          "cites_appendix": "I",
+          "note": "Tên tiếng Anh: Rüppell's Griffon Vulture"
+        },
+        {
+          "scientific_name": "Gyps tenuirostris",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Slender-billed Vulture · Chú thích CITES: [ORDER listing Falconiformes spp.] Except Caracara lutosa and the species of the family Cathartidae, which are not included in the Appendices; and the species included in Appendices I and III."
+        },
+        {
+          "scientific_name": "Hieraaetus ayresii",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Ayres's Hawk-Eagle · Chú thích CITES: [ORDER listing Falconiformes spp.] Except Caracara lutosa and the species of the family Cathartidae, which are not included in the Appendices; and the species included in Appendices I and III."
+        },
+        {
+          "scientific_name": "Hieraaetus spilogaster",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: African Hawk-Eagle · Chú thích CITES: [ORDER listing Falconiformes spp.] Except Caracara lutosa and the species of the family Cathartidae, which are not included in the Appendices; and the species included in Appendices I and III."
+        },
+        {
+          "scientific_name": "Lophaetus occipitalis",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Long-crested Eagle · Chú thích CITES: [ORDER listing Falconiformes spp.] Except Caracara lutosa and the species of the family Cathartidae, which are not included in the Appendices; and the species included in Appendices I and III."
+        },
+        {
+          "scientific_name": "Macheiramphus alcinus",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Bat Kite · Chú thích CITES: [ORDER listing Falconiformes spp.] Except Caracara lutosa and the species of the family Cathartidae, which are not included in the Appendices; and the species included in Appendices I and III."
+        },
+        {
+          "scientific_name": "Polemaetus bellicosus",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Martial Eagle · Chú thích CITES: [ORDER listing Falconiformes spp.] Except Caracara lutosa and the species of the family Cathartidae, which are not included in the Appendices; and the species included in Appendices I and III."
+        },
+        {
+          "scientific_name": "Spizaetus africanus",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Cassin's Hawk-Eagle · Chú thích CITES: [ORDER listing Falconiformes spp.] Except Caracara lutosa and the species of the family Cathartidae, which are not included in the Appendices; and the species included in Appendices I and III."
+        },
+        {
+          "scientific_name": "Stephanoaetus coronatus",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Crowned Eagle · Chú thích CITES: [ORDER listing Falconiformes spp.] Except Caracara lutosa and the species of the family Cathartidae, which are not included in the Appendices; and the species included in Appendices I and III."
+        },
+        {
+          "scientific_name": "Terathopius ecaudatus",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Bateleur · Chú thích CITES: [ORDER listing Falconiformes spp.] Except Caracara lutosa and the species of the family Cathartidae, which are not included in the Appendices; and the species included in Appendices I and III."
+        },
+        {
+          "scientific_name": "Torgos tracheliotus",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Nubian Vulture · Chú thích CITES: [ORDER listing Falconiformes spp.] Except Caracara lutosa and the species of the family Cathartidae, which are not included in the Appendices; and the species included in Appendices I and III."
+        },
+        {
+          "scientific_name": "Trigonoceps occipitalis",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: White-headed Vulture · Chú thích CITES: [ORDER listing Falconiformes spp.] Except Caracara lutosa and the species of the family Cathartidae, which are not included in the Appendices; and the species included in Appendices I and III."
+        },
+        {
+          "scientific_name": "Urotriorchis macrourus",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Long-tailed Hawk · Chú thích CITES: [ORDER listing Falconiformes spp.] Except Caracara lutosa and the species of the family Cathartidae, which are not included in the Appendices; and the species included in Appendices I and III."
+        },
+        {
+          "scientific_name": "Falco chicquera",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Red-headed Merlin · Chú thích CITES: [ORDER listing Falconiformes spp.] Except Caracara lutosa and the species of the family Cathartidae, which are not included in the Appendices; and the species included in Appendices I and III."
+        },
+        {
+          "scientific_name": "Sagittarius serpentarius",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Secretarybird · Chú thích CITES: [ORDER listing Falconiformes spp.] Except Caracara lutosa and the species of the family Cathartidae, which are not included in the Appendices; and the species included in Appendices I and III."
+        },
+        {
+          "scientific_name": "Balearica regulorum",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: South African Crowned Crane · Chú thích CITES: [FAMILY listing Gruidae spp.] Included in Gruidae spp."
+        },
+        {
+          "scientific_name": "Bugeranus carunculatus",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Wattled Crane · Chú thích CITES: [FAMILY listing Gruidae spp.] "
+        },
+        {
+          "scientific_name": "Agapornis pullarius",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Red-faced Lovebird · Chú thích CITES: [ORDER listing Psittaciformes spp.] Included in Appendix II, except for the species included in Appendix I and Agapornis roseicollis, Melopsittacus undulatus, Nymphicus hollandicus and Psittacula krameri, which are not i"
+        },
+        {
+          "scientific_name": "Coracopsis vasa",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Vasa Parrot · Chú thích CITES: [ORDER listing Psittaciformes spp.] Included in Appendix II, except for the species included in Appendix I and Agapornis roseicollis, Melopsittacus undulatus, Nymphicus hollandicus and Psittacula krameri, which are not i"
+        },
+        {
+          "scientific_name": "Deroptyus accipitrinus",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Hawk-headed Parrot · Chú thích CITES: [ORDER listing Psittaciformes spp.] Included in Appendix II, except for the species included in Appendix I and Agapornis roseicollis, Melopsittacus undulatus, Nymphicus hollandicus and Psittacula krameri, which are not i"
+        },
+        {
+          "scientific_name": "Poicephalus fuscicollis",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Cape Parrot · Chú thích CITES: Included in PSITTACIFORMES spp.Originally listed as Poicephalus robustus, from which Poicephalus fuscicollis was split in 2017, following taxonomic changes adopted at CoP17."
+        },
+        {
+          "scientific_name": "Poicephalus gulielmi",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Jardine's Parrot · Chú thích CITES: [ORDER listing Psittaciformes spp.] Included in Appendix II, except for the species included in Appendix I and Agapornis roseicollis, Melopsittacus undulatus, Nymphicus hollandicus and Psittacula krameri, which are not i"
+        },
+        {
+          "scientific_name": "Pyrrhura caeruleiceps",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Todd's Parakeet · Chú thích CITES: [ORDER listing Psittaciformes spp.] Included in Appendix II, except for the species included in Appendix I and Agapornis roseicollis, Melopsittacus undulatus, Nymphicus hollandicus and Psittacula krameri, which are not i"
+        },
+        {
+          "scientific_name": "Pyrrhura pfrimeri",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Pfrimer's Conure · Chú thích CITES: [ORDER listing Psittaciformes spp.] Included in Appendix II, except for the species included in Appendix I and Agapornis roseicollis, Melopsittacus undulatus, Nymphicus hollandicus and Psittacula krameri, which are not i"
+        },
+        {
+          "scientific_name": "Pyrrhura subandina",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Sinú Parakeet · Chú thích CITES: [ORDER listing Psittaciformes spp.] Included in Appendix II, except for the species included in Appendix I and Agapornis roseicollis, Melopsittacus undulatus, Nymphicus hollandicus and Psittacula krameri, which are not i"
+        },
+        {
+          "scientific_name": "Asio capensis",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Marsh Owl · Chú thích CITES: [ORDER listing Strigiformes spp.] Except Sceloglaux albifacies and the species included in Appendix I."
+        },
+        {
+          "scientific_name": "Bubo lacteus",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Milky Eagle-Owl · Chú thích CITES: [ORDER listing Strigiformes spp.] Except Sceloglaux albifacies and the species included in Appendix I."
+        },
+        {
+          "scientific_name": "Bubo poensis",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Fraser's Eagle-Owl · Chú thích CITES: [ORDER listing Strigiformes spp.] Except Sceloglaux albifacies and the species included in Appendix I."
+        },
+        {
+          "scientific_name": "Glaucidium capense",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Barred Owlet · Chú thích CITES: [ORDER listing Strigiformes spp.] Except Sceloglaux albifacies and the species included in Appendix I."
+        },
+        {
+          "scientific_name": "Glaucidium perlatum",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Pearl-spotted Owlet · Chú thích CITES: [ORDER listing Strigiformes spp.] Except Sceloglaux albifacies and the species included in Appendix I."
+        },
+        {
+          "scientific_name": "Ptilopsis leucotis",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: White-faced Scops-Owl · Chú thích CITES: [ORDER listing Strigiformes spp.] Except Sceloglaux albifacies and the species included in Appendix I."
+        },
+        {
+          "scientific_name": "Scotopelia bouvieri",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Vermiculated Fishing-Owl · Chú thích CITES: [ORDER listing Strigiformes spp.] Except Sceloglaux albifacies and the species included in Appendix I."
+        },
+        {
+          "scientific_name": "Scotopelia peli",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Pel's Fishing-Owl · Chú thích CITES: [ORDER listing Strigiformes spp.] Except Sceloglaux albifacies and the species included in Appendix I."
+        },
+        {
+          "scientific_name": "Uromastyx dispar",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Southern Saharan spiny-tailed lizard · Chú thích CITES: [GENUS listing Uromastyx spp.] "
+        },
+        {
+          "scientific_name": "Uromastyx geyri",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Saharan Spiny-tailed Lizard · Chú thích CITES: [GENUS listing Uromastyx spp.] "
+        },
+        {
+          "scientific_name": "Chamaeleo africanus",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Sahel Chameleon · Chú thích CITES: [GENUS listing Chamaeleo spp.] "
+        },
+        {
+          "scientific_name": "Chamaeleo gracilis",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Slender Chameleon · Chú thích CITES: [GENUS listing Chamaeleo spp.] "
+        },
+        {
+          "scientific_name": "Chamaeleo senegalensis",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Senegal Chameleon · Chú thích CITES: [GENUS listing Chamaeleo spp.] "
+        },
+        {
+          "scientific_name": "Furcifer labordi",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Labord's Chameleon · Chú thích CITES: [GENUS listing Furcifer spp.] Formerly included in Chamaeleo spp."
+        },
+        {
+          "scientific_name": "Trioceros deremensis",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Usambara Three-horned Chameleon · Chú thích CITES: [GENUS listing Trioceros spp.] Formerly included in Chamaeleo spp., prior to taxonomic change adopted at CoP16."
+        },
+        {
+          "scientific_name": "Trioceros fuelleborni",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Poroto Three-horned Chameleon · Chú thích CITES: [GENUS listing Trioceros spp.] Formerly included in Chamaeleo spp., prior to taxonomic change adopted at CoP16."
+        },
+        {
+          "scientific_name": "Trioceros perreti",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Perret's Montane chameleon · Chú thích CITES: [GENUS listing Trioceros spp.] Formerly included in Chamaeleo spp., prior to taxonomic change adopted at CoP16."
+        },
+        {
+          "scientific_name": "Trioceros serratus",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Chú thích CITES: [GENUS listing Trioceros spp.] Formerly included in Chamaeleo spp., prior to taxonomic change adopted at CoP16."
+        },
+        {
+          "scientific_name": "Trioceros werneri",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Uzungwe Three-horned Chameleon · Chú thích CITES: [GENUS listing Trioceros spp.] Formerly included in Chamaeleo spp., prior to taxonomic change adopted at CoP16."
+        },
+        {
+          "scientific_name": "Trioceros wiedersheimi",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Mount Lefo Chameleon · Chú thích CITES: [GENUS listing Trioceros spp.] Formerly included in Chamaeleo spp., prior to taxonomic change adopted at CoP16."
+        },
+        {
+          "scientific_name": "Cordylus rhodesianus",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Zimbabwe Girdled Lizard · Chú thích CITES: [GENUS listing Cordylus spp.] "
+        },
+        {
+          "scientific_name": "Cordylus tropidosternum",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Tropical Spiny-tailed Lizard · Chú thích CITES: [GENUS listing Cordylus spp.] "
+        },
+        {
+          "scientific_name": "Cordylus vittifer",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Transvaal Girdled Lizard · Chú thích CITES: [GENUS listing Cordylus spp.] "
+        },
+        {
+          "scientific_name": "Karusaurus jordani",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Jordan's Girdled Lizard · Chú thích CITES: [GENUS listing Karusaurus spp.] Originally listed as Cordylus, from which Karusaurus was split in 2017, following taxonomic changes adopted at CoP17."
+        },
+        {
+          "scientific_name": "Karusaurus polyzonus",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: African Spiny-tailed Lizard · Chú thích CITES: [GENUS listing Karusaurus spp.] Originally listed as Cordylus, from which Karusaurus was split in 2017, following taxonomic changes adopted at CoP17."
+        },
+        {
+          "scientific_name": "Smaug mossambicus",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Mozambique girdled lizard · Chú thích CITES: [GENUS listing Smaug spp.] Originally listed as Cordylus, from which Smaug was split in 2017, following taxonomic changes adopted at CoP17."
+        },
+        {
+          "scientific_name": "Goniurosaurus kuroiwae",
+          "vietnamese_name": "",
+          "cites_appendix": "III",
+          "note": "Tên tiếng Anh: Kuroiwa's Eyelid Gecko"
+        },
+        {
+          "scientific_name": "Phelsuma borai",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Chú thích CITES: [GENUS listing Phelsuma spp.] "
+        },
+        {
+          "scientific_name": "Phelsuma gouldi",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Chú thích CITES: [GENUS listing Phelsuma spp.] "
+        },
+        {
+          "scientific_name": "Phelsuma hoeschi",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Chú thích CITES: [GENUS listing Phelsuma spp.] "
+        },
+        {
+          "scientific_name": "Phelsuma ravenala",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Chú thích CITES: [GENUS listing Phelsuma spp.] "
+        },
+        {
+          "scientific_name": "Corucia zebrata",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Prehensile-tailed Skink"
+        },
+        {
+          "scientific_name": "Varanus albigularis",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: White-throated Monitor · Chú thích CITES: [GENUS listing Varanus spp.] "
+        },
+        {
+          "scientific_name": "Varanus beccarii",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Black Tree Monitor · Chú thích CITES: [GENUS listing Varanus spp.] "
+        },
+        {
+          "scientific_name": "Varanus exanthematicus",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: African Large-grain Lizard · Chú thích CITES: [GENUS listing Varanus spp.] "
+        },
+        {
+          "scientific_name": "Varanus niloticus",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: African Small-grain Lizard · Chú thích CITES: [GENUS listing Varanus spp.] "
+        },
+        {
+          "scientific_name": "Varanus spinulosus",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Solomon Islands Spiny Monitor · Chú thích CITES: [GENUS listing Varanus spp.] "
+        },
+        {
+          "scientific_name": "Candoia carinata",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Tree Boa · Chú thích CITES: [FAMILY listing Boidae spp.] "
+        },
+        {
+          "scientific_name": "Liasis fuscus",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Brown water python · Chú thích CITES: [FAMILY listing Pythonidae spp.] Formerly included in Boidae spp."
+        },
+        {
+          "scientific_name": "Malayopython reticulatus",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Regal Python · Chú thích CITES: [GENUS listing Malayopython spp.] Included in Pythonidae spp.Originally listed as Python, from which Malayopython was split in 2023, following taxonomic changes adopted at CoP19."
+        },
+        {
+          "scientific_name": "Morelia boeleni",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Boelen's Python · Chú thích CITES: [FAMILY listing Pythonidae spp.] Formerly included in Boidae spp."
+        },
+        {
+          "scientific_name": "Python bivittatus",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Burmese python · Chú thích CITES: [FAMILY listing Pythonidae spp.] Formerly included in Boidae spp."
+        },
+        {
+          "scientific_name": "Python molurus",
+          "vietnamese_name": "",
+          "cites_appendix": "I",
+          "note": "Tên tiếng Anh: Burmese Python · Chú thích CITES: Originally listed as Python molurus molurus, which elevated to Python molurus in 2023, following taxonomic changes adopted at CoP19."
+        },
+        {
+          "scientific_name": "Python regius",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Ball Python · Chú thích CITES: [FAMILY listing Pythonidae spp.] Formerly included in Boidae spp."
+        },
+        {
+          "scientific_name": "Chrysemys picta",
+          "vietnamese_name": "",
+          "cites_appendix": "Không",
+          "note": "Tên tiếng Anh: Painted Turtle"
+        },
+        {
+          "scientific_name": "Cuora amboinensis",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: South Asian Box Turtle · Chú thích CITES: [GENUS listing Cuora spp.] Except the species included in Appendix I; zero quota for wild specimens for commercial purposes for Cuora aurocapitata, C. flavomarginata, C. mccordi, C. mouhotii, C. pani, C. trifasciata, C. "
+        },
+        {
+          "scientific_name": "Cyclemys dentata",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Asian Leaf Turtle · Chú thích CITES: [GENUS listing Cyclemys spp.] "
+        },
+        {
+          "scientific_name": "Heosemys spinosa",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Spiny Terrapin"
+        },
+        {
+          "scientific_name": "Leucocephalon yuwonoi",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Sulawesi Forest Turtle"
+        },
+        {
+          "scientific_name": "Malayemys subtrijuga",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Ricefield Turtle"
+        },
+        {
+          "scientific_name": "Notochelys platynota",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Malayan Flat-shelled Turtle"
+        },
+        {
+          "scientific_name": "Siebenrockiella crassicollis",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Black Marsh Turtle"
+        },
+        {
+          "scientific_name": "Erymnochelys madagascariensis",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Madagascar Sideneck Turtle"
+        },
+        {
+          "scientific_name": "Peltocephalus dumerilianus",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Big-headed Sideneck Turtle"
+        },
+        {
+          "scientific_name": "Podocnemis unifilis",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Yellow-headed Sideneck · Chú thích CITES: [GENUS listing Podocnemis spp.] "
+        },
+        {
+          "scientific_name": "Centrochelys sulcata",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: African Spurred Tortoise · Chú thích CITES: [FAMILY listing Testudinidae spp.] Included in Appendix II, except for the species included in Appendix I. A zero annual export quota has been established for Centrochelys sulcata for specimens removed from the wild and "
+        },
+        {
+          "scientific_name": "Indotestudo forstenii",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Forsten's Tortoise · Chú thích CITES: [FAMILY listing Testudinidae spp.] Included in Appendix II, except for the species included in Appendix I. A zero annual export quota has been established for Centrochelys sulcata for specimens removed from the wild and "
+        },
+        {
+          "scientific_name": "Kinixys erosa",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Serrated Tortoise · Chú thích CITES: [FAMILY listing Testudinidae spp.] Included in Appendix II, except for the species included in Appendix I. A zero annual export quota has been established for Centrochelys sulcata for specimens removed from the wild and "
+        },
+        {
+          "scientific_name": "Kinixys homeana",
+          "vietnamese_name": "",
+          "cites_appendix": "I",
+          "note": "Tên tiếng Anh: Home's Hinged-backed Tortoise"
+        },
+        {
+          "scientific_name": "Kinixys nogueyi",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Bell's Hinged-backed Tortoise · Chú thích CITES: [FAMILY listing Testudinidae spp.] Included in Appendix II, except for the species included in Appendix I. A zero annual export quota has been established for Centrochelys sulcata for specimens removed from the wild and "
+        },
+        {
+          "scientific_name": "Kinixys spekii",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Speke's Hinged Tortoise · Chú thích CITES: [FAMILY listing Testudinidae spp.] Included in Appendix II, except for the species included in Appendix I. A zero annual export quota has been established for Centrochelys sulcata for specimens removed from the wild and "
+        },
+        {
+          "scientific_name": "Kinixys zombensis",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Bell's Hinged-backed Tortoise · Chú thích CITES: [FAMILY listing Testudinidae spp.] Included in Appendix II, except for the species included in Appendix I. A zero annual export quota has been established for Centrochelys sulcata for specimens removed from the wild and "
+        },
+        {
+          "scientific_name": "Manouria emys",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Asian Tortoise · Chú thích CITES: [FAMILY listing Testudinidae spp.] Included in Appendix II, except for the species included in Appendix I. A zero annual export quota has been established for Centrochelys sulcata for specimens removed from the wild and "
+        },
+        {
+          "scientific_name": "Manouria impressa",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Impressed Tortoise · Chú thích CITES: [FAMILY listing Testudinidae spp.] Included in Appendix II, except for the species included in Appendix I. A zero annual export quota has been established for Centrochelys sulcata for specimens removed from the wild and "
+        },
+        {
+          "scientific_name": "Stigmochelys pardalis",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Leopard Tortoise · Chú thích CITES: [FAMILY listing Testudinidae spp.] Included in Appendix II, except for the species included in Appendix I. A zero annual export quota has been established for Centrochelys sulcata for specimens removed from the wild and "
+        },
+        {
+          "scientific_name": "Testudo horsfieldii",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Central Asian Tortoise · Chú thích CITES: [FAMILY listing Testudinidae spp.] Included in Appendix II, except for the species included in Appendix I. A zero annual export quota has been established for Centrochelys sulcata for specimens removed from the wild and "
+        },
+        {
+          "scientific_name": "Amyda cartilaginea",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Asiatic Softshell Turtle"
+        },
+        {
+          "scientific_name": "Pelochelys cantorii",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Cantor's Giant Softshell Turtle · Chú thích CITES: [GENUS listing Pelochelys spp.] "
+        },
+        {
+          "scientific_name": "Conraua goliath",
+          "vietnamese_name": "",
+          "cites_appendix": "Không",
+          "note": "Tên tiếng Anh: Giant Frog"
+        },
+        {
+          "scientific_name": "Hyloxalus azureiventris",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Sky-blue Poison Frog · Chú thích CITES: Formerly listed under synonym Cryptophyllobates azureiventris, prior to taxonomic change adopted at CoP16."
+        },
+        {
+          "scientific_name": "Mantella aurantiaca",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Golden Frog · Chú thích CITES: [GENUS listing Mantella spp.] Included in Mantella spp."
+        },
+        {
+          "scientific_name": "Mantella pulchra",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Beautiful Mantella · Chú thích CITES: [GENUS listing Mantella spp.] "
+        },
+        {
+          "scientific_name": "Sphyrna lewini",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: gebuchteter Hammerhai · Chú thích CITES: [FAMILY listing Sphyrnidae spp.] "
+        },
+        {
+          "scientific_name": "Sphyrna mokarran",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Great hammerhead · Chú thích CITES: [FAMILY listing Sphyrnidae spp.] "
+        },
+        {
+          "scientific_name": "Lamna nasus",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Porbeale shark · Chú thích CITES: Listing adopted at CoP16 in March 2013 with entry into effect delayed by 18 months. Appendix III listing still applies until 14/09/2014."
+        },
+        {
+          "scientific_name": "Pristis pectinata",
+          "vietnamese_name": "",
+          "cites_appendix": "I",
+          "note": "Tên tiếng Anh: Smalltooth Sawfish · Chú thích CITES: [FAMILY listing Pristidae spp.] "
+        },
+        {
+          "scientific_name": "Acipenser naccarii",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Adriatic Sturgeon · Chú thích CITES: [ORDER listing Acipenseriformes spp.] "
+        },
+        {
+          "scientific_name": "Acipenser oxyrinchus",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Atlantic Sturgeon · Chú thích CITES: [ORDER listing Acipenseriformes spp.] Included in ACIPENSERIFORMES spp."
+        },
+        {
+          "scientific_name": "Acipenser schrenckii",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Amur Sturgeon · Chú thích CITES: [ORDER listing Acipenseriformes spp.] "
+        },
+        {
+          "scientific_name": "Acipenser sinensis",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Chinese Sturgeon · Chú thích CITES: [ORDER listing Acipenseriformes spp.] "
+        },
+        {
+          "scientific_name": "Anguilla anguilla",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Eel"
+        },
+        {
+          "scientific_name": "Cheilinus undulatus",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Humphead Maori Wrasse"
+        },
+        {
+          "scientific_name": "Hippocampus algiricus",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: West African Seahorse · Chú thích CITES: [GENUS listing Hippocampus spp.] "
+        },
+        {
+          "scientific_name": "Hippocampus barbouri",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Barbour's Seahorse · Chú thích CITES: [GENUS listing Hippocampus spp.] "
+        },
+        {
+          "scientific_name": "Hippocampus comes",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Tiger-tail Seahorse · Chú thích CITES: [GENUS listing Hippocampus spp.] "
+        },
+        {
+          "scientific_name": "Hippocampus erectus",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Spotted Seahorse · Chú thích CITES: [GENUS listing Hippocampus spp.] "
+        },
+        {
+          "scientific_name": "Hippocampus histrix",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Spiny Seahorse · Chú thích CITES: [GENUS listing Hippocampus spp.] "
+        },
+        {
+          "scientific_name": "Hippocampus kelloggi",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Great Seahorse · Chú thích CITES: [GENUS listing Hippocampus spp.] "
+        },
+        {
+          "scientific_name": "Hippocampus kuda",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Spotted Seahorse · Chú thích CITES: [GENUS listing Hippocampus spp.] "
+        },
+        {
+          "scientific_name": "Hippocampus spinosissimus",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Hedgehog Seahorse · Chú thích CITES: [GENUS listing Hippocampus spp.] "
+        },
+        {
+          "scientific_name": "Thelenota rubralineata",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: candy cane sea cucumber · Chú thích CITES: [GENUS listing Thelenota spp.] Listing adopted at CoP19 in November 2022 with entry into effect delayed by 18 months."
+        },
+        {
+          "scientific_name": "Pandinus dictator",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Biến động phát hiện tự động từ Species+ API (Phụ lục II)"
+        },
+        {
+          "scientific_name": "Pandinus imperator",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Emperor Scorpion"
+        },
+        {
+          "scientific_name": "Ornithoptera priamus",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Common Birdwing · Chú thích CITES: [GENUS listing Ornithoptera spp.] "
+        },
+        {
+          "scientific_name": "Ornithoptera victoriae",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Queen Victoria's Birdwing · Chú thích CITES: [GENUS listing Ornithoptera spp.] "
+        },
+        {
+          "scientific_name": "Hippopus hippopus",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Horse's Hoof Clam · Chú thích CITES: [FAMILY listing Tridacnidae spp.] "
+        },
+        {
+          "scientific_name": "Tridacna crocea",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Boring Clam · Chú thích CITES: [FAMILY listing Tridacnidae spp.] "
+        },
+        {
+          "scientific_name": "Tridacna derasa",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Derasa Clam · Chú thích CITES: [FAMILY listing Tridacnidae spp.] Included in Tridacnidae spp."
+        },
+        {
+          "scientific_name": "Tridacna gigas",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Giant Clam · Chú thích CITES: [FAMILY listing Tridacnidae spp.] Included in Tridacnidae spp."
+        },
+        {
+          "scientific_name": "Tridacna maxima",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Small Giant Clam · Chú thích CITES: [FAMILY listing Tridacnidae spp.] "
+        },
+        {
+          "scientific_name": "Tridacna mbalavuana",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Tevoro Clam · Chú thích CITES: [FAMILY listing Tridacnidae spp.] "
+        },
+        {
+          "scientific_name": "Tridacna noae",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Small Giant Clam · Chú thích CITES: [FAMILY listing Tridacnidae spp.] "
+        },
+        {
+          "scientific_name": "Tridacna rosewateri",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Chú thích CITES: [FAMILY listing Tridacnidae spp.] "
+        },
+        {
+          "scientific_name": "Tridacna squamosa",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Scaly Clam · Chú thích CITES: [FAMILY listing Tridacnidae spp.] "
+        },
+        {
+          "scientific_name": "Strombus gigas",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Pink Conch"
+        },
+        {
+          "scientific_name": "Heliopora coerulea",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Blue Coral · Chú thích CITES: [FAMILY listing Helioporidae spp.] Excludes fossils."
+        },
+        {
+          "scientific_name": "Scleractinia",
+          "vietnamese_name": "",
+          "cites_appendix": "II/NC",
+          "note": "Tên tiếng Anh: Stony Corals · Chú thích CITES: Excludes fossils."
+        },
+        {
+          "scientific_name": "Agaricia agaricites",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Lettuce Coral · Chú thích CITES: [ORDER listing Scleractinia spp.] Excludes fossils."
+        },
+        {
+          "scientific_name": "Catalaphyllia jardinei",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Elegant Coral · Chú thích CITES: [ORDER listing Scleractinia spp.] Excludes fossils."
+        },
+        {
+          "scientific_name": "Euphyllia divisa",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Frogspawn Coral · Chú thích CITES: [ORDER listing Scleractinia spp.] Excludes fossils."
+        },
+        {
+          "scientific_name": "Euphyllia fimbriata",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Chú thích CITES: [ORDER listing Scleractinia spp.] Excludes fossils."
+        },
+        {
+          "scientific_name": "Euphyllia paraancora",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Branching Anchor Coral · Chú thích CITES: [ORDER listing Scleractinia spp.] Excludes fossils."
+        },
+        {
+          "scientific_name": "Euphyllia paradivisa",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Chú thích CITES: [ORDER listing Scleractinia spp.] Excludes fossils."
+        },
+        {
+          "scientific_name": "Euphyllia yaeyamaensis",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Chú thích CITES: [ORDER listing Scleractinia spp.] Excludes fossils."
+        },
+        {
+          "scientific_name": "Plerogyra discus",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Chú thích CITES: [ORDER listing Scleractinia spp.] Excludes fossils."
+        },
+        {
+          "scientific_name": "Plerogyra simplex",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Chú thích CITES: [ORDER listing Scleractinia spp.] Excludes fossils."
+        },
+        {
+          "scientific_name": "Blastomussa merleti",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Branched Cup Coral · Chú thích CITES: [ORDER listing Scleractinia spp.] Excludes fossils."
+        },
+        {
+          "scientific_name": "Cynarina lacrymalis",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Cat's-eye Coral · Chú thích CITES: [ORDER listing Scleractinia spp.] Excludes fossils."
+        },
+        {
+          "scientific_name": "Scolymia",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Chú thích CITES: [ORDER listing Scleractinia spp.] Excludes fossils."
+        },
+        {
+          "scientific_name": "Seriatopora stellata",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Chú thích CITES: [ORDER listing Scleractinia spp.] Excludes fossils."
+        },
+        {
+          "scientific_name": "Trachyphyllia geoffroyi",
+          "vietnamese_name": "",
+          "cites_appendix": "II",
+          "note": "Tên tiếng Anh: Crater Coral · Chú thích CITES: [ORDER listing Scleractinia spp.] Excludes fossils."
+        }
+      ]
     }
   ],
   "detected_alerts": [],
-  "last_checked_at": "2026-12-24T11:43:03.219Z"
+  "last_checked_at": "2026-12-24T13:54:27.927Z",
+  "last_speciesplus_checked_at": "2026-12-24T13:54:31.297Z"
 }
