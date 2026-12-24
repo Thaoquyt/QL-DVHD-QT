@@ -22,6 +22,8 @@ jobs:
           node-version: '20'
 
       - name: Chay kich ban ra soat van ban moi
+        env:
+          SPECIESPLUS_TOKEN: ${{ secrets.SPECIESPLUS_TOKEN }}
         run: node scripts/check-legal-updates.mjs
 
       - name: Luu ket qua neu co thay doi

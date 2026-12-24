@@ -599,7 +599,7 @@ export const LegalUpdateSubTab: React.FC<Props> = ({ onOpenFacility, showToast }
                       type="button"
                       disabled={applying}
                       onClick={handleApplyProposal}
-                      className="h-9 px-3.5 rounded-lg bg-forest-600 hover:bg-forest-700 disabled:bg-slate-400 text-white font-semibold inline-flex items-center gap-1.5"
+                      className="h-9 px-3.5 rounded-lg bg-forest-600 hover:bg-forest-700 disabled:bg-slate-400 text-white font-semibold border-2 border-red-600 ring-1 ring-red-500/40 inline-flex items-center gap-1.5"
                     >
                       <CheckCircle2 className="w-4 h-4" />
                       {applying ? 'Đang sao lưu & áp dụng...' : `Áp dụng các nội dung đã chọn (${selectedEntries.length})`}

@@ -468,6 +468,19 @@ export async function seedDefaultReferenceData(): Promise<{
 
       localStorage.setItem(MIGRATION_KEY, '1');
     }
+
+    // Ensure accurate CITES spelling "Holothuria lessoni" (single 'i') in any pending proposal
+    const typoProps = await db.legal_update_proposals
+      .filter((p) => !p.is_deleted && (p.changes_json || '').includes('Holothuria lessonii'))
+      .toArray();
+    for (const tp of typoProps) {
+      await db.legal_update_proposals.update(tp.id, {
+        changes_json: tp.changes_json.replace(/Holothuria lessonii/g, 'Holothuria lessoni').replace(/holothuria lessonii/g, 'holothuria lessoni'),
+        updated_at: nowLegal,
+        version: (tp.version || 1) + 1,
+        sync_status: 'pending'
+      });
+    }
   }
 
   return { registrySeeded, refsSeeded };

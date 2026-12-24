@@ -124,10 +124,143 @@ async function checkVietnamLegalRSS() {
   }
 }
 
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+const VALID_CITES_LISTING_RE = /^(I|II|III|NC)(\/(I|II|III|NC))*$/i;
+
+// 4. Quet Species+ API (Muc 1: Chi quet loai dong vat CITES co bien dong moi qua updated_since)
+async function checkSpeciesPlusUpdates(reg) {
+  const token = String(process.env.SPECIESPLUS_TOKEN || '').trim();
+  if (!token) {
+    console.warn('Bo qua Species+ API: chua cau hinh bien moi truong SPECIESPLUS_TOKEN.');
+    return;
+  }
+
+  // Mac dinh 30 ngay gan nhat cho lan quet dau tien de khong keo du lieu lich su cu
+  const defaultSince = new Date(Date.now() - 30 * 86400_000).toISOString();
+  const updatedSince = reg.last_speciesplus_checked_at || defaultSince;
+  const maxPages = 10;
+  const perPage = 500;
+  const collected = [];
+  const seenSci = new Set();
+
+  try {
+    for (let page = 1; page <= maxPages; page++) {
+      const params = new URLSearchParams({
+        taxonomy: 'CITES',
+        with_eu_listings: 'false',
+        updated_since: updatedSince,
+        per_page: String(perPage),
+        page: String(page)
+      });
+      const url = `https://api.speciesplus.net/api/v1/taxon_concepts?${params.toString()}`;
+      const res = await fetch(url, {
+        headers: {
+          'X-Authentication-Token': token,
+          'User-Agent': 'QL-DVHD-Legal-Checker/1.0',
+          Accept: 'application/json'
+        }
+      });
+
+      if (!res.ok) {
+        console.warn(`Species+ API tra ve HTTP ${res.status} o trang ${page}. Tam dung quet Species+.`);
+        return;
+      }
+
+      const payload = await res.json();
+      const concepts = Array.isArray(payload?.taxon_concepts) ? payload.taxon_concepts : [];
+      if (concepts.length === 0) break;
+
+      for (const tc of concepts) {
+        if (tc?.higher_taxa?.kingdom !== 'Animalia') continue;
+        if (tc?.active !== true) continue;
+        const listing = String(tc?.cites_listing || '').trim().toUpperCase();
+        if (!listing || !VALID_CITES_LISTING_RE.test(listing)) continue;
+
+        const sciName = String(tc?.full_name || '').trim();
+        if (!sciName) continue;
+        const sciKey = sciName.toLowerCase();
+        if (seenSci.has(sciKey)) continue;
+        seenSci.add(sciKey);
+
+        // Lay ten tieng Anh (neu co) va chu thich CITES
+        const commonNames = Array.isArray(tc?.common_names) ? tc.common_names : [];
+        const enName = commonNames.find((cn) => String(cn?.language || '').toUpperCase() === 'EN')?.name || '';
+        const listingsArr = Array.isArray(tc?.cites_listings) ? tc.cites_listings : [];
+        const annotation = listingsArr.map((l) => l?.annotation).filter(Boolean)[0] || '';
+
+        const noteParts = [];
+        if (enName) noteParts.push(`Tên tiếng Anh: ${enName}`);
+        if (annotation) noteParts.push(`Chú thích CITES: ${String(annotation).slice(0, 220)}`);
+        if (noteParts.length === 0) {
+          noteParts.push(`Biến động phát hiện tự động từ Species+ API (Phụ lục ${listing})`);
+        }
+
+        collected.push({
+          scientific_name: sciName,
+          vietnamese_name: '',
+          cites_appendix: listing === 'NC' ? 'Không' : listing,
+          note: noteParts.join(' · ')
+        });
+      }
+
+      if (concepts.length < perPage) break;
+      if (page < maxPages) await sleep(300);
+    }
+
+    reg.last_speciesplus_checked_at = new Date().toISOString();
+
+    if (collected.length === 0) {
+      console.log('Species+ API: Khong co loai dong vat CITES nao bien dong ke tu moc truoc.');
+      return;
+    }
+
+    const todayDateOnly = todayISO.slice(0, 10);
+    const batchCode = `CITES-SPECIESPLUS-${todayDateOnly}`;
+    if (!Array.isArray(reg.documents)) reg.documents = [];
+
+    const existingIdx = reg.documents.findIndex(
+      (d) => String(d?.code || '').toLowerCase() === batchCode.toLowerCase()
+    );
+
+    if (existingIdx >= 0) {
+      // Gop them loai moi vao goi cung ngay, giu nguyen cac loai da co
+      const prevChanges = Array.isArray(reg.documents[existingIdx].species_changes)
+        ? reg.documents[existingIdx].species_changes
+        : [];
+      const prevSci = new Set(prevChanges.map((x) => String(x?.scientific_name || '').toLowerCase()));
+      const mergedChanges = [
+        ...prevChanges,
+        ...collected.filter((c) => !prevSci.has(c.scientific_name.toLowerCase()))
+      ];
+      reg.documents[existingIdx].species_changes = mergedChanges;
+      reg.documents[existingIdx].policy_changes = `Cập nhật tự động từ Species+ API ngày ${todayDateOnly} (${mergedChanges.length} loài động vật CITES có biến động).`;
+    } else {
+      reg.documents.push({
+        code: batchCode,
+        domain: 'CITES_APPENDIX',
+        title: `Cập nhật biến động loài động vật CITES từ Species+ (${todayDateOnly})`,
+        issued_date: todayDateOnly,
+        effective_date: todayDateOnly,
+        relation_type: 'AMENDS',
+        target_doc_code: 'CITES-CoP20',
+        policy_changes: `Cập nhật tự động từ Species+ API ngày ${todayDateOnly} (${collected.length} loài động vật CITES có biến động kể từ ${updatedSince.slice(0, 10)}).`,
+        source_url: 'https://www.speciesplus.net/',
+        species_changes: collected
+      });
+    }
+
+    console.log(`Species+ API: Phat hien ${collected.length} loai dong vat CITES bien dong -> goi ${batchCode}.`);
+  } catch (err) {
+    console.warn('Loi khi quet Species+ API:', err?.message || err);
+  }
+}
+
 await checkCitesAppendices();
 await checkVietnamLegalRSS();
+await checkSpeciesPlusUpdates(registry);
 
-// 4. Ghi lai file legal_registry.json (luon cap nhat thoi diem kiem tra)
+// 5. Ghi lai file legal_registry.json (luon cap nhat thoi diem kiem tra)
 registry.last_checked_at = todayISO;
 if (newAlerts.length > 0) {
   registry.detected_alerts = [...newAlerts, ...registry.detected_alerts].slice(0, 30);
