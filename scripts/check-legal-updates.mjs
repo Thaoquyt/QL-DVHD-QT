@@ -53,7 +53,37 @@ async function checkCitesAppendices() {
   }
 }
 
-// 3. Kiem tra tin van ban moi ve DVHD / Thong tu BNNMT qua RSS cong khai
+// 3. Kiem tra tin van ban moi ve DVHD / Thong tu BNNMT qua RSS cong khai (bo loc chuyen nganh chat che)
+const REQUIRED_DOMAIN_KEYWORDS = [
+  'động vật hoang dã',
+  'nguy cấp',
+  'quý, hiếm',
+  'cites',
+  'động vật rừng',
+  'thực vật rừng',
+  'gây nuôi',
+  'lâm sản'
+];
+
+const EXCLUDED_TOPIC_KEYWORDS = [
+  'thủy sản',
+  'vị trí công tác',
+  'chuyển đổi vị trí',
+  'trồng trọt',
+  'chăn nuôi gia súc',
+  'đất đai',
+  'khoáng sản',
+  'khí tượng'
+];
+
+function isRelevantWildlifeLegalTitle(title) {
+  const low = String(title || '').toLowerCase();
+  if (EXCLUDED_TOPIC_KEYWORDS.some((bad) => low.includes(bad))) {
+    return false;
+  }
+  return REQUIRED_DOMAIN_KEYWORDS.some((good) => low.includes(good));
+}
+
 async function checkVietnamLegalRSS() {
   const keywords = [
     'TT-BNNMT động vật hoang dã',
@@ -67,11 +97,12 @@ async function checkVietnamLegalRSS() {
       const xml = await res.text();
       const items = [...xml.matchAll(/<item>[\s\S]*?<title>(.*?)<\/title>[\s\S]*?<link>(.*?)<\/link>[\s\S]*?<pubDate>(.*?)<\/pubDate>/g)];
 
-      for (const [, rawTitle, link, pubDate] of items.slice(0, 5)) {
+      for (const [, rawTitle, link, pubDate] of items.slice(0, 8)) {
         const title = rawTitle.replace(/<!\[CDATA\[|\]\]>/g, '').trim();
-        // Chi loc cac bai co nhac den so hieu Thong tu / Nghi dinh
+        // Bat buoc khop so hieu van ban + chua tu khoa chuyen nganh + khong thuoc linh vuc loai tru
         const codeMatch = title.match(/\b(\d{1,3}\/20\d{2}\/[A-ZĐ-]+)\b/i);
         if (!codeMatch) continue;
+        if (!isRelevantWildlifeLegalTitle(title)) continue;
 
         const docCode = codeMatch[1].toUpperCase();
         if (!existingIds.has(docCode)) {

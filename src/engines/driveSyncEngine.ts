@@ -15,6 +15,8 @@ import { formatDateVN } from '../utils/formatters';
 
 export const SYNC_TABLES = [
   'facilities',
+  'facility_owner_history',
+  'facility_code_history',
   'species',
   'facility_species',
   'inventory',
@@ -23,6 +25,9 @@ export const SYNC_TABLES = [
   'documents',
   'locations',
   'management_units',
+  'breeding_purposes',
+  'field_registry',
+  'report_templates',
   'legal_documents',
   'legal_update_proposals'
 ] as const;

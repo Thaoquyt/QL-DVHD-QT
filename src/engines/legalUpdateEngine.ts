@@ -61,20 +61,97 @@ export interface LegalRegistryDocumentPayload {
   effective_date: string;
   relation_type: LegalRelationType;
   target_doc_code?: string;
+  policy_changes?: string;
   source_url?: string;
   species_changes: LegalSpeciesInputItem[];
+}
+
+export interface DetectedLegalAlert {
+  id: string;
+  title: string;
+  doc_code?: string;
+  domain?: LegalDomain;
+  source_name?: string;
+  source_url?: string;
+  published_date?: string;
+  detected_at?: string;
+  summary?: string;
+  dismissed?: boolean;
 }
 
 export interface LegalRegistryFilePayload {
   schema_version?: number;
   updated_at?: string;
   documents: LegalRegistryDocumentPayload[];
+  detected_alerts?: DetectedLegalAlert[];
 }
 
 const REGISTRY_URL_KEY = 'wf_legal_registry_url';
 const AUTO_CHECK_KEY = 'wf_legal_auto_check';
 const LAST_CHECK_KEY = 'wf_legal_last_check_at';
+const DETECTED_ALERTS_KEY = 'wf_legal_detected_alerts';
+export const LEGAL_ALERTS_EVENT = 'wf:legal-alerts-changed';
 export const DEFAULT_LEGAL_REGISTRY_URL = '/data/legal_registry.json';
+
+function emitLegalAlertsChanged(): void {
+  try {
+    window.dispatchEvent(new CustomEvent(LEGAL_ALERTS_EVENT));
+  } catch {
+    // ignore
+  }
+}
+
+export function getStoredDetectedLegalAlerts(includeDismissed = false): DetectedLegalAlert[] {
+  try {
+    const raw = localStorage.getItem(DETECTED_ALERTS_KEY);
+    const arr: DetectedLegalAlert[] = raw ? JSON.parse(raw) : [];
+    if (!Array.isArray(arr)) return [];
+    return includeDismissed ? arr : arr.filter((a) => !a.dismissed);
+  } catch {
+    return [];
+  }
+}
+
+export function mergeDetectedLegalAlerts(incoming: DetectedLegalAlert[]): number {
+  if (!Array.isArray(incoming) || incoming.length === 0) return 0;
+  const existing = getStoredDetectedLegalAlerts(true);
+  const byId = new Map<string, DetectedLegalAlert>(existing.map((a) => [a.id, a]));
+  let addedCount = 0;
+
+  for (const rawItem of incoming) {
+    const id = String(rawItem?.id || rawItem?.source_url || rawItem?.title || '').trim();
+    if (!id) continue;
+    const prev = byId.get(id);
+    if (prev) {
+      byId.set(id, {
+        ...prev,
+        ...rawItem,
+        id,
+        dismissed: prev.dismissed // preserve user's dismissed decision
+      });
+    } else {
+      byId.set(id, {
+        ...rawItem,
+        id,
+        title: String(rawItem.title || rawItem.doc_code || 'Văn bản pháp lý mới phát hiện'),
+        detected_at: rawItem.detected_at || new Date().toISOString(),
+        dismissed: false
+      });
+      addedCount++;
+    }
+  }
+
+  localStorage.setItem(DETECTED_ALERTS_KEY, JSON.stringify([...byId.values()]));
+  emitLegalAlertsChanged();
+  return addedCount;
+}
+
+export function dismissDetectedLegalAlert(alertId: string): void {
+  const existing = getStoredDetectedLegalAlerts(true);
+  const next = existing.map((a) => (a.id === alertId ? { ...a, dismissed: true } : a));
+  localStorage.setItem(DETECTED_ALERTS_KEY, JSON.stringify(next));
+  emitLegalAlertsChanged();
+}
 
 export function getLegalRegistryUrl(): string {
   return (localStorage.getItem(REGISTRY_URL_KEY) || '').trim() || DEFAULT_LEGAL_REGISTRY_URL;
@@ -301,11 +378,28 @@ export async function computeLegalProposalDiff(
   };
 }
 
+async function resolveActiveDocCodeForDomain(domain: LegalDomain): Promise<string | undefined> {
+  const activeDocs = await db.legal_documents
+    .filter((d) => !d.is_deleted && d.domain === domain && d.status === 'ACTIVE')
+    .toArray();
+  if (activeDocs.length === 0) return undefined;
+  activeDocs.sort((a, b) => (b.effective_date || '').localeCompare(a.effective_date || ''));
+  return activeDocs[0].code;
+}
+
 async function upsertDocAndProposal(
   docPayload: LegalRegistryDocumentPayload
 ): Promise<{ proposal: LegalUpdateProposalRecord | null; isNewProposal: boolean }> {
   const now = new Date().toISOString();
   const todayISO = now.slice(0, 10);
+  const relationType: LegalRelationType = docPayload.relation_type || 'AMENDS';
+  // Automatic chaining: link to current ACTIVE document in the same domain if target_doc_code is omitted
+  const targetDocCode =
+    docPayload.target_doc_code?.trim() ||
+    (relationType !== 'BASE' ? await resolveActiveDocCodeForDomain(docPayload.domain) : undefined);
+
+  const computedDocStatus =
+    docPayload.effective_date && docPayload.effective_date <= todayISO ? 'READY_TO_APPLY' : 'PENDING_EFFECTIVE';
 
   // Upsert legal_documents record
   const existingDoc = await db.legal_documents
@@ -320,20 +414,32 @@ async function upsertDocAndProposal(
       title: docPayload.title.trim() || docPayload.code.trim(),
       issued_date: docPayload.issued_date || todayISO,
       effective_date: docPayload.effective_date || todayISO,
-      relation_type: docPayload.relation_type || 'AMENDS',
-      target_doc_code: docPayload.target_doc_code,
-      status: docPayload.effective_date > todayISO ? 'PENDING_EFFECTIVE' : 'ACTIVE',
+      relation_type: relationType,
+      target_doc_code: targetDocCode,
+      policy_changes: docPayload.policy_changes,
+      status: computedDocStatus,
       source_url: docPayload.source_url
+    });
+  } else if (existingDoc.status === 'PENDING_EFFECTIVE' || existingDoc.status === 'READY_TO_APPLY') {
+    await db.legal_documents.update(existingDoc.id, {
+      title: docPayload.title.trim() || existingDoc.title,
+      policy_changes: docPayload.policy_changes || existingDoc.policy_changes,
+      status: computedDocStatus,
+      target_doc_code: targetDocCode || existingDoc.target_doc_code,
+      updated_at: now,
+      version: (existingDoc.version || 1) + 1,
+      sync_status: 'pending'
     });
   }
 
-  // Skip generating a new proposal if document was already APPLIED
-  if (existingDoc?.status === 'APPLIED') {
+  // Skip generating a new proposal if document was already APPLIED or ACTIVE
+  if (existingDoc?.status === 'APPLIED' || existingDoc?.status === 'ACTIVE') {
     return { proposal: null, isNewProposal: false };
   }
 
   const diffRes = await computeLegalProposalDiff(docPayload.domain, docPayload.species_changes || []);
-  if (diffRes.entries.length === 0) {
+  const hasPolicySummary = Boolean(docPayload.policy_changes?.trim());
+  if (diffRes.entries.length === 0 && !hasPolicySummary) {
     return { proposal: null, isNewProposal: false };
   }
 
@@ -343,6 +449,27 @@ async function upsertDocAndProposal(
 
   if (existingProp && existingProp.status === 'APPLIED') {
     return { proposal: existingProp, isNewProposal: false };
+  }
+
+  // If user already imported species into this proposal locally, don't overwrite with empty species_changes from JSON
+  let finalEntries = diffRes.entries;
+  let finalAffectedCount = diffRes.affectedFacilitiesCount;
+  let finalDiffSummary =
+    diffRes.entries.length > 0
+      ? diffRes.diffSummary
+      : 'Chờ nạp Phụ lục I chính thức (.xlsx/.json) để tự động đối chiếu từng loài';
+
+  if (existingProp && finalEntries.length === 0) {
+    try {
+      const prevEntries: LegalDiffEntry[] = JSON.parse(existingProp.changes_json || '[]');
+      if (prevEntries.length > 0) {
+        finalEntries = prevEntries;
+        finalAffectedCount = existingProp.affected_facilities_count;
+        finalDiffSummary = existingProp.diff_summary;
+      }
+    } catch {
+      // ignore
+    }
   }
 
   const proposal: LegalUpdateProposalRecord = {
@@ -358,11 +485,12 @@ async function upsertDocAndProposal(
     title: docPayload.title.trim(),
     issued_date: docPayload.issued_date || todayISO,
     effective_date: docPayload.effective_date || todayISO,
-    relation_type: docPayload.relation_type || 'AMENDS',
-    target_doc_code: docPayload.target_doc_code,
-    diff_summary: diffRes.diffSummary,
-    changes_json: JSON.stringify(diffRes.entries),
-    affected_facilities_count: diffRes.affectedFacilitiesCount,
+    relation_type: relationType,
+    target_doc_code: targetDocCode,
+    policy_changes: docPayload.policy_changes || existingProp?.policy_changes,
+    diff_summary: finalDiffSummary,
+    changes_json: JSON.stringify(finalEntries),
+    affected_facilities_count: finalAffectedCount,
     status: 'PENDING_REVIEW'
   };
 
@@ -371,11 +499,88 @@ async function upsertDocAndProposal(
 }
 
 /**
+ * Saves inline draft edits (edited/added/deleted rows) directly to legal_update_proposals
+ * WITHOUT touching core db.species, and recalculates affected facilities count.
+ */
+export async function saveProposalDraftEntries(
+  proposalId: string,
+  nextEntries: LegalDiffEntry[]
+): Promise<void> {
+  const prop = await db.legal_update_proposals.get(proposalId);
+  if (!prop) return;
+
+  const affectedFacIds = new Set<string>();
+  const counts: Record<LegalChangeKind, number> = { UPGRADED: 0, DOWNGRADED: 0, ADDED: 0, RENAMED: 0, REMOVED: 0 };
+  for (const e of nextEntries) {
+    counts[e.change_kind] = (counts[e.change_kind] || 0) + 1;
+    for (const af of e.affected_facilities || []) {
+      affectedFacIds.add(af.facility_id);
+    }
+  }
+  const parts: string[] = [];
+  if (counts.UPGRADED) parts.push(`${counts.UPGRADED} nâng bậc`);
+  if (counts.DOWNGRADED) parts.push(`${counts.DOWNGRADED} hạ bậc`);
+  if (counts.ADDED) parts.push(`${counts.ADDED} loài mới`);
+  if (counts.RENAMED) parts.push(`${counts.RENAMED} đổi tên`);
+  if (counts.REMOVED) parts.push(`${counts.REMOVED} đưa ra khỏi phụ lục`);
+
+  const now = new Date().toISOString();
+  await db.legal_update_proposals.update(proposalId, {
+    changes_json: JSON.stringify(nextEntries),
+    affected_facilities_count: affectedFacIds.size,
+    diff_summary:
+      parts.length > 0
+        ? parts.join(' · ')
+        : 'Chờ nạp Phụ lục chính thức (.xlsx/.json) hoặc thêm dòng thay đổi',
+    updated_at: now,
+    version: (prop.version || 1) + 1,
+    sync_status: 'pending'
+  });
+  emitLegalAlertsChanged();
+}
+
+/**
+ * Soft-deletes a pending/future legal document and its non-applied proposal (with audit log & sync).
+ */
+export async function deletePendingLegalDocument(docId: string): Promise<void> {
+  const doc = await db.legal_documents.get(docId);
+  if (!doc) return;
+  const now = new Date().toISOString();
+  await db.legal_documents.update(doc.id, {
+    is_deleted: true,
+    updated_at: now,
+    version: (doc.version || 1) + 1,
+    sync_status: 'pending'
+  });
+
+  const matchingProps = await db.legal_update_proposals
+    .filter((p) => !p.is_deleted && p.status !== 'APPLIED' && p.doc_code.toLowerCase() === doc.code.toLowerCase())
+    .toArray();
+  for (const p of matchingProps) {
+    await db.legal_update_proposals.update(p.id, {
+      is_deleted: true,
+      updated_at: now,
+      version: (p.version || 1) + 1,
+      sync_status: 'pending'
+    });
+  }
+
+  await logAudit(
+    'DELETE_LEGAL_DOCUMENT',
+    'legal_documents',
+    doc.id,
+    `Xóa văn bản chờ hiệu lực "${doc.code}"`
+  );
+  emitLegalAlertsChanged();
+}
+
+/**
  * Fetches static JSON legal_registry.json (0 VND) and creates/updates proposals.
  */
 export async function checkLegalRegistryUpdates(customUrl?: string): Promise<{
   checkedDocs: number;
   newProposalsCount: number;
+  newDetectedAlertsCount: number;
   totalPendingProposals: number;
 }> {
   const url = (customUrl || getLegalRegistryUrl()).trim();
@@ -385,6 +590,9 @@ export async function checkLegalRegistryUpdates(customUrl?: string): Promise<{
   }
   const json: LegalRegistryFilePayload = await res.json();
   const docs = Array.isArray(json?.documents) ? json.documents : [];
+  const detectedAlerts = Array.isArray(json?.detected_alerts) ? json.detected_alerts : [];
+
+  const newDetectedAlertsCount = mergeDetectedLegalAlerts(detectedAlerts);
 
   let newProposalsCount = 0;
   for (const d of docs) {
@@ -398,9 +606,12 @@ export async function checkLegalRegistryUpdates(customUrl?: string): Promise<{
     .filter((p) => !p.is_deleted && p.status === 'PENDING_REVIEW')
     .count();
 
+  emitLegalAlertsChanged();
+
   return {
     checkedDocs: docs.length,
     newProposalsCount,
+    newDetectedAlertsCount,
     totalPendingProposals
   };
 }
@@ -681,15 +892,25 @@ export async function applyLegalProposal(
           version: (sp.version || 1) + 1,
           sync_status: 'pending'
         };
-        if (proposal.domain === 'VN_APPENDIX') {
+        if (entry.vn_group_new && entry.vn_group_new !== '—' && (proposal.domain === 'VN_APPENDIX' || entry.vn_group_new !== entry.vn_group_old)) {
           patch.vn_classification = entry.vn_group_new;
           patch.vn_priority = entry.vn_group_new.toLowerCase().includes('ưu tiên');
-        } else {
+        }
+        if (entry.cites_new && entry.cites_new !== '—' && (proposal.domain === 'CITES_APPENDIX' || entry.cites_new !== entry.cites_old)) {
           patch.cites_appendix = entry.cites_new;
         }
-        if (entry.change_kind === 'RENAMED' && entry.vietnamese_name_new) {
+        if (entry.vietnamese_name_new && entry.vietnamese_name_new !== '—' && entry.vietnamese_name_new !== sp.vietnamese_name) {
           patch.vietnamese_name = entry.vietnamese_name_new;
           patch.other_names = [...nextOtherNames];
+        }
+        if (entry.scientific_name && entry.scientific_name.trim() && entry.scientific_name.trim() !== sp.scientific_name) {
+          const oldSciSet = new Set(sp.old_scientific_names || []);
+          if (sp.scientific_name) oldSciSet.add(sp.scientific_name);
+          patch.scientific_name = entry.scientific_name.trim();
+          patch.old_scientific_names = [...oldSciSet];
+        }
+        if (entry.note !== undefined) {
+          patch.notes = entry.note;
         }
         await db.species.update(sp.id, patch);
         appliedCount++;
@@ -831,13 +1052,17 @@ export interface LegalBannerAlert {
   id: string;
   docCode: string;
   message: string;
-  isUrgent: boolean;
+  isUrgent: boolean; // true = READY_TO_APPLY / today >= effective_date (cam/đỏ, tự bật lại kể cả đã ẩn); false = info (xanh/vàng nhạt, có thể ẩn tạm)
+  level: 'info' | 'urgent';
+  daysLeft?: number;
+  affectedFacilitiesCount?: number;
 }
 
 /**
- * Evaluates proactive top-bar legal alerts:
- * - Any PENDING_REVIEW proposal discovered from legal_registry.json or manual import
- * - Any PENDING_EFFECTIVE document whose effective_date is within the next 30 days (or reached)
+ * Evaluates proactive 2-level top-bar legal alerts IMMEDIATELY upon publication (NO 30-day limit!):
+ * - Auto-transitions any PENDING_EFFECTIVE document with effective_date <= today to READY_TO_APPLY.
+ * - Level 'info' (today < effective_date): shows days left & affected facilities count, dismissible temporarily.
+ * - Level 'urgent' (today >= effective_date): READY_TO_APPLY high-priority banner (re-opens even if info was dismissed).
  */
 export async function getLegalBannerAlerts(): Promise<LegalBannerAlert[]> {
   const [docs, proposals] = await Promise.all([
@@ -845,38 +1070,80 @@ export async function getLegalBannerAlerts(): Promise<LegalBannerAlert[]> {
     db.legal_update_proposals.filter((p) => !p.is_deleted && p.status === 'PENDING_REVIEW').toArray()
   ]);
 
-  const alerts: LegalBannerAlert[] = [];
-  const seenCodes = new Set<string>();
-  const todayMs = Date.parse(new Date().toISOString().slice(0, 10));
+  const now = new Date().toISOString();
+  const todayISO = now.slice(0, 10);
+  const todayMs = Date.parse(todayISO);
 
-  for (const p of proposals) {
-    seenCodes.add(p.doc_code.toLowerCase());
-    alerts.push({
-      id: `prop-${p.id}`,
-      docCode: p.doc_code,
-      message: `Có đề xuất cập nhật pháp lý ${p.doc_code} (hiệu lực ${formatDateVN(p.effective_date)} · ${p.diff_summary}${p.affected_facilities_count > 0 ? ` · ${p.affected_facilities_count} cơ sở đang nuôi bị ảnh hưởng` : ''}) — Bấm để rà soát tác động`,
-      isUrgent: p.affected_facilities_count > 0
-    });
-  }
-
+  // Auto-transition any PENDING_EFFECTIVE document whose effective_date has arrived -> READY_TO_APPLY
   for (const d of docs) {
-    if (d.status !== 'PENDING_EFFECTIVE') continue;
-    if (seenCodes.has(d.code.toLowerCase())) continue;
-    const effMs = Date.parse(d.effective_date);
-    if (!Number.isFinite(effMs)) continue;
-    const daysLeft = Math.ceil((effMs - todayMs) / 86400_000);
-    if (daysLeft <= 30) {
-      alerts.push({
-        id: `doc-${d.id}`,
-        docCode: d.code,
-        message:
-          daysLeft > 0
-            ? `Văn bản ${d.code} sẽ có hiệu lực từ ${formatDateVN(d.effective_date)} (còn ${daysLeft} ngày) — Bấm để rà soát tác động`
-            : `Văn bản ${d.code} đã đến ngày hiệu lực (${formatDateVN(d.effective_date)}) — Bấm để kiểm tra & áp dụng`,
-        isUrgent: daysLeft <= 7
+    if (d.status === 'PENDING_EFFECTIVE' && d.effective_date && d.effective_date <= todayISO) {
+      d.status = 'READY_TO_APPLY';
+      await db.legal_documents.update(d.id, {
+        status: 'READY_TO_APPLY',
+        updated_at: now,
+        version: (d.version || 1) + 1,
+        sync_status: 'pending'
       });
     }
   }
 
+  const alerts: LegalBannerAlert[] = [];
+  const seenCodes = new Set<string>();
+
+  // 0. GitHub Actions auto-detected alerts (not yet dismissed)
+  const detectedAlerts = getStoredDetectedLegalAlerts(false);
+  for (const da of detectedAlerts) {
+    alerts.push({
+      id: `detected-${da.id}`,
+      docCode: da.doc_code || da.source_name || 'Mới phát hiện',
+      message: `Phát hiện văn bản mới: ${da.title}${da.published_date ? ` (${formatDateVN(da.published_date)})` : ''} — Bấm để xem & tạo gói cập nhật`,
+      isUrgent: false,
+      level: 'info'
+    });
+  }
+
+  const propByCode = new Map(proposals.map((p) => [p.doc_code.toLowerCase(), p]));
+
+  for (const p of proposals) {
+    seenCodes.add(p.doc_code.toLowerCase());
+    const effMs = Date.parse(p.effective_date);
+    const daysLeft = Number.isFinite(effMs) ? Math.ceil((effMs - todayMs) / 86400_000) : 0;
+    const isDue = p.effective_date <= todayISO;
+    alerts.push({
+      id: `prop-${p.id}`,
+      docCode: p.doc_code,
+      message: isDue
+        ? `Văn bản ${p.doc_code} ĐÃ ĐẾN NGÀY HIỆU LỰC (${formatDateVN(p.effective_date)}) · Ảnh hưởng ${p.affected_facilities_count} cơ sở — Bấm để duyệt áp dụng ngay`
+        : `Văn bản mới ban hành: ${p.doc_code} (còn ${daysLeft} ngày đến hiệu lực ${formatDateVN(p.effective_date)}) · Ảnh hưởng ${p.affected_facilities_count} cơ sở — Xem tác động ngay`,
+      isUrgent: isDue,
+      level: isDue ? 'urgent' : 'info',
+      daysLeft,
+      affectedFacilitiesCount: p.affected_facilities_count
+    });
+  }
+
+  for (const d of docs) {
+    if (d.status !== 'PENDING_EFFECTIVE' && d.status !== 'READY_TO_APPLY') continue;
+    if (seenCodes.has(d.code.toLowerCase())) continue;
+    const effMs = Date.parse(d.effective_date);
+    const daysLeft = Number.isFinite(effMs) ? Math.ceil((effMs - todayMs) / 86400_000) : 0;
+    const isDue = d.status === 'READY_TO_APPLY' || (Boolean(d.effective_date) && d.effective_date <= todayISO);
+    const matchedProp = propByCode.get(d.code.toLowerCase());
+    const affCount = matchedProp?.affected_facilities_count || 0;
+    alerts.push({
+      id: `doc-${d.id}`,
+      docCode: d.code,
+      message: isDue
+        ? `Văn bản ${d.code} ĐÃ ĐẾN NGÀY HIỆU LỰC (${formatDateVN(d.effective_date)}) · Ảnh hưởng ${affCount} cơ sở — Bấm để rà soát & áp dụng`
+        : `Văn bản mới ban hành: ${d.code} (còn ${daysLeft} ngày đến hiệu lực ${formatDateVN(d.effective_date)}) · Ảnh hưởng ${affCount} cơ sở — Xem tác động ngay`,
+      isUrgent: isDue,
+      level: isDue ? 'urgent' : 'info',
+      daysLeft,
+      affectedFacilitiesCount: affCount
+    });
+  }
+
+  // Sort urgent alerts first
+  alerts.sort((a, b) => Number(b.isUrgent) - Number(a.isUrgent));
   return alerts;
 }

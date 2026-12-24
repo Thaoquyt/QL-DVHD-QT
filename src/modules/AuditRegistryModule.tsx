@@ -708,11 +708,7 @@ export const AuditRegistryModule: React.FC<Props> = ({ onOpenFacility, onNavigat
             Quét kiểm tra toàn hệ thống
           </button>
         )}
-        {subTab === 'legal' && (
-        <LegalUpdateSubTab onOpenFacility={onOpenFacility} showToast={showToast} />
-      )}
-
-      {subTab === 'logs' && (
+        {subTab === 'logs' && (
           <button
             onClick={handleExportLogsExcel}
             className="h-9 px-3 rounded-lg bg-forest-600 hover:bg-forest-700 text-white text-xs font-medium flex items-center gap-1.5"

@@ -10,6 +10,8 @@ import {
   ExternalLink,
   ArrowRight,
   FileSpreadsheet,
+  Plus,
+  Trash2,
   XCircle
 } from 'lucide-react';
 import {
@@ -21,14 +23,20 @@ import {
 import {
   applyLegalProposal,
   checkLegalRegistryUpdates,
+  deletePendingLegalDocument,
+  dismissDetectedLegalAlert,
   downloadLegalImportTemplateExcel,
   exportAffectedFacilitiesExcel,
   getAutoCheckLegalEnabled,
   getLastLegalCheckAt,
   getLegalRegistryUrl,
+  getStoredDetectedLegalAlerts,
   importManualLegalProposal,
+  LEGAL_ALERTS_EVENT,
+  saveProposalDraftEntries,
   setAutoCheckLegalEnabled,
   setLegalRegistryUrl,
+  type DetectedLegalAlert,
   type LegalChangeKind,
   type LegalDiffEntry
 } from '../engines/legalUpdateEngine';
@@ -52,6 +60,7 @@ const DOC_STATUS_BADGE: Record<string, { label: string; cls: string }> = {
   ACTIVE: { label: 'Đang áp dụng', cls: 'bg-emerald-100 text-emerald-800 border-emerald-300' },
   APPLIED: { label: 'Đã áp dụng', cls: 'bg-emerald-100 text-emerald-800 border-emerald-300' },
   PENDING_EFFECTIVE: { label: 'Chờ hiệu lực', cls: 'bg-amber-100 text-amber-900 border-amber-300' },
+  READY_TO_APPLY: { label: 'Sẵn sàng áp dụng', cls: 'bg-red-100 text-red-800 border-red-300' },
   SUPERSEDED: { label: 'Hết hiệu lực (Bị thay thế)', cls: 'bg-slate-200 text-slate-600 border-slate-300' }
 };
 
@@ -61,13 +70,13 @@ export const LegalUpdateSubTab: React.FC<Props> = ({ onOpenFacility, showToast }
   const [checking, setChecking] = useState(false);
   const [applying, setApplying] = useState(false);
 
-  // Manual import state
+  // Manual import state (clean empty defaults — no fictional future doc)
   const [manualOpen, setManualOpen] = useState(false);
-  const [mCode, setMCode] = useState('66/2026/TT-BNNMT');
+  const [mCode, setMCode] = useState('');
   const [mDomain, setMDomain] = useState<LegalDomain>('VN_APPENDIX');
   const [mTitle, setMTitle] = useState('');
   const [mIssued, setMIssued] = useState(() => new Date().toISOString().slice(0, 10));
-  const [mEffective, setMEffective] = useState('2027-01-15');
+  const [mEffective, setMEffective] = useState(() => new Date().toISOString().slice(0, 10));
   const [mRelation, setMRelation] = useState<LegalRelationType>('REPLACES');
   const [mTargetCode, setMTargetCode] = useState('85/2025/TT-BNNMT');
 
@@ -77,6 +86,15 @@ export const LegalUpdateSubTab: React.FC<Props> = ({ onOpenFacility, showToast }
   const [onlyAffected, setOnlyAffected] = useState(false);
   const [checkedIds, setCheckedIds] = useState<Record<string, boolean>>({});
   const [expandedImpactId, setExpandedImpactId] = useState<string | null>(null);
+  const [detectedAlerts, setDetectedAlerts] = useState<DetectedLegalAlert[]>(() =>
+    getStoredDetectedLegalAlerts(false)
+  );
+
+  React.useEffect(() => {
+    const syncAlerts = () => setDetectedAlerts(getStoredDetectedLegalAlerts(false));
+    window.addEventListener(LEGAL_ALERTS_EVENT, syncAlerts);
+    return () => window.removeEventListener(LEGAL_ALERTS_EVENT, syncAlerts);
+  }, []);
 
   const data = useLiveQuery(async () => {
     const [docs, proposals] = await Promise.all([
@@ -128,9 +146,10 @@ export const LegalUpdateSubTab: React.FC<Props> = ({ onOpenFacility, showToast }
     setChecking(true);
     try {
       const res = await checkLegalRegistryUpdates(registryUrl);
+      setDetectedAlerts(getStoredDetectedLegalAlerts(false));
       showToast(
-        res.totalPendingProposals > 0
-          ? `Đã quét ${res.checkedDocs} văn bản pháp lý — có ${res.totalPendingProposals} đề xuất đang chờ rà soát!`
+        res.totalPendingProposals > 0 || res.newDetectedAlertsCount > 0
+          ? `Đã quét ${res.checkedDocs} văn bản — ${res.totalPendingProposals} đề xuất chờ rà soát${res.newDetectedAlertsCount > 0 ? ` · ${res.newDetectedAlertsCount} cảnh báo mới từ GitHub Actions` : ''}!`
           : `Đã quét ${res.checkedDocs} văn bản pháp lý — Danh mục loài hiện tại đã khớp hoàn toàn!`
       );
     } catch (err: any) {
@@ -243,12 +262,36 @@ export const LegalUpdateSubTab: React.FC<Props> = ({ onOpenFacility, showToast }
           <input
             value={registryUrl}
             onChange={(e) => {
-              setRegistryUrl(e.target.value);
-              setLegalRegistryUrl(e.target.value);
+              const v = e.target.value;
+              setRegistryUrl(v);
+              if (v.trim()) setLegalRegistryUrl(v);
+            }}
+            onBlur={() => {
+              const trimmed = registryUrl.trim();
+              if (trimmed) {
+                setLegalRegistryUrl(trimmed);
+                setRegistryUrl(trimmed);
+              }
             }}
             placeholder="URL nguồn kiểm tra pháp lý (VD: /data/legal_registry.json hoặc URL GitHub Raw/Pages)..."
             className="flex-1 min-w-[240px] h-9 rounded-lg border border-slate-300 px-3"
           />
+          <button
+            type="button"
+            onClick={() => {
+              const trimmed = registryUrl.trim();
+              if (!trimmed) {
+                showToast('Vui lòng nhập URL nguồn pháp lý hợp lệ!');
+                return;
+              }
+              setLegalRegistryUrl(trimmed);
+              setRegistryUrl(trimmed);
+              showToast(`Đã lưu cố định URL nguồn pháp lý: ${trimmed}`);
+            }}
+            className="h-9 px-3 rounded-lg border border-forest-300 bg-white hover:bg-forest-50 text-forest-800 font-medium"
+          >
+            Lưu URL
+          </button>
           <button
             type="button"
             disabled={checking}
@@ -355,6 +398,77 @@ export const LegalUpdateSubTab: React.FC<Props> = ({ onOpenFacility, showToast }
         )}
       </div>
 
+      {/* 1.5. GitHub Actions Auto-Detected Alerts Card */}
+      {detectedAlerts.length > 0 && (
+        <div className="bg-amber-50 rounded-xl border border-amber-300 p-4 space-y-2.5 text-xs">
+          <div className="font-semibold text-amber-950 flex items-center gap-1.5 text-sm">
+            <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+            Cảnh báo văn bản mới phát hiện tự động từ GitHub Actions ({detectedAlerts.length})
+          </div>
+          <div className="space-y-2">
+            {detectedAlerts.map((alert) => (
+              <div
+                key={alert.id}
+                className="p-3 rounded-lg bg-white border border-amber-200 flex flex-wrap items-start justify-between gap-3"
+              >
+                <div className="space-y-0.5 flex-1 min-w-[220px]">
+                  <div className="font-semibold text-slate-900">
+                    {alert.doc_code && (
+                      <span className="font-mono text-amber-900 bg-amber-100 px-1.5 py-0.5 rounded mr-1.5">
+                        {alert.doc_code}
+                      </span>
+                    )}
+                    {alert.title}
+                  </div>
+                  <div className="text-[11px] text-slate-500">
+                    {alert.source_name && <span>Nguồn: <b>{alert.source_name}</b> · </span>}
+                    {alert.published_date && <span>Ngày công bố: <b>{formatDateVN(alert.published_date)}</b> · </span>}
+                    {alert.detected_at && <span>Phát hiện lúc: {formatDateTimeVN(alert.detected_at)}</span>}
+                  </div>
+                  {alert.summary && <p className="text-slate-600 mt-1">{alert.summary}</p>}
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                  {alert.source_url && (
+                    <a
+                      href={alert.source_url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="h-8 px-2.5 rounded-lg border border-forest-300 bg-white hover:bg-forest-50 text-forest-800 font-medium inline-flex items-center gap-1"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" /> Mở văn bản gốc
+                    </a>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (alert.doc_code) setMCode(alert.doc_code);
+                      setMTitle(alert.title);
+                      if (alert.domain) setMDomain(alert.domain);
+                      setManualOpen(true);
+                      showToast('Đã điền sẵn thông tin văn bản vào khung Nhập thủ công phía trên!');
+                    }}
+                    className="h-8 px-2.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-medium inline-flex items-center gap-1"
+                  >
+                    <Upload className="w-3.5 h-3.5" /> Tạo gói nhập thủ công
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      dismissDetectedLegalAlert(alert.id);
+                      setDetectedAlerts(getStoredDetectedLegalAlerts(false));
+                      showToast('Đã đánh dấu Đã xem / Bỏ qua cảnh báo.');
+                    }}
+                    className="h-8 px-2.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-600 font-medium"
+                  >
+                    Đã xem / Bỏ qua
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* 2. Legal Document Chain Diagram (VN & CITES) */}
       <div className="grid lg:grid-cols-2 gap-4">
         {[
@@ -372,11 +486,32 @@ export const LegalUpdateSubTab: React.FC<Props> = ({ onOpenFacility, showToast }
                     <div className="p-2.5 rounded-lg border border-forest-200 bg-forest-50/40 text-xs min-w-[200px] flex-1">
                       <div className="flex items-center justify-between gap-1.5">
                         <span className="font-bold text-forest-950">{doc.code}</span>
-                        <span className={`text-[10px] font-semibold px-1.5 py-0.5 rounded border ${st.cls}`}>
-                          {st.label}
-                        </span>
+                        <div className="flex items-center gap-1">
+                          <span className={`text-[10px] font-semibold px-1.5 py-0.5 rounded border ${st.cls}`}>
+                            {st.label}
+                          </span>
+                          {(doc.status === 'PENDING_EFFECTIVE' || doc.status === 'READY_TO_APPLY') && (
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                if (!window.confirm(`Xóa văn bản chờ hiệu lực "${doc.code}"?`)) return;
+                                await deletePendingLegalDocument(doc.id);
+                                showToast(`Đã xóa văn bản "${doc.code}"!`);
+                              }}
+                              className="w-6 h-6 grid place-items-center rounded hover:bg-red-50 text-red-600"
+                              title={`Xóa văn bản chờ hiệu lực ${doc.code}`}
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
                       </div>
                       <div className="text-[11px] text-slate-600 mt-1 line-clamp-2">{doc.title}</div>
+                      {doc.policy_changes && (
+                        <div className="text-[10px] text-forest-800 bg-white/80 border border-forest-100 rounded px-1.5 py-1 mt-1 leading-snug">
+                          {doc.policy_changes}
+                        </div>
+                      )}
                       <div className="text-[10px] text-slate-500 mt-1">
                         BH: {formatDateVN(doc.issued_date)} · HL: <b>{formatDateVN(doc.effective_date)}</b>
                         {doc.target_doc_code && (
@@ -467,7 +602,7 @@ export const LegalUpdateSubTab: React.FC<Props> = ({ onOpenFacility, showToast }
                       className="h-9 px-3.5 rounded-lg bg-forest-600 hover:bg-forest-700 disabled:bg-slate-400 text-white font-semibold inline-flex items-center gap-1.5"
                     >
                       <CheckCircle2 className="w-4 h-4" />
-                      {applying ? 'Đang sao lưu & áp dụng...' : `Áp dụng cập nhật vào Danh mục loài (${selectedEntries.length})`}
+                      {applying ? 'Đang sao lưu & áp dụng...' : `Áp dụng các nội dung đã chọn (${selectedEntries.length})`}
                     </button>
                     <button
                       type="button"
@@ -488,7 +623,55 @@ export const LegalUpdateSubTab: React.FC<Props> = ({ onOpenFacility, showToast }
               </div>
             </div>
 
-            {/* Diff Filters */}
+            {/* Policy-level changes summary & Quick Upload Official Appendix I */}
+            {(activeProposal.policy_changes || parsedEntries.length === 0) && (
+              <div className="p-3 rounded-lg bg-sky-50/70 border border-sky-200 text-xs flex flex-wrap items-center justify-between gap-3">
+                <div className="space-y-1 flex-1 min-w-[240px]">
+                  <div className="font-semibold text-sky-950">Tóm tắt thay đổi cấp văn bản ({activeProposal.doc_code}):</div>
+                  <p className="text-slate-700 leading-relaxed">
+                    {activeProposal.policy_changes || 'Chưa có danh sách loài chi tiết — vui lòng nạp Phụ lục chính thức (.xlsx/.json) để tự động đối chiếu từng loài.'}
+                  </p>
+                </div>
+                {activeProposal.status !== 'APPLIED' && (
+                  <label className="h-9 px-3.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-semibold inline-flex items-center gap-1.5 cursor-pointer shrink-0">
+                    <Upload className="w-4 h-4" /> Nạp Phụ lục I chính thức (.xlsx/.json) để tự động đối chiếu từng loài
+                    <input
+                      type="file"
+                      accept=".xlsx,.xls,.json"
+                      className="hidden"
+                      onChange={async (e) => {
+                        const file = e.target.files?.[0];
+                        if (!file) return;
+                        try {
+                          const prop = await importManualLegalProposal(file, {
+                            code: activeProposal.doc_code,
+                            domain: activeProposal.domain,
+                            title: activeProposal.title || activeProposal.doc_code,
+                            issued_date: activeProposal.issued_date || new Date().toISOString().slice(0, 10),
+                            effective_date: activeProposal.effective_date,
+                            relation_type: activeProposal.relation_type || 'REPLACES',
+                            target_doc_code: activeProposal.target_doc_code
+                          });
+                          if (prop) {
+                            setSelectedProposalId(prop.id);
+                            setCheckedIds({});
+                            showToast(`Đã đối chiếu xong Phụ lục ${prop.doc_code}: ${prop.diff_summary}!`);
+                          } else {
+                            showToast('File không có thay đổi nào so với Danh mục loài hiện hành.');
+                          }
+                        } catch (err: any) {
+                          showToast(`Lỗi đọc file Phụ lục: ${err?.message || 'Kiểm tra lại định dạng'}`);
+                        } finally {
+                          e.target.value = '';
+                        }
+                      }}
+                    />
+                  </label>
+                )}
+              </div>
+            )}
+
+            {/* Diff Filters + Add Row */}
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
               <div className="flex flex-wrap items-center gap-2">
                 <select
@@ -513,7 +696,35 @@ export const LegalUpdateSubTab: React.FC<Props> = ({ onOpenFacility, showToast }
                   Chỉ hiện loài có cơ sở đang nuôi bị ảnh hưởng
                 </label>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                {activeProposal.status !== 'APPLIED' && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const newEntry: LegalDiffEntry = {
+                        id: `manual-${Date.now()}`,
+                        scientific_name: '',
+                        normalized_scientific_name: `manual-${Date.now()}`,
+                        vietnamese_name_old: '—',
+                        vietnamese_name_new: '',
+                        vn_group_old: '—',
+                        vn_group_new: activeProposal.domain === 'VN_APPENDIX' ? 'IIB' : '—',
+                        cites_old: '—',
+                        cites_new: activeProposal.domain === 'CITES_APPENDIX' ? 'II' : 'Không',
+                        change_kind: 'ADDED',
+                        note: '',
+                        affected_facilities_count: 0,
+                        total_individuals: 0,
+                        affected_facilities: []
+                      };
+                      await saveProposalDraftEntries(activeProposal.id, [...parsedEntries, newEntry]);
+                      showToast('Đã thêm 1 dòng thay đổi nháp — chỉnh sửa trực tiếp trong bảng bên dưới.');
+                    }}
+                    className="h-7 px-2.5 rounded-lg bg-forest-600 hover:bg-forest-700 text-white font-medium inline-flex items-center gap-1"
+                  >
+                    <Plus className="w-3.5 h-3.5" /> Thêm dòng thay đổi
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => {
@@ -540,27 +751,34 @@ export const LegalUpdateSubTab: React.FC<Props> = ({ onOpenFacility, showToast }
               </div>
             </div>
 
-            {/* 2-Column Diff Table */}
+            {/* 2-Column Interactive Editable Diff Table (Hiện tại vs Đề xuất mới) */}
             <div className="overflow-x-auto scroll-thin border border-forest-200 rounded-lg">
               <table className="min-w-full text-xs">
                 <thead>
                   <tr className="bg-forest-50 border-b border-forest-200 text-forest-900">
-                    <th className="px-2.5 py-2 text-center w-10">Chọn</th>
-                    <th className="px-3 py-2 text-center">Loài &amp; Tên khoa học</th>
-                    <th className="px-3 py-2 text-center">Biến động</th>
-                    <th className="px-3 py-2 text-center">Hiện tại</th>
-                    <th className="px-3 py-2 text-center">Đề xuất mới ({activeProposal.doc_code})</th>
-                    <th className="px-3 py-2 text-center">Tác động cơ sở đang nuôi</th>
+                    <th className="px-2 py-2 text-center w-10">Chọn</th>
+                    <th className="px-2.5 py-2 text-center min-w-[210px]">Loài &amp; Tên khoa học (sửa trực tiếp)</th>
+                    <th className="px-2 py-2 text-center w-28">Biến động</th>
+                    <th className="px-2.5 py-2 text-center w-28">Hiện tại</th>
+                    <th className="px-2.5 py-2 text-center min-w-[200px]">Đề xuất mới ({activeProposal.doc_code})</th>
+                    <th className="px-2.5 py-2 text-center w-36">Tác động cơ sở</th>
+                    {activeProposal.status !== 'APPLIED' && <th className="px-2 py-2 text-center w-10">Xóa</th>}
                   </tr>
                 </thead>
                 <tbody>
                   {filteredEntries.map((entry) => {
                     const badge = CHANGE_BADGE[entry.change_kind];
                     const isExpanded = expandedImpactId === entry.id;
+                    const canEdit = activeProposal.status !== 'APPLIED';
+                    const patchEntry = async (patch: Partial<LegalDiffEntry>) => {
+                      const next = parsedEntries.map((x) => (x.id === entry.id ? { ...x, ...patch } : x));
+                      await saveProposalDraftEntries(activeProposal.id, next);
+                    };
+
                     return (
                       <React.Fragment key={entry.id}>
                         <tr className="border-b border-forest-100 hover:bg-forest-50/40">
-                          <td className="px-2.5 py-2 text-center">
+                          <td className="px-2 py-2 text-center">
                             <input
                               type="checkbox"
                               checked={isRowChecked(entry.id)}
@@ -570,37 +788,88 @@ export const LegalUpdateSubTab: React.FC<Props> = ({ onOpenFacility, showToast }
                               className="accent-[#2f7a47] w-4 h-4"
                             />
                           </td>
-                          <td className="px-3 py-2">
-                            <div className="font-semibold text-forest-950">{entry.vietnamese_name_new}</div>
-                            <div className="italic text-slate-500">{entry.scientific_name}</div>
-                            {entry.note && <div className="text-[11px] text-slate-600 mt-0.5">{entry.note}</div>}
+                          <td className="px-2.5 py-1.5 space-y-1">
+                            {canEdit ? (
+                              <>
+                                <input
+                                  value={entry.vietnamese_name_new}
+                                  onChange={(e) => void patchEntry({ vietnamese_name_new: e.target.value })}
+                                  placeholder="Tên tiếng Việt..."
+                                  className="w-full h-7 px-1.5 rounded border border-slate-200 focus:border-forest-400 font-semibold text-forest-950 outline-none"
+                                />
+                                <input
+                                  value={entry.scientific_name}
+                                  onChange={(e) => void patchEntry({ scientific_name: e.target.value })}
+                                  placeholder="Tên khoa học..."
+                                  className="w-full h-7 px-1.5 rounded border border-slate-200 focus:border-forest-400 italic text-slate-700 outline-none"
+                                />
+                                <input
+                                  value={entry.note}
+                                  onChange={(e) => void patchEntry({ note: e.target.value })}
+                                  placeholder="Ghi chú thay đổi..."
+                                  className="w-full h-7 px-1.5 rounded border border-slate-200 focus:border-forest-400 text-[11px] text-slate-600 outline-none"
+                                />
+                              </>
+                            ) : (
+                              <>
+                                <div className="font-semibold text-forest-950">{entry.vietnamese_name_new}</div>
+                                <div className="italic text-slate-500">{entry.scientific_name}</div>
+                                {entry.note && <div className="text-[11px] text-slate-600 mt-0.5">{entry.note}</div>}
+                              </>
+                            )}
                           </td>
-                          <td className="px-3 py-2 text-center whitespace-nowrap">
+                          <td className="px-2 py-2 text-center whitespace-nowrap">
                             <span className={`px-2 py-0.5 rounded border font-semibold text-[11px] ${badge.cls}`}>
                               {badge.label}
                             </span>
                           </td>
-                          <td className="px-3 py-2 text-center">
-                            <div className="font-medium text-slate-700">
-                              {activeProposal.domain === 'VN_APPENDIX'
-                                ? `VN: ${entry.vn_group_old}`
-                                : `CITES: ${entry.cites_old}`}
-                            </div>
-                            {entry.change_kind === 'RENAMED' && (
-                              <div className="text-[11px] text-slate-400">{entry.vietnamese_name_old}</div>
+                          <td className="px-2.5 py-2 text-center">
+                            <div className="text-[11px] text-slate-700">VN: <b>{entry.vn_group_old}</b></div>
+                            <div className="text-[11px] text-slate-600">CITES: <b>{entry.cites_old}</b></div>
+                            {entry.vietnamese_name_old && entry.vietnamese_name_old !== '—' && entry.vietnamese_name_old !== entry.vietnamese_name_new && (
+                              <div className="text-[10px] text-slate-400">{entry.vietnamese_name_old}</div>
                             )}
                           </td>
-                          <td className="px-3 py-2 text-center">
-                            <div className="font-bold text-forest-900">
-                              {activeProposal.domain === 'VN_APPENDIX'
-                                ? `VN: ${entry.vn_group_new}`
-                                : `CITES: ${entry.cites_new}`}
-                            </div>
-                            {entry.change_kind === 'RENAMED' && (
-                              <div className="text-[11px] text-forest-700 font-medium">{entry.vietnamese_name_new}</div>
+                          <td className="px-2.5 py-1.5">
+                            {canEdit ? (
+                              <div className="grid grid-cols-2 gap-1.5">
+                                <div>
+                                  <label className="block text-[10px] text-slate-500 mb-0.5">Nhóm VN mới</label>
+                                  <select
+                                    value={entry.vn_group_new || 'Thông thường'}
+                                    onChange={(e) => void patchEntry({ vn_group_new: e.target.value })}
+                                    className="w-full h-7 rounded border border-slate-300 bg-white px-1 text-[11px] font-semibold text-forest-900"
+                                  >
+                                    <option value="—">— (Giữ nguyên)</option>
+                                    <option value="IB">IB</option>
+                                    <option value="IIB">IIB</option>
+                                    <option value="Ưu tiên bảo vệ">Ưu tiên bảo vệ</option>
+                                    <option value="Thông thường">Thông thường</option>
+                                  </select>
+                                </div>
+                                <div>
+                                  <label className="block text-[10px] text-slate-500 mb-0.5">Phụ lục CITES</label>
+                                  <select
+                                    value={entry.cites_new || 'Không'}
+                                    onChange={(e) => void patchEntry({ cites_new: e.target.value })}
+                                    className="w-full h-7 rounded border border-slate-300 bg-white px-1 text-[11px] font-semibold text-forest-900"
+                                  >
+                                    <option value="—">— (Giữ nguyên)</option>
+                                    <option value="I">I</option>
+                                    <option value="II">II</option>
+                                    <option value="III">III</option>
+                                    <option value="Không">Không</option>
+                                  </select>
+                                </div>
+                              </div>
+                            ) : (
+                              <div className="text-center">
+                                <div className="font-bold text-forest-900">VN: {entry.vn_group_new}</div>
+                                <div className="font-bold text-forest-800">CITES: {entry.cites_new}</div>
+                              </div>
                             )}
                           </td>
-                          <td className="px-3 py-2 text-center">
+                          <td className="px-2.5 py-2 text-center">
                             {entry.affected_facilities_count > 0 ? (
                               <button
                                 type="button"
@@ -608,16 +877,31 @@ export const LegalUpdateSubTab: React.FC<Props> = ({ onOpenFacility, showToast }
                                 className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-red-50 hover:bg-red-100 border border-red-200 text-red-800 font-semibold"
                               >
                                 <AlertTriangle className="w-3.5 h-3.5" />
-                                {entry.affected_facilities_count} cơ sở ({entry.total_individuals} cá thể)
+                                {entry.affected_facilities_count} cơ sở ({entry.total_individuals})
                               </button>
                             ) : (
                               <span className="text-slate-400">Không có tồn kho</span>
                             )}
                           </td>
+                          {canEdit && (
+                            <td className="px-2 py-2 text-center">
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  const next = parsedEntries.filter((x) => x.id !== entry.id);
+                                  await saveProposalDraftEntries(activeProposal.id, next);
+                                }}
+                                className="w-7 h-7 inline-grid place-items-center rounded hover:bg-red-50 text-red-600"
+                                title="Xóa dòng thay đổi này khỏi bản nháp"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </td>
+                          )}
                         </tr>
                         {isExpanded && entry.affected_facilities.length > 0 && (
                           <tr className="bg-amber-50/60 border-b border-forest-100">
-                            <td colSpan={6} className="px-4 py-2.5">
+                            <td colSpan={canEdit ? 7 : 6} className="px-4 py-2.5">
                               <div className="font-semibold text-amber-950 mb-1.5">
                                 Danh sách cơ sở đang nuôi bị ảnh hưởng ({entry.affected_facilities.length}):
                               </div>
@@ -652,8 +936,10 @@ export const LegalUpdateSubTab: React.FC<Props> = ({ onOpenFacility, showToast }
                   })}
                   {filteredEntries.length === 0 && (
                     <tr>
-                      <td colSpan={6} className="p-6 text-center text-slate-500">
-                        Không có loài thay đổi nào khớp bộ lọc đang chọn.
+                      <td colSpan={activeProposal.status !== 'APPLIED' ? 7 : 6} className="p-6 text-center text-slate-500">
+                        {parsedEntries.length === 0
+                          ? 'Chưa có danh sách loài chi tiết — hãy bấm "Nạp Phụ lục I chính thức (.xlsx/.json)" hoặc "+ Thêm dòng thay đổi" ở trên.'
+                          : 'Không có loài thay đổi nào khớp bộ lọc đang chọn.'}
                       </td>
                     </tr>
                   )}

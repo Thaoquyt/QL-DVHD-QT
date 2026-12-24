@@ -332,6 +332,8 @@ export interface ManagementUnitRecord extends BaseEntity {
   address?: string;
   phone: string;
   leader_name?: string;
+  head_name?: string;        // Tên Hạt trưởng
+  deputy_head_name?: string; // Tên Phó Hạt trưởng
   lat?: number | null;
   lng?: number | null;
   order?: number;
@@ -378,7 +380,7 @@ export interface LegalUpdateBatchRecord extends BaseEntity {
 
 export type LegalDomain = 'VN_APPENDIX' | 'CITES_APPENDIX';
 export type LegalRelationType = 'BASE' | 'REPLACES' | 'AMENDS';
-export type LegalDocumentStatus = 'ACTIVE' | 'PENDING_EFFECTIVE' | 'APPLIED' | 'SUPERSEDED';
+export type LegalDocumentStatus = 'ACTIVE' | 'PENDING_EFFECTIVE' | 'READY_TO_APPLY' | 'APPLIED' | 'SUPERSEDED';
 
 export interface LegalDocumentRecord extends BaseEntity {
   code: string; // e.g. '85/2025/TT-BNNMT', '66/2026/TT-BNNMT', 'CITES-CoP20'
@@ -389,6 +391,7 @@ export interface LegalDocumentRecord extends BaseEntity {
   relation_type: LegalRelationType;
   target_doc_code?: string;
   status: LegalDocumentStatus;
+  policy_changes?: string;
   source_url?: string;
   applied_at?: string;
 }
@@ -401,6 +404,7 @@ export interface LegalUpdateProposalRecord extends BaseEntity {
   effective_date: string; // YYYY-MM-DD
   relation_type?: LegalRelationType;
   target_doc_code?: string;
+  policy_changes?: string;
   diff_summary: string;
   changes_json: string; // Serialized LegalDiffEntry[]
   affected_facilities_count: number;

@@ -1224,9 +1224,15 @@ export const ExcelModule: React.FC<Props> = ({ showToast }) => {
                           const newProv = window.prompt(`Đổi tên Tỉnh/Thành phố "${pNode.province}" thành:`, pNode.province);
                           if (!newProv || !newProv.trim() || newProv.trim() === pNode.province) return;
                           const targets = data.locations.filter((l) => l.province === pNode.province);
+                          const now = new Date().toISOString();
                           await Promise.all(
                             targets.map((l) =>
-                              db.locations.update(l.id, { province: newProv.trim(), updated_at: new Date().toISOString() })
+                              db.locations.update(l.id, {
+                                province: newProv.trim(),
+                                updated_at: now,
+                                version: (l.version || 0) + 1,
+                                sync_status: 'pending'
+                              })
                             )
                           );
                           showToast(`Đã đổi tên Tỉnh/TP thành "${newProv.trim()}" (${targets.length} địa danh)`);
@@ -1240,9 +1246,15 @@ export const ExcelModule: React.FC<Props> = ({ showToast }) => {
                         onClick={async () => {
                           if (!window.confirm(`Xóa mềm toàn bộ Tỉnh/TP "${pNode.province}" cùng các xã/phường và thôn/TDP trực thuộc?`)) return;
                           const targets = data.locations.filter((l) => l.province === pNode.province);
+                          const now = new Date().toISOString();
                           await Promise.all(
                             targets.map((l) =>
-                              db.locations.update(l.id, { is_deleted: true, updated_at: new Date().toISOString() })
+                              db.locations.update(l.id, {
+                                is_deleted: true,
+                                updated_at: now,
+                                version: (l.version || 0) + 1,
+                                sync_status: 'pending'
+                              })
                             )
                           );
                           showToast(`Đã xóa mềm Tỉnh/TP "${pNode.province}"`);
@@ -1370,7 +1382,12 @@ export const ExcelModule: React.FC<Props> = ({ showToast }) => {
                                     </button>
                                     <button
                                       onClick={async () => {
-                                        await db.locations.update(v.id, { is_deleted: true, updated_at: new Date().toISOString() });
+                                        await db.locations.update(v.id, {
+                                          is_deleted: true,
+                                          updated_at: new Date().toISOString(),
+                                          version: (v.version || 0) + 1,
+                                          sync_status: 'pending'
+                                        });
                                         showToast('Đã xóa địa danh');
                                       }}
                                       className="p-0.5 rounded hover:bg-red-50 text-red-600"
@@ -1513,6 +1530,8 @@ export const ExcelModule: React.FC<Props> = ({ showToast }) => {
                 address: unitModal.address || '',
                 phone: unitModal.phone || '',
                 leader_name: unitModal.leader_name || '',
+                head_name: unitModal.head_name?.trim() || '',
+                deputy_head_name: unitModal.deputy_head_name?.trim() || '',
                 lat: unitModal.lat !== null && unitModal.lat !== undefined && String(unitModal.lat) !== '' ? Number(unitModal.lat) : null,
                 lng: unitModal.lng !== null && unitModal.lng !== undefined && String(unitModal.lng) !== '' ? Number(unitModal.lng) : null
               });
@@ -1575,6 +1594,24 @@ export const ExcelModule: React.FC<Props> = ({ showToast }) => {
                     setUnitModal({ ...unitModal, area: cur.join(', ') });
                     setUnitCommuneSearch('');
                   }}
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">Tên Hạt trưởng</label>
+                <input
+                  value={unitModal.head_name || ''}
+                  onChange={(e) => setUnitModal({ ...unitModal, head_name: e.target.value })}
+                  placeholder="VD: Nguyễn Văn A"
+                  className="w-full h-9 rounded-lg border border-slate-300 px-2.5"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">Tên Phó Hạt trưởng</label>
+                <input
+                  value={unitModal.deputy_head_name || ''}
+                  onChange={(e) => setUnitModal({ ...unitModal, deputy_head_name: e.target.value })}
+                  placeholder="VD: Trần Văn B"
+                  className="w-full h-9 rounded-lg border border-slate-300 px-2.5"
                 />
               </div>
               <div>

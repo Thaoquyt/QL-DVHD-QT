@@ -95,3 +95,35 @@ export function parseDateVNToISO(value: string): string {
 export function todayVN(): string {
   return formatDateVN(new Date().toISOString().slice(0, 10));
 }
+
+/**
+ * Universal revoked-code rule (applies app-wide):
+ * Facilities whose breeding code or CITES code was revoked (and not yet re-issued a new code)
+ * are NOT counted as having an active breeding code or CITES code.
+ * They are only matched when filtering for "Đã từng được cấp mã" or "Đã thu hồi mã".
+ */
+export function isCodeRevokedStatus(status?: string | null): boolean {
+  const s = String(status || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[đĐ]/g, 'd')
+    .toLowerCase()
+    .trim();
+  return s.includes('thu hoi');
+}
+
+export function hasActiveFacilityCode(f: { facility_code?: string | null; code_status?: string | null }): boolean {
+  return Boolean(f.facility_code?.trim()) && !isCodeRevokedStatus(f.code_status);
+}
+
+export function hasActiveCitesCode(f: { cites_code?: string | null; cites_code_status?: string | null }): boolean {
+  return Boolean(f.cites_code?.trim()) && !isCodeRevokedStatus(f.cites_code_status);
+}
+
+export function getEffectiveFacilityCode(f: { facility_code?: string | null; code_status?: string | null }): string {
+  return hasActiveFacilityCode(f) ? String(f.facility_code).trim() : '';
+}
+
+export function getEffectiveCitesCode(f: { cites_code?: string | null; cites_code_status?: string | null }): string {
+  return hasActiveCitesCode(f) ? String(f.cites_code).trim() : '';
+}

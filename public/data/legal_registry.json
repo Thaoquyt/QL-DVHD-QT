@@ -1,72 +1,80 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-12-23T00:00:00Z",
+  "updated_at": "2026-12-24T00:00:00Z",
   "documents": [
     {
       "code": "66/2026/TT-BNNMT",
       "domain": "VN_APPENDIX",
-      "title": "Thông tư 66/2026/TT-BNNMT thay thế Thông tư 85/2025/TT-BNNMT về Danh mục loài nguy cấp, quý, hiếm",
+      "title": "Thông tư quy định về Danh mục, chế độ quản lý loài nguy cấp, quý, hiếm và thực thi Công ước CITES",
       "issued_date": "2026-11-28",
       "effective_date": "2027-01-15",
       "relation_type": "REPLACES",
       "target_doc_code": "85/2025/TT-BNNMT",
+      "policy_changes": "Thay thế toàn bộ Thông tư 85/2025/TT-BNNMT; gồm 5 chương, 39 điều; cập nhật Phụ lục I loài nguy cấp, quý, hiếm theo 3 nhóm (Ưu tiên bảo vệ / IA-IB / IIA-IIB); Phụ lục II CITES; Phụ lục III gồm 35 biểu mẫu mới.",
       "source_url": "/data/legal_registry.json",
-      "species_changes": [
-        {
-          "scientific_name": "Python bivittatus",
-          "vietnamese_name": "Trăn đất",
-          "vn_group": "IB",
-          "cites_appendix": "II",
-          "note": "Nâng bậc bảo vệ từ Nhóm IIB lên Nhóm IB theo Phụ lục mới"
-        },
-        {
-          "scientific_name": "Paradoxurus hermaphroditus",
-          "vietnamese_name": "Cầy vòi hương",
-          "vn_group": "Thông thường",
-          "cites_appendix": "III",
-          "note": "Điều chỉnh nhóm quản lý sang loài động vật rừng thông thường"
-        },
-        {
-          "scientific_name": "Cuora galbinifrons",
-          "vietnamese_name": "Rùa hộp trán vàng miền Bắc",
-          "vn_group": "IB",
-          "cites_appendix": "I",
-          "note": "Chuẩn hóa tên tiếng Việt & giữ mức bảo vệ Nhóm IB"
-        },
-        {
-          "scientific_name": "Varanus salvator",
-          "vietnamese_name": "Kỳ đà hoa",
-          "vn_group": "IIB",
-          "cites_appendix": "II",
-          "note": "Rà soát danh mục loài nuôi phổ biến Nhóm IIB"
-        }
-      ]
+      "species_changes": []
     },
     {
       "code": "CITES-CoP20-2027",
       "domain": "CITES_APPENDIX",
-      "title": "Phụ lục CITES CoP20 — Mốc áp dụng muộn (05/06/2027)",
+      "title": "Phụ lục CITES CoP20 — Mốc áp dụng muộn 18 tháng",
       "issued_date": "2025-12-05",
       "effective_date": "2027-06-05",
       "relation_type": "AMENDS",
       "target_doc_code": "CITES-CoP20",
+      "policy_changes": "Mốc áp dụng muộn 18 tháng sau Hội nghị CITES CoP20 (hiệu lực từ 05/06/2027), bổ sung 8 nhóm loài thực tế vào Phụ lục II CITES.",
       "source_url": "/data/legal_registry.json",
       "species_changes": [
         {
-          "scientific_name": "Crocodylus siamensis",
-          "vietnamese_name": "Cá sấu nước ngọt",
-          "vn_group": "IB",
-          "cites_appendix": "I",
-          "note": "Cập nhật chú thích hạn ngạch CITES CoP20"
+          "scientific_name": "Pelophylax epeiroticus",
+          "vietnamese_name": "Ếch nước Epirus",
+          "cites_appendix": "II",
+          "note": "Bổ sung vào Phụ lục II CITES theo CoP20 (hiệu lực muộn 05/06/2027)"
         },
         {
-          "scientific_name": "Naja kaouthia",
-          "vietnamese_name": "Rắn hổ mang một mắt kính",
-          "vn_group": "IIB",
-          "cites_appendix": "I",
-          "note": "Đề xuất nâng Phụ lục CITES từ II lên I theo mốc áp dụng muộn"
+          "scientific_name": "Pelophylax lessonae",
+          "vietnamese_name": "Ếch ao",
+          "cites_appendix": "II",
+          "note": "Bổ sung vào Phụ lục II CITES theo CoP20 (hiệu lực muộn 05/06/2027)"
+        },
+        {
+          "scientific_name": "Pelophylax ridibundus",
+          "vietnamese_name": "Ếch đầm lầy",
+          "cites_appendix": "II",
+          "note": "Bổ sung vào Phụ lục II CITES theo CoP20 (hiệu lực muộn 05/06/2027)"
+        },
+        {
+          "scientific_name": "Pelophylax shqipericus",
+          "vietnamese_name": "Ếch nước Albania",
+          "cites_appendix": "II",
+          "note": "Bổ sung vào Phụ lục II CITES theo CoP20 (hiệu lực muộn 05/06/2027)"
+        },
+        {
+          "scientific_name": "Galeorhinus galeus",
+          "vietnamese_name": "Cá mập nhám chó",
+          "cites_appendix": "II",
+          "note": "Bổ sung vào Phụ lục II CITES theo CoP20 (hiệu lực muộn 05/06/2027)"
+        },
+        {
+          "scientific_name": "Mustelus spp.",
+          "vietnamese_name": "Các loài cá mập nhám trơn chi Mustelus",
+          "cites_appendix": "II",
+          "note": "Bổ sung vào Phụ lục II CITES theo CoP20 (hiệu lực muộn 05/06/2027)"
+        },
+        {
+          "scientific_name": "Centrophoridae spp.",
+          "vietnamese_name": "Các loài cá mập họ Centrophoridae",
+          "cites_appendix": "II",
+          "note": "Bổ sung vào Phụ lục II CITES theo CoP20 (hiệu lực muộn 05/06/2027)"
+        },
+        {
+          "scientific_name": "Holothuria lessonii",
+          "vietnamese_name": "Hải sâm vàng",
+          "cites_appendix": "II",
+          "note": "Bổ sung vào Phụ lục II CITES theo CoP20 (hiệu lực muộn 05/06/2027)"
         }
       ]
     }
-  ]
+  ],
+  "detected_alerts": []
 }

@@ -11,6 +11,7 @@ import {
   CheckCircle2,
   XCircle,
   Search,
+  Trash2,
   X
 } from 'lucide-react';
 import {
@@ -25,6 +26,7 @@ import { formatDateVN } from '../utils/formatters';
 import { DateInputVN } from '../components/DateInputVN';
 import { useCoreData } from '../hooks/useCoreData';
 import { syncVnOptionsFromData } from '../db/seed';
+import { deletePendingLegalDocument } from '../engines/legalUpdateEngine';
 
 interface Props {
   showToast: (msg: string) => void;
@@ -37,19 +39,40 @@ export const ClassificationSubTab: React.FC<Props> = ({ showToast }) => {
   const [showList, setShowList] = useState(true);
   const [editingRef, setEditingRef] = useState<ClassificationRef | null>(null);
 
-  // Import modal state
+  // Import modal state (no hardcoded fictional future doc)
   const [importModalOpen, setImportModalOpen] = useState(false);
-  const [docName, setDocName] = useState('65/2026/TT-BNNMT');
-  const [effectiveDate, setEffectiveDate] = useState('2027-01-01');
+  const [docName, setDocName] = useState('');
+  const [effectiveDate, setEffectiveDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [reviewBatch, setReviewBatch] = useState<LegalUpdateBatchRecord | null>(null);
 
+  const handleDeleteBatch = async (batch: LegalUpdateBatchRecord) => {
+    if (!window.confirm(`Xóa văn bản chờ áp dụng "${batch.document_name}"?`)) return;
+    await db.legal_update_batches.update(batch.id, {
+      is_deleted: true,
+      updated_at: new Date().toISOString(),
+      version: (batch.version || 1) + 1,
+      sync_status: 'pending'
+    });
+    await logAudit(
+      'DELETE_LEGAL_BATCH',
+      'legal_update_batches',
+      batch.id,
+      `Xóa văn bản chờ áp dụng "${batch.document_name}"`
+    );
+    if (reviewBatch?.id === batch.id) setReviewBatch(null);
+    showToast(`Đã xóa văn bản chờ áp dụng "${batch.document_name}"!`);
+  };
+
   const data = useLiveQuery(async () => {
-    const [refs, species, batches] = await Promise.all([
+    const [refs, species, batches, legalDocs] = await Promise.all([
       db.classification_refs.filter((r) => !r.is_deleted).toArray(),
       db.species.filter((s) => !s.is_deleted).toArray(),
-      db.legal_update_batches.filter((b) => !b.is_deleted).toArray()
+      db.legal_update_batches.filter((b) => !b.is_deleted).toArray(),
+      db.legal_documents
+        .filter((d) => !d.is_deleted && (d.status === 'PENDING_EFFECTIVE' || d.status === 'READY_TO_APPLY'))
+        .toArray()
     ]);
-    return { refs, species, batches };
+    return { refs, species, batches, legalDocs };
   }, []);
 
   const todayISO = new Date().toISOString().slice(0, 10);
@@ -77,6 +100,13 @@ export const ClassificationSubTab: React.FC<Props> = ({ showToast }) => {
 
   const scopeBatches = useMemo(
     () => (data?.batches || []).filter((b) => b.scope === scope && b.status !== 'completed'),
+    [data, scope]
+  );
+  const scopePendingLegalDocs = useMemo(
+    () =>
+      (data?.legalDocs || []).filter(
+        (d) => (scope === 'VN' && d.domain === 'VN_APPENDIX') || (scope === 'CITES' && d.domain === 'CITES_APPENDIX')
+      ),
     [data, scope]
   );
   const dueBatches = scopeBatches.filter((b) => b.effective_date <= todayISO);
@@ -320,30 +350,84 @@ export const ClassificationSubTab: React.FC<Props> = ({ showToast }) => {
         </div>
       </div>
 
-      {/* Due / Future Legal Update Banners */}
+      {/* Due / Future Legal Update Banners (ONLY from real manual import or verified legal scanner) */}
       {dueBatches.length > 0 && (
-        <div className="bg-amber-50 rounded-xl border border-amber-300 p-3.5 flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2 text-xs text-amber-950">
-            <BellRing className="w-4 h-4 text-amber-600 shrink-0" />
-            <span>
-              Văn bản <b>{dueBatches[0].document_name}</b> đã đến ngày hiệu lực ({formatDateVN(dueBatches[0].effective_date)})!
-            </span>
+        <div className="bg-amber-50 rounded-xl border border-amber-300 p-3.5 space-y-2">
+          {dueBatches.map((b) => (
+            <div key={b.id} className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs text-amber-950">
+                <BellRing className="w-4 h-4 text-amber-600 shrink-0" />
+                <span>
+                  Văn bản <b>{b.document_name}</b> đã đến ngày hiệu lực ({formatDateVN(b.effective_date)}) — {b.items.length} thay đổi!
+                </span>
+              </div>
+              <div className="flex items-center gap-2">
+                <button onClick={() => setReviewBatch(b)} className="h-8 px-3 rounded-lg bg-amber-600 text-white text-xs font-semibold">
+                  Mở bảng đối chiếu duyệt từng loài
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleDeleteBatch(b)}
+                  className="h-8 px-2.5 rounded-lg border border-red-200 bg-white hover:bg-red-50 text-red-600 text-xs font-medium inline-flex items-center gap-1"
+                  title="Xóa văn bản chờ áp dụng này"
+                >
+                  <Trash2 className="w-3.5 h-3.5" /> Xóa
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* Real Pending Legal Documents from legal_documents (with Delete button & policy summary) */}
+      {scopePendingLegalDocs.length > 0 && (
+        <div className="bg-sky-50 rounded-xl border border-sky-200 p-3 space-y-2 text-xs">
+          <div className="font-semibold text-sky-950 flex items-center gap-1.5">
+            <Clock className="w-4 h-4 text-sky-600" /> Văn bản pháp lý {scope} chờ hiệu lực ({scopePendingLegalDocs.length})
           </div>
-          <button onClick={() => setReviewBatch(dueBatches[0])} className="h-8 px-3 rounded-lg bg-amber-600 text-white text-xs font-semibold">
-            Mở bảng đối chiếu duyệt từng loài
-          </button>
+          {scopePendingLegalDocs.map((d) => (
+            <div key={d.id} className="bg-white rounded-lg border border-sky-200 p-2.5 flex flex-wrap items-start justify-between gap-2">
+              <div className="space-y-0.5 flex-1 min-w-[220px]">
+                <div>
+                  <b>{d.code}</b> — {d.title} · Hiệu lực: <b>{formatDateVN(d.effective_date)}</b>
+                </div>
+                {d.policy_changes && <div className="text-[11px] text-slate-600">{d.policy_changes}</div>}
+              </div>
+              <button
+                type="button"
+                onClick={async () => {
+                  if (!window.confirm(`Xóa văn bản chờ hiệu lực "${d.code}"?`)) return;
+                  await deletePendingLegalDocument(d.id);
+                  showToast(`Đã xóa văn bản "${d.code}"!`);
+                }}
+                className="h-7 px-2 rounded border border-red-200 hover:bg-red-50 text-red-600 inline-flex items-center gap-1 font-medium shrink-0"
+              >
+                <Trash2 className="w-3 h-3" /> Xóa
+              </button>
+            </div>
+          ))}
         </div>
       )}
 
       {futureBatches.length > 0 && (
         <div className="bg-blue-50 rounded-xl border border-blue-200 p-3 space-y-2 text-xs">
           <div className="font-semibold text-blue-900 flex items-center gap-1.5">
-            <Clock className="w-4 h-4 text-blue-600" /> Văn bản hiệu lực tương lai đang chờ áp dụng ({futureBatches.length})
+            <Clock className="w-4 h-4 text-blue-600" /> Văn bản người dùng đã nhập chờ ngày hiệu lực ({futureBatches.length})
           </div>
           {futureBatches.map((b) => (
-            <div key={b.id} className="bg-white rounded-lg border border-blue-200 p-2 flex items-center justify-between">
+            <div key={b.id} className="bg-white rounded-lg border border-blue-200 p-2 flex flex-wrap items-center justify-between gap-2">
               <span><b>{b.document_name}</b> · Hiệu lực: <b>{formatDateVN(b.effective_date)}</b> ({b.items.length} thay đổi)</span>
-              <button onClick={() => setReviewBatch(b)} className="text-blue-700 hover:underline font-medium">Xem trước đối chiếu</button>
+              <div className="flex items-center gap-2">
+                <button onClick={() => setReviewBatch(b)} className="text-blue-700 hover:underline font-medium">Xem trước đối chiếu</button>
+                <button
+                  type="button"
+                  onClick={() => void handleDeleteBatch(b)}
+                  className="h-7 px-2 rounded border border-red-200 hover:bg-red-50 text-red-600 inline-flex items-center gap-1 font-medium"
+                  title="Xóa văn bản chờ áp dụng này"
+                >
+                  <Trash2 className="w-3 h-3" /> Xóa
+                </button>
+              </div>
             </div>
           ))}
         </div>

@@ -27,6 +27,7 @@ import {
   Legend
 } from 'recharts';
 import { db } from '../db/database';
+import { hasActiveCitesCode, hasActiveFacilityCode, isCodeRevokedStatus } from '../utils/formatters';
 import { useCoreData } from '../hooks/useCoreData';
 import type { ModuleId } from '../types/navigation';
 
@@ -178,14 +179,15 @@ export const DashboardModule: React.FC<Props> = ({ onNavigate, onLoadSample, loa
       });
     });
     const regulatedCodedCount = regulatedFacilities.filter(
-      (f) => f.facility_code?.trim() && f.code_status !== 'Đã thu hồi'
+      (f) => hasActiveFacilityCode(f) || hasActiveCitesCode(f)
     ).length;
     const regulatedTotalCount = regulatedFacilities.length;
 
     const inactiveOrRevoked = filteredFacilities.filter(
       (f) =>
         ['Ngừng hoạt động', 'Đã dừng hoạt động', 'Tạm ngừng hoạt động'].includes(f.activity_status) ||
-        f.code_status === 'Đã thu hồi'
+        isCodeRevokedStatus(f.code_status) ||
+        isCodeRevokedStatus(f.cites_code_status)
     ).length;
 
     const activeSpeciesIds = new Set(filteredInv.filter((i) => i.total > 0).map((i) => i.species_id));

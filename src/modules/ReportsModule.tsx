@@ -30,11 +30,31 @@ import {
   Upload,
   AlertTriangle,
   ExternalLink,
+  RotateCcw,
   X
 } from 'lucide-react';
 import { db, createBaseMeta, logAudit, type ReportTemplate } from '../db/database';
-import { buildStyledWorksheet, writeStyledWorkbook } from '../utils/excelStyleHelper';
-import { formatDateVN, formatDateForFilename, normalizeDateIfISO } from '../utils/formatters';
+import {
+  buildStyledWorksheet,
+  writeStyledWorkbook
+} from '../utils/excelStyleHelper';
+import {
+  formatDateVN,
+  formatDateForFilename,
+  normalizeDateIfISO,
+  getEffectiveFacilityCode,
+  getEffectiveCitesCode,
+  hasActiveFacilityCode,
+  hasActiveCitesCode
+} from '../utils/formatters';
+import { DateInputVN } from '../components/DateInputVN';
+import {
+  buildPeriodicFactualDraftFromDb,
+  formatReportDateLine,
+  type PeriodicDraftHeaderFooter,
+  type SignerRole
+} from '../engines/reportDataEngine';
+import { Mau40PreviewEditor } from './Mau40PreviewEditor';
 
 const vfsSource = (pdfFonts as any)?.pdfMake?.vfs || (pdfFonts as any)?.vfs || pdfFonts;
 if (vfsSource) {
@@ -123,6 +143,24 @@ const SPECIES_REPORT_KEYS = new Set([
   'quantity_total'
 ]);
 
+function isTemplatePlaceholderFooterLine(line: string): boolean {
+  const clean = String(line || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[đĐ]/g, 'd')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+  if (!clean) return true;
+  if (/^[a-z]\.?\s+.*(xa\s*\/?\s*phuong|phuong\s*\/?\s*xa|thi tran)/.test(clean)) return true;
+  if (/^[ivxlcdm]+\.?\s+.*(to\s*\/?\s*thon|thon\s*\/?\s*to|thon\s*\/?\s*pho|to\s*dan\s*pho|khu\s*pho)/.test(clean)) {
+    return true;
+  }
+  if (/^(xa\s*\/?\s*phuong|to\s*\/?\s*thon|thon\s*\/?\s*to|thon\s*\/?\s*pho)/.test(clean)) return true;
+  if (/^([a-z]|[ivxlcdm]+|\d+)\.?\s*[.…\-_\s]*$/.test(clean)) return true;
+  return false;
+}
+
 interface HierarchicalRow {
   rowId: string;
   kind: 'commune' | 'village' | 'facility';
@@ -138,8 +176,15 @@ interface Props {
 }
 
 export const ReportsModule: React.FC<Props> = ({ onOpenFacility, showToast }) => {
-  const [selectedTemplateId, setSelectedTemplateId] = useState<string>('tpl-quarterly-general');
+  const [selectedTemplateId, setSelectedTemplateId] = useState<string>('mau-40');
   const [unitFilter, setUnitFilter] = useState<string>('');
+  const [periodFromDate, setPeriodFromDate] = useState<string>('');
+  const [periodToDate, setPeriodToDate] = useState<string>('');
+  const [periodicReportDate, setPeriodicReportDate] = useState<string>(() => new Date().toISOString().slice(0, 10));
+  const [periodicSignerRole, setPeriodicSignerRole] = useState<SignerRole>('head');
+  const [periodicDraft, setPeriodicDraft] = useState<PeriodicDraftHeaderFooter | null>(null);
+  const [extraRows, setExtraRows] = useState<HierarchicalRow[]>([]);
+  const [deletedRowIds, setDeletedRowIds] = useState<Set<string>>(new Set());
 
   // Local editable overrides for preview cells & header/footer notes ONLY (never mutates core IndexedDB!)
   const [cellOverrides, setCellOverrides] = useState<Record<string, string>>({});
@@ -294,15 +339,16 @@ export const ReportsModule: React.FC<Props> = ({ onOpenFacility, showToast }) =>
         const rowObj: Record<string, any> = {
           ...f,
           facility_name: f.facility_name || '',
-          facility_code: f.facility_code || '',
-          code_issue_date: formatDateVN(f.code_issue_date),
-          cites_code_issue_date: formatDateVN(f.cites_code_issue_date),
+          facility_code: getEffectiveFacilityCode(f),
+          cites_code: getEffectiveCitesCode(f),
+          code_issue_date: hasActiveFacilityCode(f) ? formatDateVN(f.code_issue_date) : '',
+          cites_code_issue_date: hasActiveCitesCode(f) ? formatDateVN(f.cites_code_issue_date) : '',
           business_reg_issue_date: formatDateVN(f.business_reg_issue_date),
           tax_code_issue_date: formatDateVN(f.tax_code_issue_date),
           owner_cccd_issue_date: formatDateVN(f.owner_cccd_issue_date),
           manager_cccd_issue_date: formatDateVN(f.manager_cccd_issue_date),
-          breeding_code_number: f.facility_code || '',
-          breeding_code_issue_date: formatDateVN(f.code_issue_date),
+          breeding_code_number: getEffectiveFacilityCode(f),
+          breeding_code_issue_date: hasActiveFacilityCode(f) ? formatDateVN(f.code_issue_date) : '',
           owner_name: f.owner_name || '',
           owner_phone: f.owner_phone || '',
           owner_id_number: f.owner_cccd || '',
@@ -568,7 +614,12 @@ export const ReportsModule: React.FC<Props> = ({ onOpenFacility, showToast }) =>
           parts.push(v);
         }
       }
-      if (parts.length) footerNotes.push(parts.join('   '));
+      if (parts.length) {
+        const joined = parts.join('   ');
+        if (!isTemplatePlaceholderFooterLine(joined)) {
+          footerNotes.push(joined);
+        }
+      }
     }
 
     const cleanTitle = file.name.replace(/\.[^.]+$/, '');
@@ -601,13 +652,94 @@ export const ReportsModule: React.FC<Props> = ({ onOpenFacility, showToast }) =>
   }, [activeTemplate, headerNoteOverrides]);
 
   const activeFooterNotes = useMemo(() => {
-    const rawNotes = activeTemplate?.footer_notes || [];
+    const rawNotes = (activeTemplate?.footer_notes || []).filter(
+      (line) => !isTemplatePlaceholderFooterLine(line)
+    );
     const tplId = activeTemplate?.id || 'default';
-    return rawNotes.map((line, idx) => {
-      const k = `${tplId}:${idx}`;
-      return k in footerNoteOverrides ? footerNoteOverrides[k] : line;
-    });
+    return rawNotes
+      .map((line, idx) => {
+        const k = `${tplId}:${idx}`;
+        return k in footerNoteOverrides ? footerNoteOverrides[k] : line;
+      })
+      .filter((line) => line.trim() !== '');
   }, [activeTemplate, footerNoteOverrides]);
+
+  const effectiveRows = useMemo(() => {
+    const base = hierarchicalRows.filter((r) => !deletedRowIds.has(r.rowId));
+    return [...base, ...extraRows];
+  }, [hierarchicalRows, deletedRowIds, extraRows]);
+
+  const reloadPeriodicDraft = async (silent = true) => {
+    if (!activeTemplate || selectedTemplateId === 'mau-40') return;
+    const { draft } = await buildPeriodicFactualDraftFromDb({
+      unitName: unitFilter,
+      reportTitle: activeTemplate.name,
+      reportDate: periodicReportDate,
+      fromDate: periodFromDate || undefined,
+      toDate: periodToDate || undefined,
+      signerRole: periodicSignerRole
+    });
+    setPeriodicDraft(draft);
+    setCellOverrides({});
+    setHeaderNoteOverrides({});
+    setFooterNoteOverrides({});
+    setExtraRows([]);
+    setDeletedRowIds(new Set());
+    if (!silent) {
+      showToast('Đã tải lại toàn bộ số liệu và nội dung thật mới nhất từ IndexedDB!');
+    }
+  };
+
+  React.useEffect(() => {
+    if (selectedTemplateId === 'mau-40' || !activeTemplate) return;
+    void reloadPeriodicDraft(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedTemplateId, activeTemplate?.id, unitFilter, periodFromDate, periodToDate]);
+
+  const handlePeriodicDateChange = (nextDate: string) => {
+    setPeriodicReportDate(nextDate);
+    setPeriodicDraft((prev) => {
+      if (!prev) return prev;
+      const { dateLine } = formatReportDateLine(nextDate);
+      return { ...prev, date_line: dateLine };
+    });
+  };
+
+  const handlePeriodicSignerRoleChange = (nextRole: SignerRole) => {
+    setPeriodicSignerRole(nextRole);
+    const matchedUnit = (data?.units || []).find((u) => u.name.trim() === unitFilter.trim());
+    const autoName = matchedUnit
+      ? nextRole === 'head'
+        ? matchedUnit.head_name || ''
+        : matchedUnit.deputy_head_name || ''
+      : '';
+    setPeriodicDraft((prev) =>
+      prev ? { ...prev, signer_role: nextRole, signer_name: autoName || prev.signer_name } : prev
+    );
+  };
+
+  const addExtraTableRow = () => {
+    const newRow: HierarchicalRow = {
+      rowId: `extra-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      kind: 'facility',
+      stt: String(effectiveRows.filter((r) => r.kind === 'facility').length + 1),
+      facilitySpan: 1,
+      cells: activeColumns.map(() => '')
+    };
+    setExtraRows((prev) => [...prev, newRow]);
+  };
+
+  const deletePreviewRow = (rowId: string) => {
+    if (rowId.startsWith('extra-')) {
+      setExtraRows((prev) => prev.filter((r) => r.rowId !== rowId));
+    } else {
+      setDeletedRowIds((prev) => {
+        const next = new Set(prev);
+        next.add(rowId);
+        return next;
+      });
+    }
+  };
 
   const requestExport = (fmt: 'excel' | 'word' | 'pdf') => {
     if (skippedFacilities.length > 0) {
@@ -628,16 +760,39 @@ export const ReportsModule: React.FC<Props> = ({ onOpenFacility, showToast }) =>
     const titleRows: number[] = [];
     const noteRows: number[] = [];
 
-    // Preserve ONLY original header text from imported template (NO auto-injected report name/code!)
+    // Preserve original header text from imported template; otherwise use edited periodicDraft header!
     const origHeaders = activeHeaderNotes;
-    origHeaders.forEach((hNote, idx) => {
-      const rIdx = aoa.length;
-      aoa.push([hNote]);
-      merges.push({ s: { r: rIdx, c: 0 }, e: { r: rIdx, c: totalCols - 1 } });
-      if (idx <= 1) titleRows.push(rIdx);
-      else noteRows.push(rIdx);
-    });
-    if (origHeaders.length > 0) aoa.push([]);
+    if (origHeaders.length > 0) {
+      origHeaders.forEach((hNote, idx) => {
+        const rIdx = aoa.length;
+        aoa.push([hNote]);
+        merges.push({ s: { r: rIdx, c: 0 }, e: { r: rIdx, c: totalCols - 1 } });
+        if (idx <= 1) titleRows.push(rIdx);
+        else noteRows.push(rIdx);
+      });
+      aoa.push([]);
+    } else if (periodicDraft) {
+      const hdrLines = [
+        `${periodicDraft.governing_agency} — ${periodicDraft.unit_name}`,
+        periodicDraft.report_title.toUpperCase(),
+        periodicDraft.date_line,
+        periodicDraft.recipient
+      ].filter((x) => x.trim() !== '');
+      hdrLines.forEach((line, idx) => {
+        const rIdx = aoa.length;
+        aoa.push([line]);
+        merges.push({ s: { r: rIdx, c: 0 }, e: { r: rIdx, c: totalCols - 1 } });
+        if (idx <= 1) titleRows.push(rIdx);
+        else noteRows.push(rIdx);
+      });
+      if (periodicDraft.narrative_factual.trim()) {
+        const rIdx = aoa.length;
+        aoa.push([periodicDraft.narrative_factual.trim()]);
+        merges.push({ s: { r: rIdx, c: 0 }, e: { r: rIdx, c: totalCols - 1 } });
+        noteRows.push(rIdx);
+      }
+      aoa.push([]);
+    }
 
     const headerRowIndex = aoa.length;
     const hDepth = reportHeaderMeta.depth;
@@ -659,7 +814,7 @@ export const ReportsModule: React.FC<Props> = ({ onOpenFacility, showToast }) =>
     const groupL1Rows: number[] = [];
     const groupL2Rows: number[] = [];
 
-    for (const r of hierarchicalRows) {
+    for (const r of effectiveRows) {
       const curRow = aoa.length;
       if (r.kind === 'commune') {
         aoa.push([r.stt, r.title, ...Array(Math.max(0, totalCols - 2)).fill('')]);
@@ -695,7 +850,7 @@ export const ReportsModule: React.FC<Props> = ({ onOpenFacility, showToast }) =>
 
     const dataEndRow = aoa.length - 1;
 
-    // Preserve ONLY original footer text from imported template (if any)
+    // Preserve original footer text from imported template, or periodicDraft notes + signature
     const origFooters = activeFooterNotes;
     if (origFooters.length > 0) {
       aoa.push([]);
@@ -704,6 +859,41 @@ export const ReportsModule: React.FC<Props> = ({ onOpenFacility, showToast }) =>
         aoa.push([fNote]);
         merges.push({ s: { r: rIdx, c: 0 }, e: { r: rIdx, c: totalCols - 1 } });
         noteRows.push(rIdx);
+      }
+    } else if (periodicDraft) {
+      const extraFooters: string[] = [];
+      if (periodicDraft.difficulties_notes.trim()) {
+        extraFooters.push(`Khó khăn, vướng mắc: ${periodicDraft.difficulties_notes.trim()}`);
+      }
+      if (periodicDraft.recommendations_notes.trim()) {
+        extraFooters.push(`Đề xuất, kiến nghị: ${periodicDraft.recommendations_notes.trim()}`);
+      }
+      if (extraFooters.length > 0) {
+        aoa.push([]);
+        for (const fNote of extraFooters) {
+          const rIdx = aoa.length;
+          aoa.push([fNote]);
+          merges.push({ s: { r: rIdx, c: 0 }, e: { r: rIdx, c: totalCols - 1 } });
+          noteRows.push(rIdx);
+        }
+      }
+      // Signature block without "(Ký, ghi rõ họ tên và đóng dấu)"
+      aoa.push([]);
+      const sigTitle =
+        periodicDraft.signer_role === 'head'
+          ? 'HẠT TRƯỞNG'
+          : 'KT. HẠT TRƯỞNG — PHÓ HẠT TRƯỞNG';
+      const sigRow1 = aoa.length;
+      aoa.push([sigTitle]);
+      merges.push({ s: { r: sigRow1, c: 0 }, e: { r: sigRow1, c: totalCols - 1 } });
+      titleRows.push(sigRow1);
+      if (periodicDraft.signer_name.trim()) {
+        aoa.push([]);
+        aoa.push([]);
+        const sigRowName = aoa.length;
+        aoa.push([periodicDraft.signer_name.trim()]);
+        merges.push({ s: { r: sigRowName, c: 0 }, e: { r: sigRowName, c: totalCols - 1 } });
+        titleRows.push(sigRowName);
       }
     }
 
@@ -771,7 +961,7 @@ export const ReportsModule: React.FC<Props> = ({ onOpenFacility, showToast }) =>
       return new TableRow({ tableHeader: true, children: cells });
     });
 
-    const bodyRows: TableRow[] = hierarchicalRows.map((r) => {
+    const bodyRows: TableRow[] = effectiveRows.map((r) => {
       if (r.kind === 'commune' || r.kind === 'village') {
         return new TableRow({
           height: uniformRowHeight,
@@ -833,24 +1023,126 @@ export const ReportsModule: React.FC<Props> = ({ onOpenFacility, showToast }) =>
       return new TableRow({ height: uniformRowHeight, children: rowCells });
     });
 
-    // ONLY original template header_notes & footer_notes (NO auto-injected report code/name!)
+    // Export WYSIWYG Header + Narrative + Table + Footer/Signature (NO "(Ký, ghi rõ họ tên và đóng dấu)"!)
     const children: any[] = [];
-    for (const hNote of activeHeaderNotes) {
-      children.push(new Paragraph({ alignment: AlignmentType.CENTER, children: [new TextRun({ text: hNote, bold: true, size: 20 })] }));
-    }
     if (activeHeaderNotes.length > 0) {
+      for (const hNote of activeHeaderNotes) {
+        children.push(new Paragraph({ alignment: AlignmentType.CENTER, children: [new TextRun({ text: hNote, bold: true, size: 20 })] }));
+      }
       children.push(new Paragraph({ text: '' }));
+    } else if (periodicDraft) {
+      children.push(
+        new Paragraph({
+          alignment: AlignmentType.CENTER,
+          children: [new TextRun({ text: periodicDraft.governing_agency, size: 20 })]
+        }),
+        new Paragraph({
+          alignment: AlignmentType.CENTER,
+          children: [new TextRun({ text: periodicDraft.unit_name, bold: true, size: 22 })]
+        }),
+        new Paragraph({
+          alignment: AlignmentType.CENTER,
+          children: [new TextRun({ text: '-------------------', size: 18 })]
+        })
+      );
+      if (periodicDraft.doc_number.trim()) {
+        children.push(
+          new Paragraph({
+            alignment: AlignmentType.CENTER,
+            children: [new TextRun({ text: periodicDraft.doc_number.trim(), size: 18 })]
+          })
+        );
+      }
+      children.push(
+        new Paragraph({
+          alignment: AlignmentType.RIGHT,
+          children: [new TextRun({ text: periodicDraft.date_line, italics: true, size: 20 })]
+        }),
+        new Paragraph({
+          alignment: AlignmentType.CENTER,
+          spacing: { before: 120, after: 60 },
+          children: [new TextRun({ text: periodicDraft.report_title.toUpperCase(), bold: true, size: 24 })]
+        }),
+        new Paragraph({
+          alignment: AlignmentType.CENTER,
+          spacing: { after: 120 },
+          children: [new TextRun({ text: periodicDraft.recipient, bold: true, size: 20 })]
+        })
+      );
+      if (periodicDraft.narrative_factual.trim()) {
+        children.push(
+          new Paragraph({
+            spacing: { after: 120 },
+            children: [new TextRun({ text: periodicDraft.narrative_factual.trim(), size: 20 })]
+          })
+        );
+      }
     }
+
     children.push(
       new Table({
         width: { size: 100, type: WidthType.PERCENTAGE },
         rows: [...headerTableRows, ...bodyRows]
       })
     );
+
     if (activeFooterNotes.length > 0) {
       children.push(new Paragraph({ text: '' }));
       for (const fNote of activeFooterNotes) {
         children.push(new Paragraph({ children: [new TextRun({ text: fNote, italics: true, size: 18 })] }));
+      }
+    } else if (periodicDraft) {
+      if (periodicDraft.difficulties_notes.trim()) {
+        children.push(
+          new Paragraph({
+            spacing: { before: 140 },
+            children: [
+              new TextRun({ text: 'Khó khăn, vướng mắc: ', bold: true, size: 20 }),
+              new TextRun({ text: periodicDraft.difficulties_notes.trim(), size: 20 })
+            ]
+          })
+        );
+      }
+      if (periodicDraft.recommendations_notes.trim()) {
+        children.push(
+          new Paragraph({
+            spacing: { before: 80 },
+            children: [
+              new TextRun({ text: 'Đề xuất, kiến nghị: ', bold: true, size: 20 }),
+              new TextRun({ text: periodicDraft.recommendations_notes.trim(), size: 20 })
+            ]
+          })
+        );
+      }
+      // Signature block without "(Ký, ghi rõ họ tên và đóng dấu)"
+      children.push(new Paragraph({ text: '' }));
+      if (periodicDraft.signer_role === 'head') {
+        children.push(
+          new Paragraph({
+            alignment: AlignmentType.RIGHT,
+            children: [new TextRun({ text: 'HẠT TRƯỞNG', bold: true, size: 20 })]
+          })
+        );
+      } else {
+        children.push(
+          new Paragraph({
+            alignment: AlignmentType.RIGHT,
+            children: [new TextRun({ text: 'KT. HẠT TRƯỞNG', bold: true, size: 20 })]
+          }),
+          new Paragraph({
+            alignment: AlignmentType.RIGHT,
+            children: [new TextRun({ text: 'PHÓ HẠT TRƯỞNG', bold: true, size: 20 })]
+          })
+        );
+      }
+      children.push(new Paragraph({ text: '' }), new Paragraph({ text: '' }), new Paragraph({ text: '' }));
+      if (periodicDraft.signer_name.trim()) {
+        children.push(
+          new Paragraph({
+            alignment: AlignmentType.RIGHT,
+            children: [new TextRun({ text: periodicDraft.signer_name.trim(), bold: true, size: 20 })]
+          })
+        );
       }
     }
 
@@ -952,7 +1244,7 @@ export const ReportsModule: React.FC<Props> = ({ onOpenFacility, showToast }) =>
       }
     }
 
-    const pdfBodyRows = hierarchicalRows.map((r) => {
+    const pdfBodyRows = effectiveRows.map((r) => {
       if (r.kind === 'commune' || r.kind === 'village') {
         return [
           {
@@ -1012,9 +1304,45 @@ export const ReportsModule: React.FC<Props> = ({ onOpenFacility, showToast }) =>
     const body = [...pdfHeaderRows, ...pdfBodyRows];
 
     const content: any[] = [];
-    for (const hNote of activeHeaderNotes) {
-      content.push({ text: hNote, bold: true, fontSize: 10, alignment: 'center', margin: [0, 0, 0, 3] });
+    if (activeHeaderNotes.length > 0) {
+      for (const hNote of activeHeaderNotes) {
+        content.push({ text: hNote, bold: true, fontSize: 10, alignment: 'center', margin: [0, 0, 0, 3] });
+      }
+    } else if (periodicDraft) {
+      content.push({
+        columns: [
+          {
+            width: '45%',
+            alignment: 'center',
+            stack: [
+              { text: periodicDraft.governing_agency, fontSize: 8.5 },
+              { text: periodicDraft.unit_name, bold: true, fontSize: 9 },
+              { text: '-------------------', fontSize: 8 },
+              ...(periodicDraft.doc_number.trim() ? [{ text: periodicDraft.doc_number.trim(), fontSize: 8 }] : [])
+            ]
+          },
+          {
+            width: '55%',
+            alignment: 'center',
+            stack: [
+              { text: 'CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM', bold: true, fontSize: 8.5 },
+              { text: 'Độc lập - Tự do - Hạnh phúc', bold: true, fontSize: 8.5 },
+              { text: '---------------', fontSize: 8 },
+              { text: periodicDraft.date_line, italics: true, fontSize: 8.5, margin: [0, 2, 0, 0] }
+            ]
+          }
+        ],
+        margin: [0, 0, 0, 6]
+      });
+      content.push(
+        { text: periodicDraft.report_title.toUpperCase(), bold: true, fontSize: 11, alignment: 'center', margin: [0, 2, 0, 2] },
+        { text: periodicDraft.recipient, bold: true, fontSize: 9, alignment: 'center', margin: [0, 0, 0, 6] }
+      );
+      if (periodicDraft.narrative_factual.trim()) {
+        content.push({ text: periodicDraft.narrative_factual.trim(), fontSize: 8.5, margin: [0, 0, 0, 6] });
+      }
     }
+
     content.push({
       table: {
         headerRows: hDepth,
@@ -1033,8 +1361,56 @@ export const ReportsModule: React.FC<Props> = ({ onOpenFacility, showToast }) =>
         paddingBottom: () => 2.5
       }
     });
-    for (const fNote of activeFooterNotes) {
-      content.push({ text: fNote, italics: true, fontSize: 8.5, margin: [0, 6, 0, 0] });
+
+    if (activeFooterNotes.length > 0) {
+      for (const fNote of activeFooterNotes) {
+        content.push({ text: fNote, italics: true, fontSize: 8.5, margin: [0, 6, 0, 0] });
+      }
+    } else if (periodicDraft) {
+      if (periodicDraft.difficulties_notes.trim()) {
+        content.push({
+          text: [{ text: 'Khó khăn, vướng mắc: ', bold: true }, periodicDraft.difficulties_notes.trim()],
+          fontSize: 8.5,
+          margin: [0, 6, 0, 0]
+        });
+      }
+      if (periodicDraft.recommendations_notes.trim()) {
+        content.push({
+          text: [{ text: 'Đề xuất, kiến nghị: ', bold: true }, periodicDraft.recommendations_notes.trim()],
+          fontSize: 8.5,
+          margin: [0, 3, 0, 0]
+        });
+      }
+      content.push({
+        columns: [
+          {
+            width: '55%',
+            stack: periodicDraft.recipients_lines.map((line, i) => ({
+              text: line,
+              bold: i === 0,
+              italics: i === 0,
+              fontSize: 8
+            }))
+          },
+          {
+            width: '45%',
+            alignment: 'center',
+            stack: [
+              ...(periodicDraft.signer_role === 'head'
+                ? [{ text: 'HẠT TRƯỞNG', bold: true, fontSize: 9 }]
+                : [
+                    { text: 'KT. HẠT TRƯỞNG', bold: true, fontSize: 9 },
+                    { text: 'PHÓ HẠT TRƯỞNG', bold: true, fontSize: 9 }
+                  ]),
+              { text: ' ', margin: [0, 26, 0, 0] },
+              ...(periodicDraft.signer_name.trim()
+                ? [{ text: periodicDraft.signer_name.trim(), bold: true, fontSize: 9 }]
+                : [])
+            ]
+          }
+        ],
+        margin: [0, 10, 0, 0]
+      });
     }
 
     const docDefinition: any = {
@@ -1051,15 +1427,19 @@ export const ReportsModule: React.FC<Props> = ({ onOpenFacility, showToast }) =>
 
   if (!data) return <div className="p-6 text-sm text-slate-500">Đang tải phân hệ báo cáo định kỳ...</div>;
 
+  const isMau40Active = selectedTemplateId === 'mau-40';
+
   return (
     <div className="space-y-4">
       {/* Header & Actions */}
       <div className="bg-white rounded-xl border border-forest-200 p-4 flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="font-semibold text-forest-900">Phân hệ Báo cáo định kỳ (Phân tầng ngang A → I. → 1, 2, 3)</h2>
+          <h2 className="font-semibold text-forest-900">
+            Phân hệ Báo cáo định kỳ — Tổng hợp dữ liệu thật → Xem trước &amp; Chỉnh sửa → Xuất chuẩn
+          </h2>
           <p className="text-xs text-slate-500 flex items-center gap-1 mt-0.5">
             <ShieldCheck className="w-4 h-4 text-forest-600" />
-            Mỗi báo cáo hiển thị thành 1 thẻ riêng; cho phép nhập biểu mẫu Excel, ánh xạ trường, sửa trực tiếp trên bảng xem trước mà không làm đổi dữ liệu gốc.
+            100% số liệu tổng hợp trực tiếp từ IndexedDB (không bịa số liệu). Mọi chỉnh sửa trên bản xem trước chỉ áp dụng cho bản báo cáo xuất ra.
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -1086,16 +1466,47 @@ export const ReportsModule: React.FC<Props> = ({ onOpenFacility, showToast }) =>
         </div>
       </div>
 
-      {/* Report Cards Grid (1 card per periodic report, editable/deletable/schedulable) */}
-      <div className="grid md:grid-cols-3 gap-3">
+      {/* Report Cards Grid (Mẫu số 40 + all periodic templates) */}
+      <div className="grid md:grid-cols-2 lg:grid-cols-4 gap-3">
+        {/* Featured Card: Báo cáo Mẫu số 40 */}
+        <div
+          onClick={() => setSelectedTemplateId('mau-40')}
+          className={`rounded-xl border p-3.5 space-y-2 cursor-pointer transition ${
+            isMau40Active
+              ? 'bg-emerald-50 border-emerald-600 ring-1 ring-emerald-500 shadow-sm'
+              : 'bg-white border-emerald-200 hover:border-emerald-400'
+          }`}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] font-mono font-bold text-emerald-800 bg-emerald-100 px-2 py-0.5 rounded">
+              MẪU SỐ 40 · TT 65/2026/TT-BNNMT
+            </span>
+            <span className="text-[10px] font-semibold text-emerald-700 bg-white border border-emerald-200 px-1.5 py-0.5 rounded">
+              15 cột A4
+            </span>
+          </div>
+          <div className="font-semibold text-sm text-emerald-950 leading-snug">
+            Báo cáo Mẫu số 40 — Hoạt động nuôi, trồng &amp; khai thác ĐVHD
+          </div>
+          <div className="text-xs text-emerald-700 flex items-center gap-1 font-medium">
+            <CalendarClock className="w-3.5 h-3.5 shrink-0" /> Báo cáo định kỳ năm / theo yêu cầu
+          </div>
+          <p className="text-xs text-slate-600 line-clamp-2">
+            Đầy đủ Mục I (Bảng 1.1 công thức động &amp; 1.2), Mục II, Mục III &amp; chữ ký Hạt trưởng / Phó Hạt trưởng.
+          </p>
+        </div>
+
+        {/* All Periodic Templates */}
         {data.templates.map((t) => {
-          const isSelected = activeTemplate?.id === t.id;
+          const isSelected = !isMau40Active && activeTemplate?.id === t.id;
           return (
             <div
               key={t.id}
               onClick={() => {
                 setSelectedTemplateId(t.id);
                 setCellOverrides({});
+                setExtraRows([]);
+                setDeletedRowIds(new Set());
               }}
               className={`rounded-xl border p-3.5 space-y-2 cursor-pointer transition ${
                 isSelected ? 'bg-forest-50/70 border-forest-500 ring-1 ring-forest-400' : 'bg-white border-forest-200 hover:border-forest-400'
@@ -1132,249 +1543,435 @@ export const ReportsModule: React.FC<Props> = ({ onOpenFacility, showToast }) =>
         })}
       </div>
 
-      {/* Filter by Đơn vị QL & Export Bar (NO auto-injected extra metadata!) */}
-      <div className="bg-white rounded-xl border border-forest-200 p-4 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-3 text-xs">
-          <div className="flex items-center gap-2">
-            <label className="text-slate-600 font-medium">Lọc Đơn vị quản lý:</label>
-            <select value={unitFilter} onChange={(e) => setUnitFilter(e.target.value)} className="h-9 rounded-lg border border-forest-300 bg-forest-50/40 px-2.5 font-medium">
-              <option value="">Tất cả đơn vị (Tổng hợp chung)</option>
-              {data.units.map((u) => <option key={u.id} value={u.name}>{u.name}</option>)}
-            </select>
-          </div>
-          <span className="text-slate-600">
-            Đang xem trước: <b>{activeTemplate?.name}</b> ({hierarchicalRows.filter((r) => r.kind === 'facility').length} dòng dữ liệu · bấm vào ô để sửa trước khi xuất)
-          </span>
-        </div>
-        <div className="flex flex-wrap gap-2">
-          <button onClick={() => requestExport('excel')} className="h-9 px-3.5 rounded-lg bg-forest-600 hover:bg-forest-700 text-white text-xs font-medium inline-flex items-center gap-1.5">
-            <Download className="w-4 h-4" /> Xuất Excel (.xlsx)
-          </button>
-          <button onClick={() => requestExport('word')} className="h-9 px-3.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium inline-flex items-center gap-1.5">
-            <FileText className="w-4 h-4" /> Xuất Word (.docx)
-          </button>
-          <button onClick={() => requestExport('pdf')} className="h-9 px-3.5 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-medium inline-flex items-center gap-1.5">
-            <FileType2 className="w-4 h-4" /> Xuất PDF (.pdf)
-          </button>
-        </div>
-      </div>
-
-      {/* Warning Banner for Facilities Excluded due to missing Tên cơ sở or Chủ sở hữu / Người quản lý */}
-      {skippedFacilities.length > 0 && (
-        <div className="bg-amber-50 border border-amber-300 rounded-xl p-3.5 space-y-2 text-xs">
-          <div className="font-semibold text-amber-950 flex items-center gap-1.5">
-            <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
-            Đã loại trừ {skippedFacilities.length} cơ sở thiếu thông tin định danh khỏi bảng báo cáo (cần bổ sung trước khi tổng hợp):
-          </div>
-          <div className="space-y-1.5 max-h-40 overflow-y-auto">
-            {skippedFacilities.map((sf) => (
-              <div
-                key={sf.id}
-                className="flex flex-wrap items-center justify-between gap-2 bg-white/80 border border-amber-200 rounded-lg px-3 py-1.5"
-              >
-                <div>
-                  <span className="font-mono font-semibold text-amber-900">[{sf.code}]</span>{' '}
-                  <span className="font-medium text-slate-800">{sf.name}</span> —{' '}
-                  <span className="text-red-700 font-medium">{sf.reasons.join(', ')}</span>
-                </div>
-                {onOpenFacility && (
-                  <button
-                    type="button"
-                    onClick={() => onOpenFacility(sf.id)}
-                    className="h-7 px-2.5 rounded bg-forest-600 hover:bg-forest-700 text-white font-medium inline-flex items-center gap-1"
-                  >
-                    <ExternalLink className="w-3 h-3" /> Mở hồ sơ bổ sung
-                  </button>
-                )}
+      {/* MODE 1: Báo cáo Mẫu số 40 Full WYSIWYG Preview & Editor */}
+      {isMau40Active ? (
+        <Mau40PreviewEditor units={data.units} showToast={showToast} />
+      ) : (
+        <>
+          {/* MODE 2: Periodic Report Filter & Export Bar */}
+          <div className="bg-white rounded-xl border border-forest-200 p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs text-slate-600">
+                Đang xem trước &amp; chỉnh sửa: <b className="text-forest-900">{activeTemplate?.name}</b> (
+                {effectiveRows.filter((r) => r.kind === 'facility').length} dòng dữ liệu)
               </div>
-            ))}
-          </div>
-        </div>
-      )}
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() => void reloadPeriodicDraft(false)}
+                  className="h-9 px-3 rounded-lg border border-forest-300 bg-forest-50 hover:bg-forest-100 text-forest-800 text-xs font-medium inline-flex items-center gap-1.5"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" /> Tải lại từ dữ liệu gốc
+                </button>
+                <button onClick={() => requestExport('excel')} className="h-9 px-3.5 rounded-lg bg-forest-600 hover:bg-forest-700 text-white text-xs font-medium inline-flex items-center gap-1.5">
+                  <Download className="w-4 h-4" /> Xuất Excel (.xlsx)
+                </button>
+                <button onClick={() => requestExport('word')} className="h-9 px-3.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium inline-flex items-center gap-1.5">
+                  <FileText className="w-4 h-4" /> Xuất Word (.docx)
+                </button>
+                <button onClick={() => requestExport('pdf')} className="h-9 px-3.5 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-medium inline-flex items-center gap-1.5">
+                  <FileType2 className="w-4 h-4" /> Xuất PDF (.pdf)
+                </button>
+              </div>
+            </div>
 
-      {/* LIVE EDITABLE HIERARCHICAL PREVIEW TABLE (A -> I. -> 1, 2, 3...) + FULL HEADER/FOOTER DOCUMENT CONTENT */}
-      <div className="bg-white rounded-xl border border-forest-200 overflow-hidden">
-        <div className="px-4 py-2.5 bg-forest-100 border-b border-forest-200 font-semibold text-forest-900 text-sm flex flex-wrap items-center justify-between gap-2">
-          <span>
-            Bảng xem trước &amp; chỉnh sửa trực tiếp — Đầy đủ nội dung như khi xuất file
-          </span>
-          <span className="text-[11px] font-normal text-forest-800">
-            Cấu trúc: {activeTemplate?.layout_mode === 'standard_table' ? 'Bảng chuẩn' : 'Phân tầng ngang (Xã/Phường A, B… → Thôn/TDP I., II.… → Cơ sở 1, 2, 3…)'}
-          </span>
-        </div>
-
-        {/* Document Header Block (matches exact header_notes exported to Excel/Word/PDF) */}
-        <div className="px-6 pt-4 pb-3 border-b border-forest-100 bg-slate-50/40 space-y-1.5">
-          {activeHeaderNotes.length > 0 ? (
-            activeHeaderNotes.map((line, idx) => {
-              const tplId = activeTemplate?.id || 'default';
-              return (
-                <input
-                  key={`${tplId}-hdr-${idx}`}
-                  value={line}
-                  onChange={(e) =>
-                    setHeaderNoteOverrides((prev) => ({
-                      ...prev,
-                      [`${tplId}:${idx}`]: e.target.value
-                    }))
-                  }
-                  className={`w-full text-center bg-transparent border border-transparent hover:border-forest-200 focus:border-forest-400 focus:bg-white rounded px-2 py-0.5 outline-none ${
-                    idx <= 1
-                      ? 'text-sm font-bold text-slate-900 uppercase tracking-wide'
-                      : 'text-xs italic text-slate-700'
-                  }`}
+            <div className="grid sm:grid-cols-2 lg:grid-cols-5 gap-2.5 text-xs">
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">Đơn vị quản lý</label>
+                <select value={unitFilter} onChange={(e) => setUnitFilter(e.target.value)} className="w-full h-9 rounded-lg border border-forest-300 bg-forest-50/40 px-2.5 font-medium">
+                  <option value="">Tất cả đơn vị (Toàn chi cục)</option>
+                  {data.units.map((u) => <option key={u.id} value={u.name}>{u.name}</option>)}
+                </select>
+              </div>
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">Kỳ báo cáo — Từ ngày</label>
+                <DateInputVN
+                  value={periodFromDate}
+                  onChange={setPeriodFromDate}
+                  placeholder="dd/mm/yyyy"
+                  className="w-full h-9 rounded-lg border border-forest-300 bg-white px-2.5 text-xs"
                 />
-              );
-            })
-          ) : (
-            <div className="text-center space-y-0.5">
-              <div className="text-sm font-bold text-forest-900 uppercase">{activeTemplate?.name}</div>
-              {activeTemplate?.description && (
-                <div className="text-xs italic text-slate-500">{activeTemplate.description}</div>
-              )}
-              <div className="text-[11px] text-slate-400">
-                (Chưa có đoạn văn bản đầu trang từ biểu mẫu Excel nhập vào — file xuất sẽ giữ đúng cấu trúc bảng bên dưới)
+              </div>
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">Kỳ báo cáo — Đến ngày</label>
+                <DateInputVN
+                  value={periodToDate}
+                  onChange={setPeriodToDate}
+                  placeholder="dd/mm/yyyy"
+                  className="w-full h-9 rounded-lg border border-forest-300 bg-white px-2.5 text-xs"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">Ngày báo cáo</label>
+                <DateInputVN
+                  value={periodicReportDate}
+                  onChange={handlePeriodicDateChange}
+                  placeholder="Để trống nếu chưa điền..."
+                  className="w-full h-9 rounded-lg border border-forest-300 bg-white px-2.5 text-xs"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">Người ký</label>
+                <select
+                  value={periodicSignerRole}
+                  onChange={(e) => handlePeriodicSignerRoleChange(e.target.value as SignerRole)}
+                  className="w-full h-9 rounded-lg border border-forest-300 bg-white px-2.5"
+                >
+                  <option value="head">Hạt trưởng (không có KT.)</option>
+                  <option value="deputy">Phó Hạt trưởng (KT. HẠT TRƯỞNG)</option>
+                </select>
+              </div>
+            </div>
+          </div>
+
+          {/* Warning Banner for Facilities Excluded due to missing Tên cơ sở or Chủ sở hữu / Người quản lý */}
+          {skippedFacilities.length > 0 && (
+            <div className="bg-amber-50 border border-amber-300 rounded-xl p-3.5 space-y-2 text-xs">
+              <div className="font-semibold text-amber-950 flex items-center gap-1.5">
+                <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+                Đã loại trừ {skippedFacilities.length} cơ sở thiếu thông tin định danh khỏi bảng báo cáo (cần bổ sung trước khi tổng hợp):
+              </div>
+              <div className="space-y-1.5 max-h-40 overflow-y-auto">
+                {skippedFacilities.map((sf) => (
+                  <div
+                    key={sf.id}
+                    className="flex flex-wrap items-center justify-between gap-2 bg-white/80 border border-amber-200 rounded-lg px-3 py-1.5"
+                  >
+                    <div>
+                      <span className="font-mono font-semibold text-amber-900">[{sf.code}]</span>{' '}
+                      <span className="font-medium text-slate-800">{sf.name}</span> —{' '}
+                      <span className="text-red-700 font-medium">{sf.reasons.join(', ')}</span>
+                    </div>
+                    {onOpenFacility && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenFacility(sf.id)}
+                        className="h-7 px-2.5 rounded bg-forest-600 hover:bg-forest-700 text-white font-medium inline-flex items-center gap-1"
+                      >
+                        <ExternalLink className="w-3 h-3" /> Mở hồ sơ bổ sung
+                      </button>
+                    )}
+                  </div>
+                ))}
               </div>
             </div>
           )}
-        </div>
 
-        <div className="overflow-x-auto scroll-thin">
-          <table className="min-w-full text-xs border-collapse">
-            <thead>
-              {reportHeaderMeta.htmlRows.map((hRow, rIdx) => (
-                <tr key={rIdx} className="bg-forest-100/90 text-forest-900">
-                  {rIdx === 0 && (
-                    <th
-                      rowSpan={reportHeaderMeta.depth}
-                      className="border border-forest-200 px-3 py-2 font-semibold w-14 text-center align-middle"
-                    >
-                      STT
-                    </th>
-                  )}
-                  {hRow.map((cell, cIdx) => (
-                    <th
-                      key={cIdx}
-                      colSpan={cell.colSpan}
-                      rowSpan={cell.rowSpan}
-                      className="border border-forest-200 px-3 py-2 font-semibold text-center align-middle whitespace-normal min-w-[110px]"
-                    >
-                      {cell.label}
-                    </th>
-                  ))}
-                </tr>
-              ))}
-            </thead>
-            <tbody>
-              {hierarchicalRows.map((row) => {
-                if (row.kind === 'commune') {
+          {/* LIVE EDITABLE HIERARCHICAL PREVIEW DOCUMENT + TABLE */}
+          <div className="bg-white rounded-xl border border-forest-200 overflow-hidden">
+            <div className="px-4 py-2.5 bg-forest-100 border-b border-forest-200 font-semibold text-forest-900 text-sm flex flex-wrap items-center justify-between gap-2">
+              <span>Bảng xem trước &amp; chỉnh sửa trực tiếp — Xuất Excel / Word / PDF khớp 100%</span>
+              <button
+                type="button"
+                onClick={addExtraTableRow}
+                className="h-7 px-2.5 rounded bg-forest-600 hover:bg-forest-700 text-white text-[11px] font-medium inline-flex items-center gap-1"
+              >
+                <Plus className="w-3.5 h-3.5" /> Thêm dòng vào bảng
+              </button>
+            </div>
+
+            {/* Editable Document Header Block */}
+            <div className="px-6 pt-4 pb-3 border-b border-forest-100 bg-slate-50/40 space-y-2">
+              {activeHeaderNotes.length > 0 ? (
+                activeHeaderNotes.map((line, idx) => {
+                  const tplId = activeTemplate?.id || 'default';
                   return (
-                    <tr key={row.rowId} className="bg-forest-100/80 font-bold text-forest-950">
-                      <td className="border border-forest-200 px-2.5 py-2 text-center">{row.stt}</td>
-                      <td colSpan={activeColumns.length} className="border border-forest-200 px-3 py-2">
-                        {row.title}
-                      </td>
-                    </tr>
+                    <input
+                      key={`${tplId}-hdr-${idx}`}
+                      value={line}
+                      onChange={(e) =>
+                        setHeaderNoteOverrides((prev) => ({
+                          ...prev,
+                          [`${tplId}:${idx}`]: e.target.value
+                        }))
+                      }
+                      className={`w-full text-center bg-transparent border border-transparent hover:border-forest-200 focus:border-forest-400 focus:bg-white rounded px-2 py-0.5 outline-none ${
+                        idx <= 1
+                          ? 'text-sm font-bold text-slate-900 uppercase tracking-wide'
+                          : 'text-xs italic text-slate-700'
+                      }`}
+                    />
                   );
-                }
-                if (row.kind === 'village') {
-                  return (
-                    <tr key={row.rowId} className="bg-forest-50/70 font-semibold text-forest-900">
-                      <td className="border border-forest-200 px-2.5 py-1.5 text-center">{row.stt}</td>
-                      <td colSpan={activeColumns.length} className="border border-forest-200 px-3 py-1.5 italic">
-                        {row.title}
-                      </td>
-                    </tr>
-                  );
-                }
-                const isFirstOfFac = (row.facilitySpan ?? 1) > 0;
-                const span = row.facilitySpan ?? 1;
-                return (
-                  <tr key={row.rowId} className="hover:bg-forest-50/40">
-                    {isFirstOfFac && (
-                      <td
-                        rowSpan={span}
-                        className="border border-forest-200 px-2.5 py-1.5 text-center text-slate-700 font-semibold align-middle"
-                      >
-                        {row.stt}
-                      </td>
-                    )}
-                    {row.cells.map((val, cIdx) => {
-                      const isSpeciesCol = SPECIES_REPORT_KEYS.has(activeColumns[cIdx].field_key);
-                      if (!isFirstOfFac && !isSpeciesCol) return null;
-                      const displayVal = getCellVal(row.rowId, cIdx, val);
-                      const isOverridden = `${row.rowId}:${cIdx}` in cellOverrides;
-                      return (
-                        <td
-                          key={cIdx}
-                          rowSpan={!isSpeciesCol ? span : 1}
-                          className={`border border-forest-200 p-1 align-middle ${isOverridden ? 'bg-amber-50' : ''}`}
+                })
+              ) : periodicDraft ? (
+                <div className="space-y-3">
+                  <div className="grid md:grid-cols-2 gap-4 items-start">
+                    <div className="text-center space-y-1">
+                      <input
+                        value={periodicDraft.governing_agency}
+                        onChange={(e) => setPeriodicDraft({ ...periodicDraft, governing_agency: e.target.value })}
+                        className="w-full text-center text-xs font-medium text-slate-800 bg-transparent border border-transparent hover:border-forest-200 focus:border-forest-400 focus:bg-white rounded px-2 py-0.5 outline-none"
+                      />
+                      <input
+                        value={periodicDraft.unit_name}
+                        onChange={(e) => setPeriodicDraft({ ...periodicDraft, unit_name: e.target.value })}
+                        className="w-full text-center text-xs font-bold uppercase text-slate-950 bg-transparent border border-transparent hover:border-forest-200 focus:border-forest-400 focus:bg-white rounded px-2 py-0.5 outline-none"
+                      />
+                      <div className="text-xs text-slate-700 select-none">-------------------</div>
+                      <input
+                        value={periodicDraft.doc_number}
+                        onChange={(e) => setPeriodicDraft({ ...periodicDraft, doc_number: e.target.value })}
+                        placeholder="Số: .../BC-..."
+                        className="w-full text-center text-xs text-slate-700 bg-transparent border border-dashed border-slate-200 hover:border-forest-300 focus:border-forest-400 focus:bg-white rounded px-2 py-0.5 outline-none"
+                      />
+                    </div>
+                    <div className="text-center space-y-1">
+                      <div className="text-xs font-bold text-slate-900">CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM</div>
+                      <div className="text-xs font-bold text-slate-900">Độc lập - Tự do - Hạnh phúc</div>
+                      <div className="text-xs text-slate-700 select-none">---------------</div>
+                      <input
+                        value={periodicDraft.date_line}
+                        onChange={(e) => setPeriodicDraft({ ...periodicDraft, date_line: e.target.value })}
+                        className="w-full text-center text-xs italic text-slate-800 bg-transparent border border-transparent hover:border-forest-200 focus:border-forest-400 focus:bg-white rounded px-2 py-0.5 outline-none"
+                      />
+                    </div>
+                  </div>
+                  <div className="text-center space-y-1">
+                    <input
+                      value={periodicDraft.report_title}
+                      onChange={(e) => setPeriodicDraft({ ...periodicDraft, report_title: e.target.value })}
+                      className="w-full text-center text-sm font-bold uppercase text-forest-950 bg-transparent border border-transparent hover:border-forest-200 focus:border-forest-400 focus:bg-white rounded px-2 py-0.5 outline-none"
+                    />
+                    <input
+                      value={periodicDraft.recipient}
+                      onChange={(e) => setPeriodicDraft({ ...periodicDraft, recipient: e.target.value })}
+                      className="w-full text-center text-xs font-semibold text-slate-800 bg-transparent border border-transparent hover:border-forest-200 focus:border-forest-400 focus:bg-white rounded px-2 py-0.5 outline-none"
+                    />
+                  </div>
+                  {/* Factual Narrative Auto-assembled from IndexedDB */}
+                  <div>
+                    <label className="block text-[11px] font-semibold text-forest-800 mb-1">
+                      Tình hình tổng hợp thực tế (tự động đếm từ IndexedDB — có thể chỉnh sửa trước khi xuất):
+                    </label>
+                    <textarea
+                      rows={3}
+                      value={periodicDraft.narrative_factual}
+                      onChange={(e) => setPeriodicDraft({ ...periodicDraft, narrative_factual: e.target.value })}
+                      className="w-full text-xs text-slate-800 bg-white border border-forest-200 rounded-lg p-2 focus:border-forest-400 outline-none leading-relaxed"
+                    />
+                  </div>
+                </div>
+              ) : null}
+            </div>
+
+            <div className="overflow-x-auto scroll-thin">
+              <table className="min-w-full text-xs border-collapse">
+                <thead>
+                  {reportHeaderMeta.htmlRows.map((hRow, rIdx) => (
+                    <tr key={rIdx} className="bg-forest-100/90 text-forest-900">
+                      {rIdx === 0 && (
+                        <th
+                          rowSpan={reportHeaderMeta.depth}
+                          className="border border-forest-200 px-3 py-2 font-semibold w-14 text-center align-middle"
                         >
-                          <textarea
-                            rows={1}
-                            value={displayVal}
-                            onChange={(e) =>
-                              setCellOverrides((prev) => ({
-                                ...prev,
-                                [`${row.rowId}:${cIdx}`]: e.target.value
-                              }))
-                            }
-                            style={{
-                              minWidth: [
-                                'facility_name',
-                                'owner_name',
-                                'species_vietnamese_name',
-                                'species_scientific_name',
-                                'note'
-                              ].includes(activeColumns[cIdx].field_key)
-                                ? '185px'
-                                : ['bm_duc', 'bm_cai', 'k_duc', 'k_cai', 'k_cxd', 'species_total'].includes(
-                                      activeColumns[cIdx].field_key
-                                    )
-                                  ? '72px'
-                                  : '130px'
-                            }}
-                            className="w-full px-2 py-1 bg-transparent outline-none focus:bg-white focus:ring-1 focus:ring-forest-400 rounded resize-y leading-snug"
-                          />
-                        </td>
+                          STT
+                        </th>
+                      )}
+                      {hRow.map((cell, cIdx) => (
+                        <th
+                          key={cIdx}
+                          colSpan={cell.colSpan}
+                          rowSpan={cell.rowSpan}
+                          className="border border-forest-200 px-3 py-2 font-semibold text-center align-middle whitespace-normal min-w-[110px]"
+                        >
+                          {cell.label}
+                        </th>
+                      ))}
+                      {rIdx === 0 && (
+                        <th
+                          rowSpan={reportHeaderMeta.depth}
+                          className="border border-forest-200 px-2 py-2 font-semibold w-10 text-center align-middle"
+                        >
+                          Xóa
+                        </th>
+                      )}
+                    </tr>
+                  ))}
+                </thead>
+                <tbody>
+                  {effectiveRows.map((row) => {
+                    if (row.kind === 'commune') {
+                      return (
+                        <tr key={row.rowId} className="bg-forest-100/80 font-bold text-forest-950">
+                          <td className="border border-forest-200 px-2.5 py-2 text-center">{row.stt}</td>
+                          <td colSpan={activeColumns.length + 1} className="border border-forest-200 px-3 py-2">
+                            {row.title}
+                          </td>
+                        </tr>
                       );
-                    })}
-                  </tr>
-                );
-              })}
-              {hierarchicalRows.length === 0 && (
-                <tr>
-                  <td colSpan={activeColumns.length + 1} className="p-8 text-center text-slate-500">
-                    Chưa có dữ liệu cơ sở nuôi phù hợp với Đơn vị quản lý đang chọn.
-                  </td>
-                </tr>
-              )}
-            </tbody>
-          </table>
-        </div>
+                    }
+                    if (row.kind === 'village') {
+                      return (
+                        <tr key={row.rowId} className="bg-forest-50/70 font-semibold text-forest-900">
+                          <td className="border border-forest-200 px-2.5 py-1.5 text-center">{row.stt}</td>
+                          <td colSpan={activeColumns.length + 1} className="border border-forest-200 px-3 py-1.5 italic">
+                            {row.title}
+                          </td>
+                        </tr>
+                      );
+                    }
+                    const isFirstOfFac = (row.facilitySpan ?? 1) > 0;
+                    const span = row.facilitySpan ?? 1;
+                    return (
+                      <tr key={row.rowId} className="hover:bg-forest-50/40">
+                        {isFirstOfFac && (
+                          <td
+                            rowSpan={span}
+                            className="border border-forest-200 px-2.5 py-1.5 text-center text-slate-700 font-semibold align-middle"
+                          >
+                            {row.stt}
+                          </td>
+                        )}
+                        {row.cells.map((val, cIdx) => {
+                          const isSpeciesCol = SPECIES_REPORT_KEYS.has(activeColumns[cIdx].field_key);
+                          if (!isFirstOfFac && !isSpeciesCol) return null;
+                          const displayVal = getCellVal(row.rowId, cIdx, val);
+                          const isOverridden = `${row.rowId}:${cIdx}` in cellOverrides;
+                          return (
+                            <td
+                              key={cIdx}
+                              rowSpan={!isSpeciesCol ? span : 1}
+                              className={`border border-forest-200 p-1 align-middle ${isOverridden ? 'bg-amber-50' : ''}`}
+                            >
+                              <textarea
+                                rows={1}
+                                value={displayVal}
+                                onChange={(e) =>
+                                  setCellOverrides((prev) => ({
+                                    ...prev,
+                                    [`${row.rowId}:${cIdx}`]: e.target.value
+                                  }))
+                                }
+                                style={{
+                                  minWidth: [
+                                    'facility_name',
+                                    'owner_name',
+                                    'species_vietnamese_name',
+                                    'species_scientific_name',
+                                    'note'
+                                  ].includes(activeColumns[cIdx].field_key)
+                                    ? '185px'
+                                    : ['bm_duc', 'bm_cai', 'k_duc', 'k_cai', 'k_cxd', 'species_total'].includes(
+                                          activeColumns[cIdx].field_key
+                                        )
+                                      ? '72px'
+                                      : '130px'
+                                }}
+                                className="w-full px-2 py-1 bg-transparent outline-none focus:bg-white focus:ring-1 focus:ring-forest-400 rounded resize-y leading-snug"
+                              />
+                            </td>
+                          );
+                        })}
+                        <td className="border border-forest-200 p-1 text-center align-middle">
+                          <button
+                            type="button"
+                            onClick={() => deletePreviewRow(row.rowId)}
+                            className="text-red-500 hover:text-red-700 p-0.5"
+                            title="Bỏ dòng này khỏi bản báo cáo (không xóa dữ liệu gốc)"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                  {effectiveRows.length === 0 && (
+                    <tr>
+                      <td colSpan={activeColumns.length + 2} className="p-8 text-center text-slate-500 italic">
+                        Không phát sinh dữ liệu cơ sở nuôi phù hợp với bộ lọc hiện tại.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
 
-        {/* Document Footer Block (matches exact footer_notes exported to Excel/Word/PDF) */}
-        {activeFooterNotes.length > 0 && (
-          <div className="px-6 py-3 border-t border-forest-100 bg-slate-50/40 space-y-1">
-            {activeFooterNotes.map((line, idx) => {
-              const tplId = activeTemplate?.id || 'default';
-              return (
-                <input
-                  key={`${tplId}-ftr-${idx}`}
-                  value={line}
-                  onChange={(e) =>
-                    setFooterNoteOverrides((prev) => ({
-                      ...prev,
-                      [`${tplId}:${idx}`]: e.target.value
-                    }))
-                  }
-                  className="w-full text-xs italic text-slate-700 bg-transparent border border-transparent hover:border-forest-200 focus:border-forest-400 focus:bg-white rounded px-2 py-0.5 outline-none"
-                />
-              );
-            })}
+            {/* Editable Document Footer, Subjective Notes (blank by default) & Signature Block */}
+            {activeFooterNotes.length > 0 ? (
+              <div className="px-6 py-3 border-t border-forest-100 bg-slate-50/40 space-y-1">
+                {activeFooterNotes.map((line, idx) => {
+                  const tplId = activeTemplate?.id || 'default';
+                  return (
+                    <input
+                      key={`${tplId}-ftr-${idx}`}
+                      value={line}
+                      onChange={(e) =>
+                        setFooterNoteOverrides((prev) => ({
+                          ...prev,
+                          [`${tplId}:${idx}`]: e.target.value
+                        }))
+                      }
+                      className="w-full text-xs italic text-slate-700 bg-transparent border border-transparent hover:border-forest-200 focus:border-forest-400 focus:bg-white rounded px-2 py-0.5 outline-none"
+                    />
+                  );
+                })}
+              </div>
+            ) : periodicDraft ? (
+              <div className="px-6 py-4 border-t border-forest-100 bg-slate-50/40 space-y-4">
+                <div className="grid md:grid-cols-2 gap-3 text-xs">
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">
+                      Khó khăn, vướng mắc (để trống mặc định — cán bộ tự nhập nếu có):
+                    </label>
+                    <textarea
+                      rows={2}
+                      value={periodicDraft.difficulties_notes}
+                      onChange={(e) => setPeriodicDraft({ ...periodicDraft, difficulties_notes: e.target.value })}
+                      placeholder="Nhập nhận xét khó khăn, vướng mắc thực tế..."
+                      className="w-full bg-white border border-slate-200 rounded-lg p-2 focus:border-forest-400 outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">
+                      Đề xuất, kiến nghị (để trống mặc định — cán bộ tự nhập nếu có):
+                    </label>
+                    <textarea
+                      rows={2}
+                      value={periodicDraft.recommendations_notes}
+                      onChange={(e) => setPeriodicDraft({ ...periodicDraft, recommendations_notes: e.target.value })}
+                      placeholder="Nhập đề xuất, kiến nghị thực tế..."
+                      className="w-full bg-white border border-slate-200 rounded-lg p-2 focus:border-forest-400 outline-none"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid md:grid-cols-2 gap-6 pt-2 border-t border-slate-200 items-start">
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-600 mb-1">Nơi nhận</label>
+                    <textarea
+                      rows={3}
+                      value={periodicDraft.recipients_lines.join('\n')}
+                      onChange={(e) =>
+                        setPeriodicDraft({ ...periodicDraft, recipients_lines: e.target.value.split('\n') })
+                      }
+                      className="w-full text-xs text-slate-800 bg-white border border-slate-200 rounded-lg p-2 focus:border-forest-400 outline-none"
+                    />
+                  </div>
+                  <div className="text-center space-y-1">
+                    {periodicDraft.signer_role === 'head' ? (
+                      <div className="text-xs font-bold uppercase text-slate-900">HẠT TRƯỞNG</div>
+                    ) : (
+                      <>
+                        <div className="text-xs font-bold uppercase text-slate-900">KT. HẠT TRƯỞNG</div>
+                        <div className="text-xs font-bold uppercase text-slate-900">PHÓ HẠT TRƯỞNG</div>
+                      </>
+                    )}
+                    <div className="h-12 flex items-center justify-center text-[11px] text-slate-400 italic select-none">
+                      (Khoảng trống ký &amp; đóng dấu)
+                    </div>
+                    <input
+                      value={periodicDraft.signer_name}
+                      onChange={(e) => setPeriodicDraft({ ...periodicDraft, signer_name: e.target.value })}
+                      placeholder="Nhập họ tên người ký..."
+                      className="w-full max-w-xs mx-auto text-center text-xs font-bold text-slate-950 bg-white border border-dashed border-slate-300 hover:border-forest-400 focus:border-forest-500 rounded px-2 py-1 outline-none"
+                    />
+                  </div>
+                </div>
+              </div>
+            ) : null}
           </div>
-        )}
-      </div>
+        </>
+      )}
 
       {/* Edit / Create Template & Column Mapping Modal */}
       {tplModal && (

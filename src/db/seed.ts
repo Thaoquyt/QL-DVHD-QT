@@ -338,7 +338,14 @@ export async function seedDefaultReferenceData(): Promise<{
     });
   }
 
-  // 7. Seed default legal_documents chain if empty (non-destructive)
+  // 7. Seed & maintain real legal_documents chain (2 ACTIVE + 2 REAL PENDING_EFFECTIVE — ZERO fictional species!)
+  const nowLegal = new Date().toISOString();
+  const todayLegalISO = nowLegal.slice(0, 10);
+  const REAL_POLICY_66 =
+    'Thay thế toàn bộ Thông tư 85/2025/TT-BNNMT; gồm 5 chương, 39 điều; cập nhật Phụ lục I loài nguy cấp, quý, hiếm theo 3 nhóm (Ưu tiên bảo vệ / IA-IB / IIA-IIB); Phụ lục II CITES; Phụ lục III gồm 35 biểu mẫu mới.';
+  const REAL_POLICY_COP20_2027 =
+    'Mốc áp dụng muộn 18 tháng sau Hội nghị CITES CoP20 (hiệu lực từ 05/06/2027), bổ sung 8 nhóm loài thực tế vào Phụ lục II CITES.';
+
   const legalDocCount = await db.legal_documents.count();
   if (legalDocCount === 0) {
     await db.legal_documents.bulkPut([
@@ -357,12 +364,13 @@ export async function seedDefaultReferenceData(): Promise<{
         ...createBaseMeta({ id: 'ldoc-66-2026-tt-bnnmt', sync_status: 'synced' }),
         code: '66/2026/TT-BNNMT',
         domain: 'VN_APPENDIX',
-        title: 'Thông tư 66/2026/TT-BNNMT thay thế Thông tư 85/2025/TT-BNNMT về Danh mục loài nguy cấp, quý, hiếm',
+        title: 'Thông tư quy định về Danh mục, chế độ quản lý loài nguy cấp, quý, hiếm và thực thi Công ước CITES',
         issued_date: '2026-11-28',
         effective_date: '2027-01-15',
         relation_type: 'REPLACES',
         target_doc_code: '85/2025/TT-BNNMT',
-        status: 'PENDING_EFFECTIVE'
+        policy_changes: REAL_POLICY_66,
+        status: '2027-01-15' <= todayLegalISO ? 'READY_TO_APPLY' : 'PENDING_EFFECTIVE'
       },
       {
         ...createBaseMeta({ id: 'ldoc-cites-cop20', sync_status: 'synced' }),
@@ -379,14 +387,87 @@ export async function seedDefaultReferenceData(): Promise<{
         ...createBaseMeta({ id: 'ldoc-cites-cop20-delayed', sync_status: 'synced' }),
         code: 'CITES-CoP20-2027',
         domain: 'CITES_APPENDIX',
-        title: 'Phụ lục CITES CoP20 — Mốc áp dụng muộn một số loài bổ sung (05/06/2027)',
+        title: 'Phụ lục CITES CoP20 — Mốc áp dụng muộn 18 tháng',
         issued_date: '2025-12-05',
         effective_date: '2027-06-05',
         relation_type: 'AMENDS',
         target_doc_code: 'CITES-CoP20',
-        status: 'PENDING_EFFECTIVE'
+        policy_changes: REAL_POLICY_COP20_2027,
+        status: '2027-06-05' <= todayLegalISO ? 'READY_TO_APPLY' : 'PENDING_EFFECTIVE'
       }
     ]);
+  } else {
+    // One-time migration: restore the 2 real pending documents with accurate titles & policy_changes
+    // and purge any old mock proposals containing the 6 fictional species
+    const MIGRATION_KEY = 'wf_legal_real_v2_restored';
+    if (!localStorage.getItem(MIGRATION_KEY)) {
+      const doc66 = await db.legal_documents.get('ldoc-66-2026-tt-bnnmt');
+      if (!doc66 || (doc66.status !== 'APPLIED' && doc66.status !== 'ACTIVE')) {
+        await db.legal_documents.put({
+          ...createBaseMeta({ id: 'ldoc-66-2026-tt-bnnmt', sync_status: 'pending' }),
+          code: '66/2026/TT-BNNMT',
+          domain: 'VN_APPENDIX',
+          title: 'Thông tư quy định về Danh mục, chế độ quản lý loài nguy cấp, quý, hiếm và thực thi Công ước CITES',
+          issued_date: '2026-11-28',
+          effective_date: '2027-01-15',
+          relation_type: 'REPLACES',
+          target_doc_code: '85/2025/TT-BNNMT',
+          policy_changes: REAL_POLICY_66,
+          status: '2027-01-15' <= todayLegalISO ? 'READY_TO_APPLY' : 'PENDING_EFFECTIVE',
+          is_deleted: false,
+          version: (doc66?.version || 1) + 1
+        });
+      }
+      const docCop20 = await db.legal_documents.get('ldoc-cites-cop20-delayed');
+      if (!docCop20 || (docCop20.status !== 'APPLIED' && docCop20.status !== 'ACTIVE')) {
+        await db.legal_documents.put({
+          ...createBaseMeta({ id: 'ldoc-cites-cop20-delayed', sync_status: 'pending' }),
+          code: 'CITES-CoP20-2027',
+          domain: 'CITES_APPENDIX',
+          title: 'Phụ lục CITES CoP20 — Mốc áp dụng muộn 18 tháng',
+          issued_date: '2025-12-05',
+          effective_date: '2027-06-05',
+          relation_type: 'AMENDS',
+          target_doc_code: 'CITES-CoP20',
+          policy_changes: REAL_POLICY_COP20_2027,
+          status: '2027-06-05' <= todayLegalISO ? 'READY_TO_APPLY' : 'PENDING_EFFECTIVE',
+          is_deleted: false,
+          version: (docCop20?.version || 1) + 1
+        });
+      }
+
+      // Clean old fictional proposals (containing Python bivittatus, Crocodylus siamensis, etc.)
+      const FICTIONAL_MARKERS = ['Python bivittatus', 'Paradoxurus hermaphroditus', 'Cuora galbinifrons', 'Varanus salvator', 'Crocodylus siamensis', 'Naja kaouthia'];
+      const oldProps = await db.legal_update_proposals.filter((p) => !p.is_deleted && p.status !== 'APPLIED').toArray();
+      for (const op of oldProps) {
+        if (FICTIONAL_MARKERS.some((m) => (op.changes_json || '').includes(m))) {
+          await db.legal_update_proposals.update(op.id, {
+            is_deleted: true,
+            updated_at: nowLegal,
+            version: (op.version || 1) + 1,
+            sync_status: 'pending'
+          });
+        }
+      }
+
+      // Clean false-positive cached alerts (70/2026/TT-BNNMT, 39/2026/TT-BNNMT) from localStorage
+      try {
+        const rawAlerts = localStorage.getItem('wf_legal_detected_alerts');
+        if (rawAlerts) {
+          const parsed = JSON.parse(rawAlerts);
+          if (Array.isArray(parsed)) {
+            const cleaned = parsed.filter(
+              (a: any) => !['70/2026/TT-BNNMT', '39/2026/TT-BNNMT'].includes(String(a?.id || a?.doc_code || '').toUpperCase())
+            );
+            localStorage.setItem('wf_legal_detected_alerts', JSON.stringify(cleaned));
+          }
+        }
+      } catch {
+        // ignore
+      }
+
+      localStorage.setItem(MIGRATION_KEY, '1');
+    }
   }
 
   return { registrySeeded, refsSeeded };

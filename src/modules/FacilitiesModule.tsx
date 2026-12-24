@@ -24,7 +24,13 @@ import { db, createBaseMeta, logAudit, type Facility, type Species } from '../db
 import { runDataAudit } from '../db/seed';
 import { exportFacilitiesKML, exportStandaloneOfflineMapHTML } from '../utils/mapExport';
 import { buildStyledWorksheet, writeStyledWorkbook } from '../utils/excelStyleHelper';
-import { formatDateVN, formatDateForFilename } from '../utils/formatters';
+import {
+  formatDateVN,
+  formatDateForFilename,
+  hasActiveFacilityCode,
+  hasActiveCitesCode,
+  isCodeRevokedStatus
+} from '../utils/formatters';
 import { SmartAutocomplete } from '../components/AutocompleteInput';
 import { StatusBadge } from '../types/navigation';
 import { FacilityDetailView } from './FacilityDetailView';
@@ -373,8 +379,33 @@ export const FacilitiesModule: React.FC<Props> = ({
         .sort((a, b) => (a.decision_date || '').localeCompare(b.decision_date || ''));
       const lastVio = vios[vios.length - 1];
       const facDocs = raw.documents.filter((d) => d.facility_id === f.id && d.doc_type !== 'photo');
+      const facCodeHist = raw.codeHistory.filter((h) => h.facility_id === f.id);
 
-      const codeStatusLabel = f.facility_code?.trim() ? f.code_status || 'Hiện hành' : 'Chưa có mã';
+      const activeFacCode = hasActiveFacilityCode(f);
+      const activeCitesCode = hasActiveCitesCode(f);
+      const hasRevokedCode =
+        isCodeRevokedStatus(f.code_status) ||
+        isCodeRevokedStatus(f.cites_code_status) ||
+        facCodeHist.some((h) => isCodeRevokedStatus(h.event_type));
+      const everCoded =
+        activeFacCode ||
+        activeCitesCode ||
+        hasRevokedCode ||
+        facCodeHist.length > 0;
+
+      const codeStatusLabel = activeFacCode
+        ? f.code_status || 'Hiện hành'
+        : isCodeRevokedStatus(f.code_status)
+          ? 'Đã thu hồi'
+          : 'Chưa có mã';
+
+      const codeFilterTags: string[] = [];
+      if (activeFacCode) codeFilterTags.push('Có mã số nuôi trồng');
+      if (activeCitesCode) codeFilterTags.push('Có mã CITES BTĐDSH');
+      if (everCoded) codeFilterTags.push('Đã từng được cấp mã');
+      if (hasRevokedCode) codeFilterTags.push('Đã thu hồi mã');
+      if (!activeFacCode && !activeCitesCode) codeFilterTags.push('Chưa có mã hiện hành');
+
       const addrParts = (f.address_full || '').split(',').map((x) => x.trim());
 
       return {
@@ -382,6 +413,7 @@ export const FacilitiesModule: React.FC<Props> = ({
         village: f.village || (addrParts.length >= 3 ? addrParts[0] : ''),
         commune: f.commune || (addrParts.length >= 2 ? addrParts[addrParts.length - 2] : f.address_full),
         code_status_label: codeStatusLabel,
+        code_filter_tags: codeFilterTags,
         total_animals: totalAnimals,
         species_rows: speciesRows,
         violations_list: vios,
@@ -402,7 +434,8 @@ export const FacilitiesModule: React.FC<Props> = ({
       { field: 'facility_name', label: 'Tên cơ sở', getVals: (f) => [f.facility_name] },
       { field: 'activity_status', label: 'Trạng thái', getVals: (f) => [f.activity_status] },
       { field: 'code_status_label', label: 'Tình trạng mã', getVals: (f) => [f.code_status_label] },
-      { field: 'facility_code', label: 'Mã cơ sở', getVals: (f) => [f.facility_code] },
+      { field: 'code_filter_tags', label: 'Phân loại cấp mã', getVals: (f) => f.code_filter_tags },
+      { field: 'facility_code', label: 'Mã cơ sở', getVals: (f) => [hasActiveFacilityCode(f) ? f.facility_code : ''] },
       { field: 'management_unit', label: 'Đơn vị QL', getVals: (f) => [f.management_unit] },
       { field: 'commune', label: 'Xã/Phường', getVals: (f) => [f.commune || ''] },
       { field: 'village', label: 'Thôn/TDP', getVals: (f) => [f.village || ''] },
@@ -463,6 +496,7 @@ export const FacilitiesModule: React.FC<Props> = ({
         if (['species_vietnamese_name', 'species_scientific_name', 'vn_classification', 'cites_appendix'].includes(c.field)) {
           return f.species_rows.some((s) => norm((s as any)[c.field]).includes(target));
         }
+        if (c.field === 'code_filter_tags') return f.code_filter_tags.some((t) => norm(t) === target || norm(t).includes(target));
         if (c.field === 'violation_numbers') return f.violation_numbers.some((v) => norm(v).includes(target));
         if (c.field === 'doc_numbers') return f.doc_numbers.some((d) => norm(d).includes(target));
         return norm((f as any)[c.field]).includes(target);

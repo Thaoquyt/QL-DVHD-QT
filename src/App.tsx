@@ -43,6 +43,7 @@ import { formatDateTimeVN } from './utils/formatters';
 import {
   DriveAuthExpiredError,
   requestGoogleDriveAccessToken,
+  SYNC_TABLES,
   type ConflictItem,
   type PeerDeviceInfo
 } from './engines/driveSyncEngine';
@@ -55,6 +56,7 @@ import {
 import {
   checkLegalRegistryUpdates,
   getLegalBannerAlerts,
+  LEGAL_ALERTS_EVENT,
   shouldRunScheduledLegalCheck
 } from './engines/legalUpdateEngine';
 import { MODULES, type ModuleId } from './types/navigation';
@@ -99,6 +101,7 @@ export const App: React.FC = () => {
   const [reconnectingDrive, setReconnectingDrive] = useState(false);
   const [auditInitialSubTab, setAuditInitialSubTab] = useState<'warnings' | 'registry' | 'logs' | 'legal' | undefined>(undefined);
   const [legalBannerDismissed, setLegalBannerDismissed] = useState(false);
+  const [legalAlertTick, setLegalAlertTick] = useState(0);
   const [safeCloseModal, setSafeCloseModal] = useState<{
     stage: 'syncing' | 'done' | 'error';
     message: string;
@@ -180,7 +183,18 @@ export const App: React.FC = () => {
   }, []);
 
   const liveBadges = useLiveQuery(async () => {
-    const [openWarnings, syncMeta, branding, legalBatches, firstRef, facCount, mergePreviewSnap, pendingUploadsCount, pendingFacCount, winHandle] = await Promise.all([
+    const [
+      openWarnings,
+      syncMeta,
+      branding,
+      legalBatches,
+      firstRef,
+      facCount,
+      mergePreviewSnap,
+      pendingUploadsCount,
+      winHandle,
+      ...pendingPerTable
+    ] = await Promise.all([
       db.data_warnings.filter((w) => !w.is_deleted && w.status === 'open').count(),
       db.sync_metadata.get('sync-primary'),
       db.app_settings.get('branding'),
@@ -189,9 +203,14 @@ export const App: React.FC = () => {
       db.facilities.filter((f) => !f.is_deleted).count(),
       db.import_snapshots.get('merge_preview_snapshot'),
       db.pending_uploads.count(),
-      db.facilities.filter((f) => !f.is_deleted && f.sync_status === 'pending').count(),
-      isWindowsDesktop() ? getSavedWindowsMirrorHandle() : Promise.resolve(null)
+      isWindowsDesktop() ? getSavedWindowsMirrorHandle() : Promise.resolve(null),
+      ...SYNC_TABLES.map((t) =>
+        (db as any)[t]
+          .filter((r: any) => r.sync_status === 'pending')
+          .count()
+      )
     ]);
+    const pendingRecordsCount = (pendingPerTable as number[]).reduce((sum, n) => sum + (n || 0), 0);
     const today = new Date().toISOString().slice(0, 10);
     const activeBatch = [...legalBatches]
       .filter((b) => b.effective_date <= today)
@@ -208,7 +227,7 @@ export const App: React.FC = () => {
       facCount,
       mergePreviewSnap,
       pendingUploadsCount,
-      pendingFacCount,
+      pendingRecordsCount,
       winHandle
     };
   }, [winPermTick]);
@@ -284,11 +303,11 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     if (bootstrapping || !isOnline) return;
-    const pendingTotal = (liveBadges?.pendingUploadsCount || 0) + (liveBadges?.pendingFacCount || 0);
+    const pendingTotal = (liveBadges?.pendingUploadsCount || 0) + (liveBadges?.pendingRecordsCount || 0);
     if (pendingTotal === 0) return;
     const debounce = window.setTimeout(() => void runBackgroundAutoSync(), 8000);
     return () => window.clearTimeout(debounce);
-  }, [bootstrapping, isOnline, liveBadges?.pendingUploadsCount, liveBadges?.pendingFacCount, runBackgroundAutoSync]);
+  }, [bootstrapping, isOnline, liveBadges?.pendingUploadsCount, liveBadges?.pendingRecordsCount, runBackgroundAutoSync]);
 
   useEffect(() => {
     if (bootstrapping) return;
@@ -298,13 +317,13 @@ export const App: React.FC = () => {
     return () => window.clearInterval(interval);
   }, [bootstrapping, runBackgroundAutoSync]);
 
-  // Safe Close Guard (beforeunload): warn when unsaved form, syncing, or pending uploads exist
+  // Safe Close Guard (beforeunload): warn when unsaved form, syncing, pending uploads, or ANY pending synced table edits exist
   useEffect(() => {
     const shouldBlock =
       hasUnsavedChanges ||
       isSyncingNow ||
       (liveBadges?.pendingUploadsCount || 0) > 0 ||
-      ((liveBadges?.pendingFacCount || 0) > 0 && Boolean(getSessionDriveToken()));
+      ((liveBadges?.pendingRecordsCount || 0) > 0 && Boolean(getSessionDriveToken()));
     if (!shouldBlock) return;
     const onBeforeUnload = (e: BeforeUnloadEvent) => {
       e.preventDefault();
@@ -312,7 +331,7 @@ export const App: React.FC = () => {
     };
     window.addEventListener('beforeunload', onBeforeUnload);
     return () => window.removeEventListener('beforeunload', onBeforeUnload);
-  }, [hasUnsavedChanges, isSyncingNow, liveBadges?.pendingUploadsCount, liveBadges?.pendingFacCount]);
+  }, [hasUnsavedChanges, isSyncingNow, liveBadges?.pendingUploadsCount, liveBadges?.pendingRecordsCount]);
 
   // "Đồng bộ & Đóng an toàn" workflow (Requirement #5)
   const handleSafeSyncAndClose = async () => {
@@ -417,11 +436,21 @@ export const App: React.FC = () => {
     return () => window.clearTimeout(t);
   }, [bootstrapping, isOnline]);
 
-  // Proactive Legal Alerts (PENDING_REVIEW proposals or PENDING_EFFECTIVE within 30 days)
+  // Listen for legal alert updates (detected_alerts from GitHub Actions or dismissals)
+  useEffect(() => {
+    const onLegalAlertsChanged = () => {
+      setLegalAlertTick((t) => t + 1);
+      setLegalBannerDismissed(false);
+    };
+    window.addEventListener(LEGAL_ALERTS_EVENT, onLegalAlertsChanged);
+    return () => window.removeEventListener(LEGAL_ALERTS_EVENT, onLegalAlertsChanged);
+  }, []);
+
+  // Proactive Legal Alerts (detected_alerts + PENDING_REVIEW proposals + PENDING_EFFECTIVE within 30 days)
   const legalBannerAlerts = useLiveQuery(async () => {
     if (bootstrapping) return [];
     return getLegalBannerAlerts();
-  }, [bootstrapping, liveBadges?.facCount]) || [];
+  }, [bootstrapping, liveBadges?.facCount, legalAlertTick]) || [];
 
   // Live Notification Center (5 automatic triggers)
   const notifications = useLiveQuery(
@@ -764,37 +793,71 @@ export const App: React.FC = () => {
             </div>
           )}
 
-          {/* Banner thông báo chủ động khi có văn bản pháp lý mới hoặc sắp có hiệu lực trong 30 ngày */}
-          {!legalBannerDismissed && legalBannerAlerts.length > 0 && (
-            <div className="mb-4 p-3 rounded-xl bg-indigo-50 border border-indigo-300 flex flex-wrap items-center justify-between gap-2 text-xs text-indigo-950 shadow-sm">
-              <div className="space-y-0.5 flex-1 min-w-[220px]">
-                <div className="font-semibold text-indigo-900">
-                  ⚖️ Thông báo cập nhật Pháp lý ({legalBannerAlerts.length}):
+          {/* Banner 2 cấp độ: Cấp ưu tiên cao (cam/đỏ, tự bật lại khi đến ngày hiệu lực) & Cấp thông tin (xanh dương, ẩn tạm được) */}
+          {(() => {
+            const urgentAlerts = legalBannerAlerts.filter((a) => a.level === 'urgent' || a.isUrgent);
+            const infoAlerts = legalBannerAlerts.filter((a) => a.level !== 'urgent' && !a.isUrgent);
+
+            if (urgentAlerts.length > 0) {
+              return (
+                <div className="mb-4 p-3 rounded-xl bg-orange-50 border border-orange-400 flex flex-wrap items-center justify-between gap-2 text-xs text-orange-950 shadow-sm">
+                  <div className="space-y-0.5 flex-1 min-w-[220px]">
+                    <div className="font-bold text-red-800">
+                      🚨 Văn bản pháp lý ĐÃ ĐẾN NGÀY HIỆU LỰC — Sẵn sàng áp dụng ({urgentAlerts.length}):
+                    </div>
+                    <div className="text-orange-950 font-medium">{urgentAlerts[0].message}</div>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAuditInitialSubTab('legal');
+                        handleNavigate('audit');
+                      }}
+                      className="h-8 px-3.5 rounded-lg bg-red-600 hover:bg-red-700 text-white font-semibold"
+                    >
+                      Duyệt &amp; Áp dụng ngay
+                    </button>
+                  </div>
                 </div>
-                <div className="text-indigo-800">{legalBannerAlerts[0].message}</div>
-              </div>
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setAuditInitialSubTab('legal');
-                    handleNavigate('audit');
-                  }}
-                  className="h-8 px-3 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-semibold"
-                >
-                  Rà soát tác động
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setLegalBannerDismissed(true)}
-                  className="w-8 h-8 grid place-items-center rounded-lg hover:bg-indigo-100 text-indigo-700"
-                  title="Thu gọn tạm thời"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-            </div>
-          )}
+              );
+            }
+
+            if (!legalBannerDismissed && infoAlerts.length > 0) {
+              return (
+                <div className="mb-4 p-3 rounded-xl bg-sky-50 border border-sky-300 flex flex-wrap items-center justify-between gap-2 text-xs text-sky-950 shadow-sm">
+                  <div className="space-y-0.5 flex-1 min-w-[220px]">
+                    <div className="font-semibold text-sky-900">
+                      ⚖️ Thông báo cập nhật Pháp lý mới ban hành ({infoAlerts.length}):
+                    </div>
+                    <div className="text-sky-900">{infoAlerts[0].message}</div>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAuditInitialSubTab('legal');
+                        handleNavigate('audit');
+                      }}
+                      className="h-8 px-3 rounded-lg bg-sky-700 hover:bg-sky-800 text-white font-semibold"
+                    >
+                      Xem tác động ngay
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setLegalBannerDismissed(true)}
+                      className="w-8 h-8 grid place-items-center rounded-lg hover:bg-sky-100 text-sky-700"
+                      title="Ẩn tạm thời (sẽ tự bật lại khi đến ngày hiệu lực)"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+              );
+            }
+
+            return null;
+          })()}
 
           {/* Banner 1 chạm cấp lại quyền thư mục ổ cứng Windows sau khi khởi động lại trình duyệt */}
           {liveBadges?.winHandle?.handle && liveBadges.winHandle.permissionState === 'prompt' && (

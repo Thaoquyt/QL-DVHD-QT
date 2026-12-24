@@ -136,6 +136,80 @@ const FacilityAutocomplete: React.FC<FacilityAutocompleteProps> = ({
   );
 };
 
+interface SpeciesOptionItem {
+  id: string;
+  vietnamese_name: string;
+  scientific_name?: string;
+  stockTotal?: number;
+}
+
+interface SpeciesAutocompleteProps {
+  speciesList: SpeciesOptionItem[];
+  selectedId: string;
+  onSelect: (id: string) => void;
+  placeholder: string;
+}
+
+const SpeciesAutocomplete: React.FC<SpeciesAutocompleteProps> = ({
+  speciesList,
+  selectedId,
+  onSelect,
+  placeholder
+}) => {
+  const selectedSp = speciesList.find((s) => s.id === selectedId);
+  const [text, setText] = useState(selectedSp ? selectedSp.vietnamese_name : '');
+
+  React.useEffect(() => {
+    const sp = speciesList.find((x) => x.id === selectedId);
+    setText(sp ? sp.vietnamese_name : '');
+  }, [selectedId, speciesList]);
+
+  const options = useMemo(
+    () =>
+      speciesList.map((s) => ({
+        value: s.id,
+        label: s.vietnamese_name,
+        sublabel: [
+          s.scientific_name || '',
+          s.stockTotal !== undefined ? `Tồn hiện có: ${s.stockTotal}` : ''
+        ]
+          .filter(Boolean)
+          .join(' · ')
+      })),
+    [speciesList]
+  );
+
+  return (
+    <div className="flex-1 min-w-[220px]">
+      <AutocompleteInput
+        value={text}
+        onChange={(val) => {
+          setText(val);
+          if (!val.trim()) onSelect('');
+        }}
+        options={options}
+        placeholder={placeholder}
+        clearable
+        className="w-full h-8 rounded-lg border border-slate-300 px-2.5 text-xs bg-white font-medium"
+        onSelectOption={(opt) => {
+          const found = speciesList.find((s) => s.id === opt.value);
+          if (found) {
+            setText(found.vietnamese_name);
+            onSelect(found.id);
+          }
+        }}
+      />
+    </div>
+  );
+};
+
+interface TxSpeciesLine {
+  rowId: string;
+  existingTxId?: string;
+  species_id: string;
+  deltas: TransactionGroupDeltas;
+}
+
 interface Props {
   showToast: (msg: string) => void;
 }
@@ -157,15 +231,15 @@ export const InventoryModule: React.FC<Props> = ({ showToast }) => {
   const [periodStart, setPeriodStart] = useState('2026-01-01');
   const [periodEnd, setPeriodEnd] = useState('2026-12-31');
 
-  // Unified Transaction Modal (Gộp làm 1)
+  // Unified Transaction Modal (Gộp làm 1, hỗ trợ 1 giao dịch nhiều loài!)
   const [openTxModal, setOpenTxModal] = useState(false);
   const [editingTx, setEditingTx] = useState<TransactionRecord | null>(null);
+  const [editingSiblings, setEditingSiblings] = useState<TransactionRecord[]>([]);
   const [txDate, setTxDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [txType, setTxType] = useState<string>('Mua bán');
   const [incFacId, setIncFacId] = useState('');
   const [decFacId, setDecFacId] = useState('');
-  const [txSpeciesId, setTxSpeciesId] = useState('');
-  const [deltas, setDeltas] = useState<TransactionGroupDeltas>(emptyDeltas());
+  const [speciesLines, setSpeciesLines] = useState<TxSpeciesLine[]>([]);
   const [txDocRef, setTxDocRef] = useState('');
   const [txAttachment, setTxAttachment] = useState<DocAttachmentRef | undefined>(undefined);
   const [txNote, setTxNote] = useState('');
@@ -225,18 +299,26 @@ export const InventoryModule: React.FC<Props> = ({ showToast }) => {
   >(null);
 
   const data = useLiveQuery(async () => {
-    const [facilities, species, inventories, transactions, documents] = await Promise.all([
+    const [facilities, species, facilitySpecies, inventories, transactions, documents] = await Promise.all([
       db.facilities.filter((f) => !f.is_deleted).toArray(),
       db.species.filter((s) => !s.is_deleted).toArray(),
+      db.facility_species.filter((fs) => !fs.is_deleted).toArray(),
       db.inventory.filter((i) => !i.is_deleted).toArray(),
       db.transactions.filter((t) => !t.is_deleted).toArray(),
       db.documents.filter((d) => !d.is_deleted && d.doc_type !== 'photo').toArray()
     ]);
-    return { facilities, species, inventories, transactions, documents };
+    return { facilities, species, facilitySpecies, inventories, transactions, documents };
   }, []);
 
   const facMap = useMemo(() => new Map((data?.facilities || []).map((f) => [f.id, f.facility_name])), [data]);
   const spMap = useMemo(() => new Map((data?.species || []).map((s) => [s.id, s])), [data]);
+  const txCodeCountMap = useMemo(() => {
+    const m = new Map<string, number>();
+    for (const t of data?.transactions || []) {
+      m.set(t.tx_code, (m.get(t.tx_code) || 0) + 1);
+    }
+    return m;
+  }, [data?.transactions]);
 
   const searchSuggestions = useMemo(() => {
     if (!data || !searchQuery.trim()) return [];
@@ -585,12 +667,18 @@ export const InventoryModule: React.FC<Props> = ({ showToast }) => {
 
   const openNewTxModal = () => {
     setEditingTx(null);
+    setEditingSiblings([]);
     setTxDate(new Date().toISOString().slice(0, 10));
     setTxType('Mua bán');
     setIncFacId('');
     setDecFacId('');
-    setTxSpeciesId(data?.species[0]?.id || '');
-    setDeltas(emptyDeltas());
+    setSpeciesLines([
+      {
+        rowId: crypto.randomUUID(),
+        species_id: '',
+        deltas: emptyDeltas()
+      }
+    ]);
     setTxDocRef('');
     setTxAttachment(undefined);
     setTxNote('');
@@ -598,26 +686,112 @@ export const InventoryModule: React.FC<Props> = ({ showToast }) => {
   };
 
   const openEditTxModal = (tx: TransactionRecord) => {
+    const siblings = (data?.transactions || []).filter((t) => t.tx_code === tx.tx_code);
+    const groupList = siblings.length > 0 ? siblings : [tx];
     setEditingTx(tx);
+    setEditingSiblings(groupList);
     setTxDate(tx.tx_date);
     setTxType(tx.tx_type);
     setIncFacId(tx.increase_facility_id || (tx.quantity_change > 0 ? tx.facility_id : ''));
     setDecFacId(tx.decrease_facility_id || (tx.quantity_change < 0 ? tx.facility_id : ''));
-    setTxSpeciesId(tx.species_id);
-    setDeltas(getTxDeltas(tx));
+    setSpeciesLines(
+      groupList.map((item) => ({
+        rowId: item.id,
+        existingTxId: item.id,
+        species_id: item.species_id,
+        deltas: { ...getTxDeltas(item) }
+      }))
+    );
     setTxDocRef(tx.document_ref || '');
     setTxAttachment(tx.attachment);
     setTxNote(tx.note || '');
     setOpenTxModal(true);
   };
 
+  // Species suggestion list for Transaction Modal:
+  // If Cơ sở giảm (decFacId) is selected -> ONLY suggest species present in that facility (with live stockTotal).
+  // Otherwise -> suggest ALL species from Danh mục loài.
+  const availableSpeciesForTx = useMemo<SpeciesOptionItem[]>(() => {
+    if (!data) return [];
+    if (decFacId) {
+      const stockBySp = new Map<string, number>();
+      for (const inv of data.inventories) {
+        if (inv.facility_id === decFacId) {
+          stockBySp.set(inv.species_id, (stockBySp.get(inv.species_id) || 0) + computeInventoryTotal(inv));
+        }
+      }
+      for (const fs of data.facilitySpecies) {
+        if (fs.facility_id === decFacId && !stockBySp.has(fs.species_id)) {
+          stockBySp.set(fs.species_id, 0);
+        }
+      }
+      const list: SpeciesOptionItem[] = [];
+      for (const [spId, stockTotal] of stockBySp.entries()) {
+        const sp = spMap.get(spId);
+        if (sp) {
+          list.push({
+            id: sp.id,
+            vietnamese_name: sp.vietnamese_name,
+            scientific_name: sp.scientific_name,
+            stockTotal
+          });
+        }
+      }
+      return list.sort((a, b) => a.vietnamese_name.localeCompare(b.vietnamese_name, 'vi'));
+    }
+    return [...data.species]
+      .map((s) => ({
+        id: s.id,
+        vietnamese_name: s.vietnamese_name,
+        scientific_name: s.scientific_name
+      }))
+      .sort((a, b) => a.vietnamese_name.localeCompare(b.vietnamese_name, 'vi'));
+  }, [data, decFacId, spMap]);
+
+  const addSpeciesLine = () => {
+    const usedIds = new Set(speciesLines.map((l) => l.species_id));
+    const nextSp = availableSpeciesForTx.find((s) => !usedIds.has(s.id))?.id || '';
+    setSpeciesLines((prev) => [
+      ...prev,
+      { rowId: crypto.randomUUID(), species_id: nextSp, deltas: emptyDeltas() }
+    ]);
+  };
+
+  const updateSpeciesLine = (rowId: string, patch: Partial<TxSpeciesLine>) => {
+    setSpeciesLines((prev) => prev.map((l) => (l.rowId === rowId ? { ...l, ...patch } : l)));
+  };
+
+  const removeSpeciesLine = (rowId: string) => {
+    setSpeciesLines((prev) => (prev.length > 1 ? prev.filter((l) => l.rowId !== rowId) : prev));
+  };
+
   const handleSaveUnifiedTx = async (e: React.FormEvent) => {
     e.preventDefault();
-    const totalMag = sumDeltas(deltas);
-    if (!txSpeciesId || totalMag <= 0) {
-      showToast('Vui lòng chọn loài và nhập ít nhất 1 cá thể trong cơ cấu 5 nhóm!');
+    if (speciesLines.length === 0) {
+      showToast('Vui lòng thêm ít nhất 1 loài biến động!');
       return;
     }
+
+    const seenSp = new Set<string>();
+    for (let i = 0; i < speciesLines.length; i++) {
+      const line = speciesLines[i];
+      if (!line.species_id) {
+        showToast(`Dòng loài #${i + 1} chưa chọn loài động vật!`);
+        return;
+      }
+      if (seenSp.has(line.species_id)) {
+        const spName = spMap.get(line.species_id)?.vietnamese_name || line.species_id;
+        showToast(`Loài "${spName}" bị trùng trong cùng giao dịch — vui lòng gộp chung vào 1 dòng!`);
+        return;
+      }
+      seenSp.add(line.species_id);
+      if (sumDeltas(line.deltas) <= 0) {
+        const spName = spMap.get(line.species_id)?.vietnamese_name || `#${i + 1}`;
+        showToast(`Vui lòng nhập ít nhất 1 cá thể cho loài "${spName}"!`);
+        return;
+      }
+    }
+
     if (!incFacId && !decFacId) {
       showToast('Vui lòng chọn ít nhất một Cơ sở tăng hoặc Cơ sở giảm!');
       return;
@@ -627,89 +801,150 @@ export const InventoryModule: React.FC<Props> = ({ showToast }) => {
       return;
     }
 
-    const primaryGroup = GROUP_KEYS.find((k) => deltas[k] > 0) || 'k_cxd';
     const primaryFacId = incFacId || decFacId;
-    const signedQty = incFacId && !decFacId ? totalMag : !incFacId && decFacId ? -totalMag : totalMag;
+    const grandTotal = speciesLines.reduce((acc, l) => acc + sumDeltas(l.deltas), 0);
 
-    if (editingTx) {
-      const wasConfirmed = (editingTx.status || 'confirmed') === 'confirmed';
-      if (wasConfirmed) {
-        const rev = await applyTxEffect(editingTx, -1);
-        if (!rev.ok) {
-          showToast(rev.error || 'Không thể hoàn ngược giao dịch cũ vì gây tồn kho âm!');
-          return;
-        }
+    const buildTxRecord = (
+      line: TxSpeciesLine,
+      txCode: string,
+      existing?: TransactionRecord
+    ): TransactionRecord => {
+      const lineMag = sumDeltas(line.deltas);
+      const primaryGroup = GROUP_KEYS.find((k) => line.deltas[k] > 0) || 'k_cxd';
+      const signedQty = incFacId && !decFacId ? lineMag : !incFacId && decFacId ? -lineMag : lineMag;
+      if (existing) {
+        return {
+          ...existing,
+          tx_date: txDate,
+          tx_type: txType,
+          facility_id: primaryFacId,
+          increase_facility_id: incFacId || undefined,
+          decrease_facility_id: decFacId || undefined,
+          species_id: line.species_id,
+          group_key: primaryGroup,
+          group_deltas: { ...line.deltas },
+          quantity_change: signedQty,
+          document_ref: txDocRef,
+          attachment: txAttachment,
+          note: txNote,
+          updated_at: new Date().toISOString(),
+          version: (existing.version || 1) + 1,
+          sync_status: 'pending'
+        };
       }
-
-      const nextTx: TransactionRecord = {
-        ...editingTx,
+      return {
+        ...createBaseMeta(),
+        tx_code: txCode,
         tx_date: txDate,
-        tx_type: txType,
         facility_id: primaryFacId,
         increase_facility_id: incFacId || undefined,
         decrease_facility_id: decFacId || undefined,
-        species_id: txSpeciesId,
+        species_id: line.species_id,
+        tx_type: txType,
         group_key: primaryGroup,
-        group_deltas: { ...deltas },
+        group_deltas: { ...line.deltas },
         quantity_change: signedQty,
         document_ref: txDocRef,
         attachment: txAttachment,
         note: txNote,
-        updated_at: new Date().toISOString(),
-        version: (editingTx.version || 1) + 1,
-        sync_status: 'pending'
+        status: 'confirmed'
       };
+    };
 
-      if (wasConfirmed) {
-        const app = await applyTxEffect(nextTx, 1);
-        if (!app.ok) {
-          // Restore old effect
-          await applyTxEffect(editingTx, 1);
-          showToast(app.error || 'Cập nhật giao dịch gây tồn kho âm!');
+    if (editingTx) {
+      const oldGroup = editingSiblings.length > 0 ? editingSiblings : [editingTx];
+      const oldConfirmed = oldGroup.filter((t) => (t.status || 'confirmed') === 'confirmed');
+
+      // Step 1: Revert all old confirmed sibling rows atomically
+      const reverted: TransactionRecord[] = [];
+      for (const oldRec of oldConfirmed) {
+        const rev = await applyTxEffect(oldRec, -1);
+        if (!rev.ok) {
+          for (const done of reverted) await applyTxEffect(done, 1);
+          showToast(rev.error || 'Không thể hoàn ngược giao dịch cũ vì gây tồn kho âm!');
           return;
+        }
+        reverted.push(oldRec);
+      }
+
+      const oldById = new Map(oldGroup.map((t) => [t.id, t]));
+      const nextRecords = speciesLines.map((line) =>
+        buildTxRecord(line, editingTx.tx_code, line.existingTxId ? oldById.get(line.existingTxId) : undefined)
+      );
+
+      // Step 2: Apply all new species lines (only for confirmed status)
+      const applied: TransactionRecord[] = [];
+      for (const rec of nextRecords) {
+        if ((rec.status || 'confirmed') === 'confirmed') {
+          const app = await applyTxEffect(rec, 1);
+          if (!app.ok) {
+            for (const done of applied) await applyTxEffect(done, -1);
+            for (const oldRec of reverted) await applyTxEffect(oldRec, 1);
+            showToast(app.error || 'Cập nhật giao dịch gây tồn kho âm!');
+            return;
+          }
+          applied.push(rec);
         }
       }
 
-      await db.transactions.put(nextTx);
-      await logAudit('UPDATE_TRANSACTION', 'transactions', nextTx.id, `Cập nhật giao dịch ${nextTx.tx_code} (${totalMag} cá thể)`);
+      // Step 3: Save updated/created records and soft-delete removed species lines
+      const keptIds = new Set(nextRecords.map((r) => r.id));
+      for (const rec of nextRecords) {
+        await db.transactions.put(rec);
+      }
+      for (const oldRec of oldGroup) {
+        if (!keptIds.has(oldRec.id)) {
+          await db.transactions.update(oldRec.id, {
+            is_deleted: true,
+            updated_at: new Date().toISOString(),
+            version: (oldRec.version || 1) + 1,
+            sync_status: 'pending'
+          });
+        }
+      }
+
+      await logAudit(
+        'UPDATE_TRANSACTION',
+        'transactions',
+        editingTx.id,
+        `Cập nhật giao dịch ${editingTx.tx_code} (${nextRecords.length} loài, ${grandTotal} cá thể)`
+      );
       await runDataAudit();
       setOpenTxModal(false);
       setEditingTx(null);
-      showToast(`Đã cập nhật giao dịch ${nextTx.tx_code} và tự động tính lại tồn kho!`);
+      setEditingSiblings([]);
+      showToast(`Đã cập nhật giao dịch ${editingTx.tx_code} (${nextRecords.length} loài · ${grandTotal} cá thể) và tính lại tồn kho!`);
       return;
     }
 
-    // New unified transaction
+    // New unified multi-species transaction sharing ONE tx_code
     const code = `GD-${txDate.slice(0, 4)}-${String(Math.floor(100 + Math.random() * 900))}`;
-    const newTx: TransactionRecord = {
-      ...createBaseMeta(),
-      tx_code: code,
-      tx_date: txDate,
-      facility_id: primaryFacId,
-      increase_facility_id: incFacId || undefined,
-      decrease_facility_id: decFacId || undefined,
-      species_id: txSpeciesId,
-      tx_type: txType,
-      group_key: primaryGroup,
-      group_deltas: { ...deltas },
-      quantity_change: signedQty,
-      document_ref: txDocRef,
-      attachment: txAttachment,
-      note: txNote,
-      status: 'confirmed'
-    };
+    const newRecords = speciesLines.map((line) => buildTxRecord(line, code));
 
-    const res = await applyTxEffect(newTx, 1);
-    if (!res.ok) {
-      showToast(res.error || 'Giao dịch gây tồn kho âm!');
-      return;
+    const applied: TransactionRecord[] = [];
+    for (const rec of newRecords) {
+      const res = await applyTxEffect(rec, 1);
+      if (!res.ok) {
+        // Atomic rollback of already-applied species lines in this transaction
+        for (const done of applied) await applyTxEffect(done, -1);
+        showToast(res.error || 'Giao dịch gây tồn kho âm!');
+        return;
+      }
+      applied.push(rec);
     }
 
-    await db.transactions.put(newTx);
-    await logAudit('CREATE_TRANSACTION', 'transactions', newTx.id, `Ghi nhận giao dịch ${code} (${txType}, ${totalMag} cá thể)`);
+    for (const rec of newRecords) {
+      await db.transactions.put(rec);
+    }
+    await logAudit(
+      'CREATE_TRANSACTION',
+      'transactions',
+      newRecords[0].id,
+      `Ghi nhận giao dịch ${code} (${txType}, ${newRecords.length} loài, ${grandTotal} cá thể)`
+    );
     await runDataAudit();
     setOpenTxModal(false);
-    showToast(`Đã ghi nhận giao dịch ${code} và tự động cập nhật tồn kho 5 nhóm!`);
+    showToast(`Đã ghi nhận giao dịch ${code} (${newRecords.length} loài · ${grandTotal} cá thể) và tự động cập nhật tồn kho 5 nhóm!`);
   };
 
   const runLinkedDocAudit = () => {
@@ -1008,7 +1243,14 @@ export const InventoryModule: React.FC<Props> = ({ showToast }) => {
 
                     return (
                       <tr key={tx.id} className={`border-b border-forest-100 ${isCancelled ? 'bg-slate-50/80 text-slate-400 line-through' : 'hover:bg-forest-50/40'}`}>
-                        <td className="px-3 py-2 font-mono font-semibold">{tx.tx_code}</td>
+                        <td className="px-3 py-2 font-mono font-semibold">
+                          <div>{tx.tx_code}</div>
+                          {(txCodeCountMap.get(tx.tx_code) || 1) > 1 && (
+                            <span className="inline-block mt-0.5 text-[10px] font-sans font-medium px-1.5 py-0.2 rounded bg-blue-50 text-blue-700 border border-blue-200">
+                              {txCodeCountMap.get(tx.tx_code)} loài cùng GD
+                            </span>
+                          )}
+                        </td>
                         <td className="px-3 py-2 whitespace-nowrap text-center">{formatDateVN(tx.tx_date)}</td>
                         <td className="px-3 py-2 whitespace-nowrap font-medium">
                           <span className="inline-flex items-center gap-1">
@@ -1232,19 +1474,21 @@ export const InventoryModule: React.FC<Props> = ({ showToast }) => {
         </div>
       )}
 
-      {/* UNIFIED TRANSACTION FORM MODAL (Gộp làm 1, 5 loại biến động, Autocomplete Cơ sở tăng/giảm, 5 nhóm số lượng, tải & Xem chứng từ) */}
+      {/* UNIFIED TRANSACTION FORM MODAL (Gộp làm 1, hỗ trợ 1 giao dịch nhiều loài, 5 loại biến động, Autocomplete Cơ sở tăng/giảm, 5 nhóm số lượng, tải & Xem chứng từ) */}
       {openTxModal && (
         <div className="fixed inset-0 z-50 bg-black/50 p-3 grid place-items-center overflow-y-auto">
-          <form onSubmit={handleSaveUnifiedTx} className="w-full max-w-2xl bg-white rounded-xl shadow-2xl border border-forest-200 overflow-hidden">
+          <form onSubmit={handleSaveUnifiedTx} className="w-full max-w-3xl bg-white rounded-xl shadow-2xl border border-forest-200 overflow-hidden">
             <div className="px-4 py-3 bg-forest-100 border-b border-forest-200 flex items-center justify-between">
               <h3 className="font-semibold text-forest-900 text-sm">
-                {editingTx ? `Chỉnh sửa giao dịch ${editingTx.tx_code}` : 'Ghi nhận giao dịch biến động đàn'}
+                {editingTx
+                  ? `Chỉnh sửa giao dịch ${editingTx.tx_code} (${speciesLines.length} loài)`
+                  : 'Ghi nhận giao dịch biến động đàn (hỗ trợ nhiều loài)'}
               </h3>
-              <button type="button" onClick={() => { setOpenTxModal(false); setEditingTx(null); }}><X className="w-5 h-5 text-slate-500" /></button>
+              <button type="button" onClick={() => { setOpenTxModal(false); setEditingTx(null); setEditingSiblings([]); }}><X className="w-5 h-5 text-slate-500" /></button>
             </div>
 
-            <div className="p-4 space-y-3 text-xs max-h-[75vh] overflow-y-auto">
-              <div className="grid sm:grid-cols-3 gap-3">
+            <div className="p-4 space-y-3 text-xs max-h-[78vh] overflow-y-auto">
+              <div className="grid sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block font-medium text-slate-700 mb-1">Ngày giao dịch (dd/mm/yyyy) *</label>
                   <DateInputVN required value={txDate} onChange={setTxDate} />
@@ -1253,13 +1497,6 @@ export const InventoryModule: React.FC<Props> = ({ showToast }) => {
                   <label className="block font-medium text-slate-700 mb-1">Loại biến động *</label>
                   <select value={txType} onChange={(e) => setTxType(e.target.value)} className="w-full h-9 rounded-lg border border-slate-300 px-2 bg-white">
                     {TX_TYPES.map((t) => <option key={t} value={t}>{t}</option>)}
-                  </select>
-                </div>
-                <div>
-                  <label className="block font-medium text-slate-700 mb-1">Loài động vật *</label>
-                  <select required value={txSpeciesId} onChange={(e) => setTxSpeciesId(e.target.value)} className="w-full h-9 rounded-lg border border-slate-300 px-2 bg-white">
-                    <option value="">-- Chọn loài --</option>
-                    {data.species.map((s) => <option key={s.id} value={s.id}>{s.vietnamese_name}</option>)}
                   </select>
                 </div>
               </div>
@@ -1277,28 +1514,103 @@ export const InventoryModule: React.FC<Props> = ({ showToast }) => {
                   label="Cơ sở giảm (-) (gõ tìm gợi ý, để trống nếu nhập từ ngoài)"
                   facilities={data.facilities}
                   selectedId={decFacId}
-                  onSelect={setDecFacId}
+                  onSelect={(nextDecId) => {
+                    setDecFacId(nextDecId);
+                    if (nextDecId && data) {
+                      const validSpIds = new Set<string>();
+                      for (const inv of data.inventories) {
+                        if (inv.facility_id === nextDecId) validSpIds.add(inv.species_id);
+                      }
+                      for (const fs of data.facilitySpecies) {
+                        if (fs.facility_id === nextDecId) validSpIds.add(fs.species_id);
+                      }
+                      setSpeciesLines((prev) =>
+                        prev.map((l) =>
+                          l.species_id && !validSpIds.has(l.species_id) ? { ...l, species_id: '' } : l
+                        )
+                      );
+                    }
+                  }}
                   placeholder="Gõ tên hoặc mã cơ sở xuất / giảm đàn..."
                 />
               </div>
 
-              {/* 5-Group Quantity Matrix */}
+              {/* Multi-Species 5-Group Quantity Matrix */}
               <div className="border border-forest-200 rounded-lg overflow-hidden">
-                <div className="px-3 py-2 bg-forest-100/70 font-semibold text-forest-900 flex items-center justify-between">
-                  <span>Số lượng thay đổi theo cơ cấu 5 nhóm tồn kho</span>
-                  <span>Tổng biến động: <b className="text-forest-800">{sumDeltas(deltas)} cá thể</b></span>
+                <div className="px-3 py-2 bg-forest-100/70 font-semibold text-forest-900 flex flex-wrap items-center justify-between gap-2">
+                  <span>Danh sách loài &amp; số lượng thay đổi theo cơ cấu 5 nhóm tồn kho</span>
+                  <div className="flex items-center gap-3">
+                    <span>
+                      Tổng: <b className="text-forest-800">{speciesLines.length} loài · {speciesLines.reduce((s, l) => s + sumDeltas(l.deltas), 0)} cá thể</b>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={addSpeciesLine}
+                      className="h-7 px-2.5 rounded-md bg-forest-600 hover:bg-forest-700 text-white text-[11px] font-medium inline-flex items-center gap-1"
+                    >
+                      <Plus className="w-3.5 h-3.5" /> Thêm loài
+                    </button>
+                  </div>
                 </div>
-                <div className="p-3 grid grid-cols-5 gap-2">
-                  {GROUP_KEYS.map((k) => (
-                    <div key={k} className="text-center">
-                      <label className="block text-[11px] text-slate-600 mb-1 font-medium">{GROUP_LABELS[k]}</label>
-                      <input
-                        type="number"
-                        min={0}
-                        value={deltas[k]}
-                        onChange={(e) => setDeltas({ ...deltas, [k]: Math.max(0, Math.floor(Number(e.target.value) || 0)) })}
-                        className="w-full h-9 text-center rounded border border-slate-300 font-semibold"
-                      />
+
+                <div className="divide-y divide-forest-100">
+                  {decFacId && (
+                    <div className="px-3 py-1.5 bg-amber-50/70 text-[11px] text-amber-900">
+                      Đang chọn <b>Cơ sở giảm</b> ({facMap.get(decFacId) || '—'}): chỉ gợi ý <b>{availableSpeciesForTx.length} loài</b> hiện có trong cơ sở này.
+                    </div>
+                  )}
+                  {speciesLines.map((line, idx) => (
+                    <div key={line.rowId} className="p-3 space-y-2 bg-white">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-[11px] font-bold text-forest-800 bg-forest-50 border border-forest-200 rounded px-1.5 py-0.5">
+                          #{idx + 1}
+                        </span>
+                        <SpeciesAutocomplete
+                          speciesList={availableSpeciesForTx}
+                          selectedId={line.species_id}
+                          onSelect={(spId) => updateSpeciesLine(line.rowId, { species_id: spId })}
+                          placeholder={
+                            decFacId
+                              ? 'Gõ tìm loài có sẵn trong cơ sở giảm...'
+                              : 'Gõ tìm loài trong Danh mục loài...'
+                          }
+                        />
+                        <span className="text-[11px] text-slate-600">
+                          Tổng loài: <b className="text-forest-900">{sumDeltas(line.deltas)}</b>
+                        </span>
+                        {speciesLines.length > 1 && (
+                          <button
+                            type="button"
+                            onClick={() => removeSpeciesLine(line.rowId)}
+                            className="h-8 w-8 grid place-items-center rounded-lg border border-red-200 text-red-600 hover:bg-red-50"
+                            title="Xóa dòng loài này"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+
+                      <div className="grid grid-cols-5 gap-2">
+                        {GROUP_KEYS.map((k) => (
+                          <div key={k} className="text-center">
+                            <label className="block text-[10px] text-slate-600 mb-0.5 font-medium">{GROUP_LABELS[k]}</label>
+                            <input
+                              type="number"
+                              min={0}
+                              value={line.deltas[k]}
+                              onChange={(e) =>
+                                updateSpeciesLine(line.rowId, {
+                                  deltas: {
+                                    ...line.deltas,
+                                    [k]: Math.max(0, Math.floor(Number(e.target.value) || 0))
+                                  }
+                                })
+                              }
+                              className="w-full h-8 text-center rounded border border-slate-300 font-semibold"
+                            />
+                          </div>
+                        ))}
+                      </div>
                     </div>
                   ))}
                 </div>

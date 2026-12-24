@@ -1232,7 +1232,12 @@ export const FacilityDetailView: React.FC<Props> = ({
                     <button onClick={() => setLegalDocModal(d)} className="w-7 h-7 inline-grid place-items-center rounded hover:bg-forest-100 text-forest-700"><Pencil className="w-3.5 h-3.5" /></button>
                     <button
                       onClick={async () => {
-                        await db.documents.update(d.id, { is_deleted: true, updated_at: new Date().toISOString() });
+                        await db.documents.update(d.id, {
+                          is_deleted: true,
+                          updated_at: new Date().toISOString(),
+                          version: (d.version || 0) + 1,
+                          sync_status: 'pending'
+                        });
                         showToast('Đã xóa giấy tờ pháp lý');
                       }}
                       className="w-7 h-7 inline-grid place-items-center rounded hover:bg-red-50 text-red-600"
@@ -1308,7 +1313,12 @@ export const FacilityDetailView: React.FC<Props> = ({
                     <button onClick={() => setPhotoModal(p)} className="w-7 h-7 inline-grid place-items-center rounded hover:bg-forest-100 text-forest-700"><Pencil className="w-3.5 h-3.5" /></button>
                     <button
                       onClick={async () => {
-                        await db.documents.update(p.id, { is_deleted: true, updated_at: new Date().toISOString() });
+                        await db.documents.update(p.id, {
+                          is_deleted: true,
+                          updated_at: new Date().toISOString(),
+                          version: (p.version || 0) + 1,
+                          sync_status: 'pending'
+                        });
                         showToast('Đã xóa hình ảnh');
                       }}
                       className="w-7 h-7 inline-grid place-items-center rounded hover:bg-red-50 text-red-600"
@@ -1383,7 +1393,12 @@ export const FacilityDetailView: React.FC<Props> = ({
                     <button onClick={() => setEditingViolation(v)} className="w-7 h-7 inline-grid place-items-center rounded hover:bg-forest-100 text-forest-700"><Pencil className="w-3.5 h-3.5" /></button>
                     <button
                       onClick={async () => {
-                        await db.violations.update(v.id, { is_deleted: true, updated_at: new Date().toISOString() });
+                        await db.violations.update(v.id, {
+                          is_deleted: true,
+                          updated_at: new Date().toISOString(),
+                          version: (v.version || 0) + 1,
+                          sync_status: 'pending'
+                        });
                         showToast('Đã xóa quyết định xử phạt');
                       }}
                       className="w-7 h-7 inline-grid place-items-center rounded hover:bg-red-50 text-red-600"
