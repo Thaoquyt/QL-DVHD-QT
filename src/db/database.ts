@@ -495,6 +495,31 @@ export interface OfflinePreviewCacheRecord {
   last_accessed_at: string;
 }
 
+/**
+ * Local-only cache for `public/data/cites_index_compact.json` (NEVER included in SYNC_TABLES).
+ */
+export interface CitesIndexCacheRecord {
+  id: string; // singleton 'default'
+  updated_at: string; // YYYY-MM-DD from cites_index_compact.json
+  fetched_at: string; // ISO timestamp
+  entry_count: number;
+  index: Record<string, string[]>; // lowercase scientific_name -> [appendix, optional_iso_country]
+}
+
+/**
+ * Officer-curated manual classification overrides (SYNCED across devices via DongBo_*.json).
+ */
+export interface CustomSpeciesOverrideRecord extends BaseEntity {
+  scientific_name: string;       // normalized lowercase key for lookup
+  display_scientific_name?: string;
+  vietnamese_name?: string;
+  vn_classification?: string;    // optional VN group override
+  vn_priority?: boolean;
+  cites_appendix?: string;       // e.g. 'I' | 'II' | 'III' | 'Không'
+  cites_country_code?: string;   // e.g. 'PK' for Appendix III
+  note?: string;
+}
+
 export class WildlifeManagementDB extends Dexie {
   facilities!: Table<Facility, string>;
   facility_owner_history!: Table<FacilityOwnerHistory, string>;
@@ -523,6 +548,8 @@ export class WildlifeManagementDB extends Dexie {
   pending_uploads!: Table<PendingUploadRecord, string>;
   local_sync_meta!: Table<LocalSyncMetaRecord, string>;
   offline_preview_cache!: Table<OfflinePreviewCacheRecord, string>;
+  cites_index_cache!: Table<CitesIndexCacheRecord, string>;
+  custom_species_overrides!: Table<CustomSpeciesOverrideRecord, string>;
 
   constructor() {
     super('WildlifeManagementVN_DB');
@@ -665,6 +692,39 @@ export class WildlifeManagementDB extends Dexie {
       pending_uploads: 'id, entity_type, entity_id, facility_id, status, created_at',
       local_sync_meta: 'id, kind, drive_file_id, local_rel_path, synced_at',
       offline_preview_cache: 'drive_file_id, last_accessed_at, size_bytes'
+    });
+
+    // Version 6: Add local-only `cites_index_cache` and synced `custom_species_overrides`
+    this.version(6).stores({
+      facilities: 'id, facility_code, facility_name, activity_status, code_status, management_unit, violation_status, updated_at, is_deleted, sync_status',
+      facility_owner_history: 'id, facility_id, owner_name, updated_at, is_deleted, sync_status',
+      facility_code_history: 'id, facility_id, code_type, code_number, event_date, updated_at, is_deleted, sync_status',
+      species: 'id, species_code, vietnamese_name, scientific_name, vn_classification, cites_appendix, updated_at, is_deleted, sync_status',
+      facility_species: 'id, facility_id, species_id, [facility_id+species_id], updated_at, is_deleted, sync_status',
+      inventory: 'id, facility_species_id, facility_id, species_id, updated_at, is_deleted, sync_status',
+      transactions: 'id, tx_code, tx_date, facility_id, species_id, tx_type, status, updated_at, is_deleted, sync_status',
+      violations: 'id, facility_id, decision_number, decision_date, status, updated_at, is_deleted, sync_status',
+      documents: 'id, facility_id, related_id, doc_type, doc_category, drive_file_id, updated_at, is_deleted, sync_status',
+      reports: 'id, template_id, period_label, status, due_date, updated_at, is_deleted, sync_status',
+      report_templates: 'id, template_code, period_type, updated_at, is_deleted, sync_status',
+      field_registry: 'id, [entity_type+key], entity_type, key, group_l1, order, is_system_locked, updated_at, is_deleted, sync_status',
+      audit_logs: 'id, entity_table, entity_id, action, created_at, updated_at, is_deleted, sync_status',
+      data_warnings: 'id, rule_code, category, severity, entity_table, entity_id, status, updated_at, is_deleted, sync_status',
+      sync_metadata: 'id, &key, updated_at, is_deleted, sync_status',
+      locations: 'id, province, commune, village, updated_at, is_deleted, sync_status',
+      management_units: 'id, name, area, updated_at, is_deleted, sync_status',
+      classification_refs: 'id, vietnamese_name, scientific_name, vn_group, cites_appendix, updated_at, is_deleted, sync_status',
+      breeding_purposes: 'id, &code, name, updated_at, is_deleted, sync_status',
+      app_settings: 'id, &key, updated_at, is_deleted, sync_status',
+      import_snapshots: 'id, created_at, updated_at, is_deleted, sync_status',
+      legal_update_batches: 'id, scope, effective_date, status, updated_at, is_deleted, sync_status',
+      legal_documents: 'id, code, domain, effective_date, status, updated_at, is_deleted, sync_status',
+      legal_update_proposals: 'id, doc_code, domain, effective_date, status, updated_at, is_deleted, sync_status',
+      custom_species_overrides: 'id, scientific_name, updated_at, is_deleted, sync_status',
+      pending_uploads: 'id, entity_type, entity_id, facility_id, status, created_at',
+      local_sync_meta: 'id, kind, drive_file_id, local_rel_path, synced_at',
+      offline_preview_cache: 'drive_file_id, last_accessed_at, size_bytes',
+      cites_index_cache: 'id, updated_at'
     });
   }
 }

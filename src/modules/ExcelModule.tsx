@@ -29,6 +29,12 @@ import {
 } from 'lucide-react';
 import { ClassificationSubTab } from './ClassificationSubTab';
 import { computeVnPriorityForDoc, getActiveVnDocCodeFromDb } from '../engines/legalUpdateEngine';
+import {
+  buildSpeciesPlusLookupUrl,
+  classifySpeciesThreeLayers,
+  loadThreeLayerContext,
+  UNVERIFIED_CLASSIFICATION_LABEL
+} from '../engines/citesIndexEngine';
 import { formatDateVN, formatDateForFilename } from '../utils/formatters';
 import { buildStyledWorksheet, writeStyledWorkbook } from '../utils/excelStyleHelper';
 import { AutocompleteInput } from '../components/AutocompleteInput';
@@ -763,6 +769,7 @@ export const ExcelModule: React.FC<Props> = ({ showToast }) => {
         });
       }
 
+      const threeLayerCtx = await loadThreeLayerContext();
       const unitNames = (data?.units || []).map((u) => u.name).filter(Boolean);
       const communeNames = [...new Set((data?.locations || []).map((l) => l.commune).filter(Boolean))].sort();
       const warningsByRow = new Map<number, typeof res.warnings>();
@@ -851,20 +858,40 @@ export const ExcelModule: React.FC<Props> = ({ showToast }) => {
               speciesStatus = 'auto_filled';
             }
           } else {
-            speciesStatus = 'unmatched';
-            issues.push('Chưa khớp loài trong hệ thống — cần chọn loài chuẩn hoặc tự điền phân loại');
-            const firstVn = nVn.split(' ').slice(0, 2).join(' ');
-            const firstSci = nSci.split(' ')[0];
-            candidates = catalog
-              .filter((c) => {
-                const cv = normKey(c.vietnamese_name);
-                const cs = normKey(c.scientific_name);
-                return (
-                  (firstVn.length >= 3 && (cv.includes(firstVn) || firstVn.includes(cv))) ||
-                  (firstSci.length >= 4 && cs.startsWith(firstSci))
-                );
-              })
-              .slice(0, 8);
+            // Check 3-layer engine (Layer 2 Approved CITES Delta > Layer 3 cites_index_compact.json > Custom Overrides)
+            const hit3 = classifySpeciesThreeLayers(
+              { scientific_name: rawSci, vietnamese_name: rawVn },
+              threeLayerCtx
+            );
+            if (hit3.cites_matched) {
+              if (!rawCites) r.cites_classification = hit3.cites_appendix;
+              if (hit3.vn_matched && !rawVnCls) r.vn_classification = hit3.vn_classification;
+              const citesDiff = rawCites && normKey(rawCites) !== normKey(hit3.cites_appendix);
+              if (citesDiff) {
+                speciesStatus = 'class_mismatch';
+                issues.push(`Phụ lục CITES khác chuẩn (${hit3.cites_source_label}: "${hit3.cites_appendix}" · Excel: "${rawCites}")`);
+              } else {
+                speciesStatus = 'auto_filled';
+              }
+            } else {
+              speciesStatus = 'unmatched';
+              if (!rawVnCls) r.vn_classification = UNVERIFIED_CLASSIFICATION_LABEL;
+              issues.push(
+                `${UNVERIFIED_CLASSIFICATION_LABEL} — Chưa khớp ở cả 3 lớp (VN, CITES biến động, Chỉ mục nền CITES). Không tự gán Thông thường.`
+              );
+              const firstVn = nVn.split(' ').slice(0, 2).join(' ');
+              const firstSci = nSci.split(' ')[0];
+              candidates = catalog
+                .filter((c) => {
+                  const cv = normKey(c.vietnamese_name);
+                  const cs = normKey(c.scientific_name);
+                  return (
+                    (firstVn.length >= 3 && (cv.includes(firstVn) || firstVn.includes(cv))) ||
+                    (firstSci.length >= 4 && cs.startsWith(firstSci))
+                  );
+                })
+                .slice(0, 8);
+            }
           }
         }
 
@@ -1966,10 +1993,11 @@ export const ExcelModule: React.FC<Props> = ({ showToast }) => {
                                     </td>
                                     <td className="px-2 py-2">
                                       <select
-                                        value={String(row.vn_classification || 'Thông thường')}
+                                        value={String(row.vn_classification || UNVERIFIED_CLASSIFICATION_LABEL)}
                                         onChange={(e) => updateEditedImportRow(v.rowIdx, { vn_classification: e.target.value })}
                                         className="w-full h-8 rounded border border-slate-300 bg-white px-1.5 text-xs"
                                       >
+                                        <option value={UNVERIFIED_CLASSIFICATION_LABEL}>{UNVERIFIED_CLASSIFICATION_LABEL}</option>
                                         {vnGroupOpts.map((opt) => (
                                           <option key={opt} value={opt}>{opt}</option>
                                         ))}
@@ -2026,7 +2054,14 @@ export const ExcelModule: React.FC<Props> = ({ showToast }) => {
                                           ))}
                                         </select>
                                       ) : (
-                                        <span className="text-[10.5px] text-slate-400 italic">Tự chỉnh trực tiếp</span>
+                                        <a
+                                          href={buildSpeciesPlusLookupUrl(String(row.species_scientific_name || row.species_vietnamese_name || ''))}
+                                          target="_blank"
+                                          rel="noopener noreferrer"
+                                          className="inline-flex items-center gap-1 h-7 px-2 rounded bg-blue-600 hover:bg-blue-700 text-white text-[10.5px] font-semibold"
+                                        >
+                                          Tra Species+
+                                        </a>
                                       )}
                                     </td>
                                   </tr>

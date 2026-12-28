@@ -60,6 +60,7 @@ import {
   reconcileLegalStatesInDb,
   shouldRunScheduledLegalCheck
 } from './engines/legalUpdateEngine';
+import { ensureCitesIndexCached } from './engines/citesIndexEngine';
 import { MODULES, type ModuleId } from './types/navigation';
 import { DashboardModule } from './modules/DashboardModule';
 import { FacilitiesModule } from './modules/FacilitiesModule';
@@ -440,6 +441,12 @@ export const App: React.FC = () => {
       void updateSBestSnapshotIfBetter();
     }
   }, [bootstrapping, liveBadges?.facCount]);
+
+  // Cache compact CITES index (public/data/cites_index_compact.json) into IndexedDB once (only updates when updated_at changes)
+  useEffect(() => {
+    if (bootstrapping) return;
+    void ensureCitesIndexCached();
+  }, [bootstrapping]);
 
   // Auto-check legal_registry.json once per 24h when opening app online
   useEffect(() => {

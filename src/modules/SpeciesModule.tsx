@@ -11,6 +11,9 @@ import {
   CheckCircle2,
   XCircle,
   Lock,
+  ExternalLink,
+  BookmarkPlus,
+  Globe,
   X
 } from 'lucide-react';
 import {
@@ -33,6 +36,18 @@ import {
   matchVnGenusRule,
   usesSeparatePriorityField
 } from '../engines/legalUpdateEngine';
+import {
+  buildSpeciesPlusLookupUrl,
+  classifySpeciesThreeLayers,
+  downloadPreCitesAuditBackupJson,
+  ensureCitesIndexCached,
+  normalizeSciKey,
+  saveCustomSpeciesOverride,
+  scanExistingSpeciesAgainstCitesIndex,
+  UNVERIFIED_CLASSIFICATION_LABEL,
+  type CitesIndexAuditProposal,
+  type ThreeLayerMatchContext
+} from '../engines/citesIndexEngine';
 import { StatusBadge } from '../types/navigation';
 
 interface SpeciesAuditIssue {
@@ -100,23 +115,149 @@ export const SpeciesModule: React.FC<Props> = ({ onOpenLegalUpdates, showToast }
   // Species Audit Modal ("Rà soát loài nuôi")
   const [auditOpen, setAuditOpen] = useState(false);
   const [auditIssues, setAuditIssues] = useState<SpeciesAuditIssue[]>([]);
+  // Human-in-the-loop CITES Compact Index Audit Modal
+  const [citesAuditModal, setCitesAuditModal] = useState<{
+    indexUpdatedAt: string | null;
+    indexCount: number;
+    proposals: CitesIndexAuditProposal[];
+  } | null>(null);
+  const [citesAuditApplying, setCitesAuditApplying] = useState(false);
 
   const data = useLiveQuery(async () => {
-    const [species, refs, facilities, facilitySpecies, inventories, transactions, documents, legalBatches, activeVnDocs, vnGenusRules] =
-      await Promise.all([
-        db.species.filter((s) => !s.is_deleted).toArray(),
-        db.classification_refs.filter((r) => !r.is_deleted).toArray(),
-        db.facilities.filter((f) => !f.is_deleted).toArray(),
-        db.facility_species.filter((fs) => !fs.is_deleted).toArray(),
-        db.inventory.filter((i) => !i.is_deleted).toArray(),
-        db.transactions.filter((t) => !t.is_deleted).toArray(),
-        db.documents.filter((d) => !d.is_deleted).toArray(),
-        db.legal_update_batches.filter((b) => !b.is_deleted).toArray(),
-        db.legal_documents.filter((d) => !d.is_deleted && d.domain === 'VN_APPENDIX' && d.status === 'ACTIVE').toArray(),
-        getSavedVnGenusRules()
-      ]);
-    return { species, refs, facilities, facilitySpecies, inventories, transactions, documents, legalBatches, activeVnDocs, vnGenusRules };
+    const [
+      species,
+      refs,
+      facilities,
+      facilitySpecies,
+      inventories,
+      transactions,
+      documents,
+      legalBatches,
+      activeVnDocs,
+      vnGenusRules,
+      appliedCitesProposals,
+      citesCache,
+      customOverrides
+    ] = await Promise.all([
+      db.species.filter((s) => !s.is_deleted).toArray(),
+      db.classification_refs.filter((r) => !r.is_deleted).toArray(),
+      db.facilities.filter((f) => !f.is_deleted).toArray(),
+      db.facility_species.filter((fs) => !fs.is_deleted).toArray(),
+      db.inventory.filter((i) => !i.is_deleted).toArray(),
+      db.transactions.filter((t) => !t.is_deleted).toArray(),
+      db.documents.filter((d) => !d.is_deleted).toArray(),
+      db.legal_update_batches.filter((b) => !b.is_deleted).toArray(),
+      db.legal_documents.filter((d) => !d.is_deleted && d.domain === 'VN_APPENDIX' && d.status === 'ACTIVE').toArray(),
+      getSavedVnGenusRules(),
+      db.legal_update_proposals.filter((p) => !p.is_deleted && p.domain === 'CITES_APPENDIX' && p.status === 'APPLIED').toArray(),
+      db.cites_index_cache.get('default'),
+      db.custom_species_overrides.filter((o) => !o.is_deleted).toArray()
+    ]);
+    return {
+      species,
+      refs,
+      facilities,
+      facilitySpecies,
+      inventories,
+      transactions,
+      documents,
+      legalBatches,
+      activeVnDocs,
+      vnGenusRules,
+      appliedCitesProposals,
+      citesCache,
+      customOverrides
+    };
   }, []);
+
+  const threeLayerCtx = useMemo<ThreeLayerMatchContext | null>(() => {
+    if (!data) return null;
+    const activeVnCode =
+      [...data.activeVnDocs].sort((a, b) => (b.effective_date || '').localeCompare(a.effective_date || ''))[0]?.code ||
+      '85/2025/TT-BNNMT';
+    const approvedCitesMap = new Map<string, { appendix: string; docCode: string }>();
+    const sorted = [...data.appliedCitesProposals].sort((a, b) =>
+      (a.effective_date || a.updated_at || '').localeCompare(b.effective_date || b.updated_at || '')
+    );
+    for (const prop of sorted) {
+      try {
+        const entries = JSON.parse(prop.changes_json || '[]');
+        if (!Array.isArray(entries)) continue;
+        for (const e of entries) {
+          if (e?.selected === false) continue;
+          const sci = normalizeSciKey(e?.scientific_name_new || e?.scientific_name);
+          const newCites = String(e?.new_cites || '').trim();
+          if (sci && newCites) approvedCitesMap.set(sci, { appendix: newCites, docCode: prop.doc_code });
+        }
+      } catch {
+        // ignore
+      }
+    }
+    return {
+      classificationRefs: data.refs,
+      activeVnDocCode: activeVnCode,
+      approvedCitesMap,
+      citesCompactIndex: data.citesCache?.index || {},
+      customOverrides: data.customOverrides
+    };
+  }, [data]);
+
+  const liveThreeLayerHit = useMemo(() => {
+    if (!threeLayerCtx) return null;
+    if (!form.scientific_name.trim() && !form.vietnamese_name.trim()) return null;
+    return classifySpeciesThreeLayers(
+      { scientific_name: form.scientific_name, vietnamese_name: form.vietnamese_name },
+      threeLayerCtx
+    );
+  }, [threeLayerCtx, form.scientific_name, form.vietnamese_name]);
+
+  const handleOpenCitesIndexAudit = async () => {
+    await ensureCitesIndexCached();
+    const res = await scanExistingSpeciesAgainstCitesIndex();
+    setCitesAuditModal(res);
+  };
+
+  const handleApplyCitesIndexProposals = async () => {
+    if (!citesAuditModal) return;
+    const picked = citesAuditModal.proposals.filter((p) => p.selected);
+    if (!picked.length) {
+      showToast('Chưa chọn loài nào để áp dụng!');
+      return;
+    }
+    if (
+      !window.confirm(
+        `Xác nhận tải bản sao lưu JSON dự phòng và cập nhật Phụ lục CITES cho ${picked.length} loài đã chọn?\n(Tuyệt đối không làm thay đổi cột Phân loại Việt Nam hay tên văn bản VN).`
+      )
+    ) {
+      return;
+    }
+    setCitesAuditApplying(true);
+    try {
+      const backupName = await downloadPreCitesAuditBackupJson();
+      const now = new Date().toISOString();
+      await db.transaction('rw', [db.species], async () => {
+        for (const item of picked) {
+          await db.species.update(item.species.id, {
+            cites_appendix: item.proposed_cites,
+            cites_document_ref: item.source_label,
+            updated_at: now,
+            version: (item.species.version || 1) + 1,
+            sync_status: 'pending'
+          });
+        }
+      });
+      await logAudit(
+        'APPLY_CITES_INDEX_AUDIT',
+        'species',
+        'bulk',
+        `Cập nhật Phụ lục CITES cho ${picked.length} loài từ Chỉ mục nền CITES (đã sao lưu ${backupName})`
+      );
+      setCitesAuditModal(null);
+      showToast(`Đã sao lưu (${backupName}) và cập nhật Phụ lục CITES cho ${picked.length} loài!`);
+    } finally {
+      setCitesAuditApplying(false);
+    }
+  };
 
   // Automatically determine active VN Circular reference (STRICTLY VN branch — NEVER CITES* codes!)
   const { activeCircularLabel, activeCircularEffectiveDate } = useMemo(() => {
@@ -656,6 +797,15 @@ export const SpeciesModule: React.FC<Props> = ({ onOpenLegalUpdates, showToast }
           >
             <ShieldCheck className="w-4 h-4" /> Rà soát loài nuôi
           </button>
+          <button
+            type="button"
+            onClick={() => void handleOpenCitesIndexAudit()}
+            className="h-9 px-3 rounded-lg border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 text-xs font-semibold flex items-center gap-1.5"
+            title="Đối chiếu các loài đang nuôi với Chỉ mục nền CITES (cites_index_compact.json) theo cơ chế duyệt từng dòng"
+          >
+            <Globe className="w-4 h-4" /> Đối chiếu CITES nền
+            {data.citesCache?.entry_count ? ` (${data.citesCache.entry_count.toLocaleString('vi-VN')})` : ''}
+          </button>
           {onOpenLegalUpdates && (
             <button
               type="button"
@@ -904,6 +1054,134 @@ export const SpeciesModule: React.FC<Props> = ({ onOpenLegalUpdates, showToast }
         </div>
       )}
 
+      {/* Human-in-the-loop CITES Compact Index Audit Modal */}
+      {citesAuditModal && (
+        <div className="fixed inset-0 z-[65] bg-black/55 p-3 grid place-items-center overflow-y-auto">
+          <div className="w-full max-w-4xl bg-white rounded-xl shadow-2xl border border-emerald-300 overflow-hidden">
+            <div className="px-4 py-3 bg-emerald-50 border-b border-emerald-200 flex items-center justify-between gap-2">
+              <div>
+                <h3 className="font-semibold text-emerald-950 text-sm flex items-center gap-2">
+                  <Globe className="w-4 h-4 text-emerald-700" />
+                  Đề xuất điều chỉnh Phụ lục CITES từ Chỉ mục nền (Human-in-the-loop)
+                </h3>
+                <p className="text-[11px] text-slate-600">
+                  {citesAuditModal.indexCount > 0
+                    ? `Chỉ mục nền CITES hiện lưu ${citesAuditModal.indexCount.toLocaleString('vi-VN')} loài động vật (cập nhật: ${citesAuditModal.indexUpdatedAt || '—'}) · Chế độ chỉ đọc, tự tạo bản sao lưu JSON trước khi áp dụng.`
+                    : 'Chưa có file public/data/cites_index_compact.json trên máy chủ — hãy chạy GitHub Actions "Cap nhat chi muc nen CITES" để sinh chỉ mục nền.'}
+                </p>
+              </div>
+              <button type="button" onClick={() => setCitesAuditModal(null)}>
+                <X className="w-5 h-5 text-slate-500" />
+              </button>
+            </div>
+            <div className="p-4 max-h-[68vh] overflow-auto">
+              {citesAuditModal.proposals.length === 0 ? (
+                <div className="py-8 text-center text-sm text-emerald-800">
+                  {citesAuditModal.indexCount > 0
+                    ? 'Tất cả loài đang nuôi đều đã khớp Phụ lục CITES với chỉ mục nền, không phát hiện loài bị gán thiếu/nhầm!'
+                    : 'Chưa có dữ liệu chỉ mục nền CITES trong bộ nhớ đệm để đối chiếu.'}
+                </div>
+              ) : (
+                <table className="min-w-full text-xs border-collapse">
+                  <thead>
+                    <tr className="bg-forest-50 border-b border-forest-200 text-forest-900">
+                      <th className="px-2 py-2 text-center w-10">Chọn</th>
+                      <th className="px-2.5 py-2 text-left">Loài đang nuôi</th>
+                      <th className="px-2.5 py-2 text-center">Phân loại VN (giữ nguyên)</th>
+                      <th className="px-2.5 py-2 text-center">CITES hiện tại</th>
+                      <th className="px-2.5 py-2 text-center">Đề xuất CITES mới</th>
+                      <th className="px-2.5 py-2 text-left">Nguồn &amp; Cơ sở ảnh hưởng</th>
+                      <th className="px-2 py-2 text-center">Kiểm chứng</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {citesAuditModal.proposals.map((item, idx) => (
+                      <tr key={item.species.id} className="border-b border-forest-100 hover:bg-forest-50/40">
+                        <td className="px-2 py-2 text-center">
+                          <input
+                            type="checkbox"
+                            checked={item.selected}
+                            onChange={(e) =>
+                              setCitesAuditModal((prev) =>
+                                prev
+                                  ? {
+                                      ...prev,
+                                      proposals: prev.proposals.map((p, i) =>
+                                        i === idx ? { ...p, selected: e.target.checked } : p
+                                      )
+                                    }
+                                  : null
+                              )
+                            }
+                            className="accent-emerald-700 w-4 h-4"
+                          />
+                        </td>
+                        <td className="px-2.5 py-2">
+                          <div className="font-semibold text-forest-900">{item.species.vietnamese_name || '(Chưa có tên Việt)'}</div>
+                          <div className="italic text-slate-500">{item.species.scientific_name}</div>
+                        </td>
+                        <td className="px-2.5 py-2 text-center">
+                          <StatusBadge value={item.current_vn || '—'} />
+                        </td>
+                        <td className="px-2.5 py-2 text-center font-semibold text-slate-600">{item.current_cites}</td>
+                        <td className="px-2.5 py-2 text-center">
+                          <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-300 font-bold">
+                            Phụ lục {item.proposed_cites}
+                            {item.cites_country_code ? ` (${item.cites_country_code})` : ''}
+                          </span>
+                        </td>
+                        <td className="px-2.5 py-2 space-y-0.5">
+                          <div className="text-emerald-800 font-medium">{item.source_label}</div>
+                          <div className="text-[11px] text-slate-500">
+                            {item.affected_facilities.length > 0
+                              ? `${item.affected_facilities.length} cơ sở đang nuôi: ${item.affected_facilities.slice(0, 3).join(', ')}${item.affected_facilities.length > 3 ? '...' : ''}`
+                              : 'Chưa có tồn kho tại cơ sở'}
+                          </div>
+                        </td>
+                        <td className="px-2 py-2 text-center">
+                          <a
+                            href={buildSpeciesPlusLookupUrl(item.species.scientific_name)}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded border border-blue-200 bg-blue-50 hover:bg-blue-100 text-blue-800 text-[11px] font-medium"
+                          >
+                            <ExternalLink className="w-3 h-3" /> Species+
+                          </a>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </div>
+            <div className="px-4 py-3 bg-forest-50 border-t border-forest-200 flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs text-slate-600">
+                Đã chọn <b>{citesAuditModal.proposals.filter((p) => p.selected).length}/{citesAuditModal.proposals.length}</b> dòng đề xuất
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setCitesAuditModal(null)}
+                  className="h-9 px-3 rounded-lg border border-slate-300 bg-white text-xs font-medium"
+                >
+                  Đóng
+                </button>
+                {citesAuditModal.proposals.length > 0 && (
+                  <button
+                    type="button"
+                    disabled={citesAuditApplying || citesAuditModal.proposals.every((p) => !p.selected)}
+                    onClick={() => void handleApplyCitesIndexProposals()}
+                    className="h-9 px-4 rounded-lg bg-emerald-700 hover:bg-emerald-800 disabled:opacity-40 text-white text-xs font-semibold"
+                  >
+                    {citesAuditApplying ? 'Đang sao lưu & áp dụng...' : 'Sao lưu JSON & Áp dụng các dòng đã chọn'}
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Delete Lock Detail Modal */}
       {deleteBlockInfo && (
         <div className="fixed inset-0 z-[60] bg-black/50 p-3 grid place-items-center">
@@ -1055,6 +1333,87 @@ export const SpeciesModule: React.FC<Props> = ({ onOpenLegalUpdates, showToast }
                   </div>
                 );
               })()}
+
+              {/* 3-Layer CITES / VN Lookup Result + Block False Fallback to "Thông thường" */}
+              {liveThreeLayerHit && form.scientific_name.trim().length >= 3 && (
+                liveThreeLayerHit.is_unverified ? (
+                  <div className="p-3 rounded-lg bg-amber-50 border border-amber-300 text-amber-950 space-y-2">
+                    <div className="font-semibold flex items-center gap-1.5">
+                      <AlertCircle className="w-4 h-4 text-amber-700 shrink-0" />
+                      {UNVERIFIED_CLASSIFICATION_LABEL}
+                    </div>
+                    <p className="text-[11px] leading-relaxed">
+                      Loài <i>{form.scientific_name}</i> chưa khớp ở cả 3 lớp (Danh mục VN, Biến động CITES đã duyệt, Chỉ mục nền CITES). Hệ thống <b>không tự gán về Thông thường</b> — vui lòng đối chiếu Species+ hoặc tự chọn phân loại và lưu vào danh sách ngoại lệ riêng.
+                    </p>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <a
+                        href={liveThreeLayerHit.species_plus_url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="h-7 px-2.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-semibold inline-flex items-center gap-1"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5" /> Tra cứu trên Species+
+                      </a>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await saveCustomSpeciesOverride({
+                            scientific_name: form.scientific_name,
+                            vietnamese_name: form.vietnamese_name,
+                            vn_classification: form.vn_classification,
+                            cites_appendix: form.cites_appendix
+                          });
+                          showToast(`Đã lưu phân loại tay cho "${form.scientific_name}" vào danh sách ngoại lệ (tự đồng bộ Drive)!`);
+                        }}
+                        className="h-7 px-2.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-[11px] font-semibold inline-flex items-center gap-1"
+                      >
+                        <BookmarkPlus className="w-3.5 h-3.5" /> Lưu vào ngoại lệ (đồng bộ Drive)
+                      </button>
+                    </div>
+                  </div>
+                ) : liveThreeLayerHit.cites_matched &&
+                  (liveThreeLayerHit.cites_source_layer === 'layer2_approved_delta' ||
+                    liveThreeLayerHit.cites_source_layer === 'layer3_compact_index' ||
+                    liveThreeLayerHit.cites_source_layer === 'override') ? (
+                  <div className="p-2.5 rounded-lg bg-sky-50 border border-sky-300 text-sky-950 flex flex-wrap items-center justify-between gap-2">
+                    <div className="space-y-0.5">
+                      <div className="font-semibold flex items-center gap-1.5">
+                        <Globe className="w-3.5 h-3.5 text-sky-700" />
+                        Nhận diện 3 lớp: {liveThreeLayerHit.cites_source_label}
+                      </div>
+                      <div className="text-[11px]">
+                        Phụ lục CITES: <b>{liveThreeLayerHit.cites_appendix}</b>
+                        {liveThreeLayerHit.cites_country_code ? ` (Quốc gia: ${liveThreeLayerHit.cites_country_code})` : ''}
+                        {!liveThreeLayerHit.vn_matched && ' · Không thuộc Danh mục VN (giữ tách bạch nhánh VN)'}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setForm((prev) => ({
+                            ...prev,
+                            cites_appendix: liveThreeLayerHit.cites_appendix,
+                            ...(liveThreeLayerHit.vn_matched ? { vn_classification: liveThreeLayerHit.vn_classification } : {})
+                          }))
+                        }
+                        className="h-7 px-2.5 rounded bg-sky-700 hover:bg-sky-800 text-white font-semibold"
+                      >
+                        Áp dụng CITES {liveThreeLayerHit.cites_appendix}
+                      </button>
+                      <a
+                        href={liveThreeLayerHit.species_plus_url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="h-7 px-2 rounded border border-sky-300 bg-white text-sky-800 inline-flex items-center gap-1"
+                        title="Mở Species+ kiểm chứng"
+                      >
+                        <ExternalLink className="w-3 h-3" /> Species+
+                      </a>
+                    </div>
+                  </div>
+                ) : null
+              )}
 
               {/* Import exception lightweight note for Ophiophagus hannah / Pavo muticus */}
               {isImportExceptionSpecies(form.scientific_name) && (

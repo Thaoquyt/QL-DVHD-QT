@@ -1,0 +1,39 @@
+name: Cap nhat chi muc nen CITES (cites_index_compact.json)
+
+on:
+  schedule:
+    # Chay tu dong luc 02:00 UTC ngay 01 hang thang
+    - cron: '0 2 1 * *'
+  workflow_dispatch: # Cho phep bam nut "Run workflow" chay tay ngay
+
+permissions:
+  contents: write
+
+jobs:
+  build-cites-index:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Tai ma nguon kho luu tru
+        uses: actions/checkout@v4
+
+      - name: Thiet lap Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Chay kich ban tao chi muc nen CITES
+        env:
+          SPECIESPLUS_TOKEN: ${{ secrets.SPECIESPLUS_TOKEN }}
+        run: node scripts/build-cites-index.mjs
+
+      - name: Chi commit va push public/data/cites_index_compact.json neu co thay doi
+        run: |
+          git config --local user.name "QL-DVHD CITES Index Bot"
+          git config --local user.email "bot@ql-dvhd.local"
+          git add public/data/cites_index_compact.json
+          if git diff --staged --quiet; then
+            echo "Khong co thay doi moi trong cites_index_compact.json."
+          else
+            git commit -m "chore(cites): cap nhat chi muc nen cites_index_compact.json ($(date +'%d/%m/%Y'))"
+            git push
+          fi
