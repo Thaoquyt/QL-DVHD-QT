@@ -4,8 +4,10 @@ import path from 'node:path';
 const OUT_PATH = path.resolve('public/data/cites_index_compact.json');
 const API_BASE = 'https://api.speciesplus.net/api/v1/taxon_concepts';
 const PER_PAGE = 500;
-const MAX_PAGES = 160; // Safe upper bound (~80,000 concepts)
-const DELAY_MS = 280;
+const MAX_PAGES = 160; // Safe upper bound
+const DELAY_MS = 700;
+const MAX_RETRIES = 5;
+const BACKOFF_SECONDS = [15, 30, 60, 60, 60];
 
 const VALID_CITES_RE = /^(I|II|III|NC)(\/(I|II|III|NC))*$/i;
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -29,6 +31,54 @@ function extractAppendixIIIisoCountries(concept) {
   return [...isoSet].sort();
 }
 
+async function fetchPageWithRetry(url, token, page) {
+  for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
+    try {
+      const res = await fetch(url, {
+        headers: {
+          'X-Authentication-Token': token,
+          'User-Agent': 'QL-DVHD-CITES-Index-Builder/1.0',
+          Accept: 'application/json'
+        }
+      });
+
+      if (res.ok) {
+        return await res.json();
+      }
+
+      const isRetryable = res.status === 429 || (res.status >= 500 && res.status <= 599);
+      const errBody = await res.text().catch(() => '');
+
+      if (isRetryable && attempt < MAX_RETRIES) {
+        const retryAfterRaw = res.headers.get('retry-after');
+        const retryAfterSec = retryAfterRaw ? Number.parseInt(retryAfterRaw, 10) : NaN;
+        const waitSec =
+          Number.isFinite(retryAfterSec) && retryAfterSec > 0
+            ? retryAfterSec
+            : BACKOFF_SECONDS[Math.min(attempt, BACKOFF_SECONDS.length - 1)];
+        console.warn(
+          `Trang ${page}: gap HTTP ${res.status} — cho ${waitSec}s roi thu lai (${attempt + 1}/${MAX_RETRIES})...`
+        );
+        await sleep(waitSec * 1000);
+        continue;
+      }
+
+      throw new Error(`Species+ API HTTP ${res.status} tai trang ${page}: ${errBody}`);
+    } catch (err) {
+      if (attempt < MAX_RETRIES && !String(err?.message || '').startsWith('Species+ API HTTP')) {
+        const waitSec = BACKOFF_SECONDS[Math.min(attempt, BACKOFF_SECONDS.length - 1)];
+        console.warn(
+          `Trang ${page}: loi ket noi (${err.message}) — cho ${waitSec}s roi thu lai (${attempt + 1}/${MAX_RETRIES})...`
+        );
+        await sleep(waitSec * 1000);
+        continue;
+      }
+      throw err;
+    }
+  }
+  throw new Error(`Species+ API that bai sau ${MAX_RETRIES} lan thu lai tai trang ${page}`);
+}
+
 async function main() {
   const token = String(process.env.SPECIESPLUS_TOKEN || '').trim();
   if (!token) {
@@ -39,28 +89,25 @@ async function main() {
   const index = {};
   let totalScanned = 0;
   let totalAnimalsMatched = 0;
+  let totalPagesEst = null;
 
   for (let page = 1; page <= MAX_PAGES; page++) {
     const params = new URLSearchParams({
       taxonomy: 'CITES',
+      name: 'Animalia',
+      with_descendants: 'true',
+      language: 'EN',
       per_page: String(PER_PAGE),
       page: String(page)
     });
     const url = `${API_BASE}?${params.toString()}`;
-    const res = await fetch(url, {
-      headers: {
-        'X-Authentication-Token': token,
-        'User-Agent': 'QL-DVHD-CITES-Index-Builder/1.0',
-        Accept: 'application/json'
-      }
-    });
+    const payload = await fetchPageWithRetry(url, token, page);
 
-    if (!res.ok) {
-      const errBody = await res.text().catch(() => '');
-      throw new Error(`Species+ API HTTP ${res.status} tai trang ${page}: ${errBody}`);
+    const totalEntries = Number(payload?.pagination?.total_entries);
+    if (Number.isFinite(totalEntries) && totalEntries > 0) {
+      totalPagesEst = Math.ceil(totalEntries / PER_PAGE);
     }
 
-    const payload = await res.json();
     const concepts = Array.isArray(payload?.taxon_concepts)
       ? payload.taxon_concepts
       : Array.isArray(payload)
@@ -73,7 +120,7 @@ async function main() {
     for (const tc of concepts) {
       if (tc?.active !== true) continue;
       const kingdom = String(tc?.higher_taxa?.kingdom || '').trim().toLowerCase();
-      if (kingdom !== 'animalia') continue;
+      if (kingdom && kingdom !== 'animalia') continue;
 
       const rawListing = String(tc?.cites_listing || '').trim().toUpperCase();
       if (!rawListing || rawListing === 'NC' || !VALID_CITES_RE.test(rawListing)) continue;
@@ -96,8 +143,10 @@ async function main() {
       index[fullName] = entry;
     }
 
-    console.log(`Trang ${page}: doc ${concepts.length} ban ghi · tong dong vat CITES hien tai: ${totalAnimalsMatched}`);
-    if (concepts.length < PER_PAGE) break;
+    console.log(
+      `Trang ${page}/${totalPagesEst ?? '?'} — đã gom ${totalAnimalsMatched} loài`
+    );
+    if (concepts.length < PER_PAGE || (totalPagesEst && page >= totalPagesEst)) break;
     await sleep(DELAY_MS);
   }
 
@@ -116,7 +165,7 @@ async function main() {
   fs.mkdirSync(path.dirname(OUT_PATH), { recursive: true });
   fs.writeFileSync(OUT_PATH, JSON.stringify(output, null, 2) + '\n', 'utf8');
   console.log(
-    `Hoan tat! Da quet ${totalScanned} taxon_concepts -> xuat ${Object.keys(sortedIndex).length} dong vat CITES vao ${OUT_PATH}`
+    `Hoan tat! Da quet ${totalScanned} taxon_concepts (Animalia) -> xuat ${Object.keys(sortedIndex).length} dong vat CITES vao ${OUT_PATH}`
   );
 }
 
