@@ -60,6 +60,14 @@ export const Mau40PreviewEditor: React.FC<Props> = ({ units, showToast }) => {
   });
   const testWord13Active = testWord13Status !== 'reverted';
 
+  // *Test v3 (Mẫu 40 & Mẫu 41): Bảng 1.1 thu gọn Ghi chú & Mục đích nuôi (Mã CITES 2 dòng, Mã cơ sở 1 dòng), Ngày cấp từ CITES BTĐDSH, Bảng 1.2 cỡ 11 & căn giữa Ghi chú, 1 cơ sở không tách qua 2 trang
+  const [testV3Status, setTestV3Status] = useState<'pending' | 'accepted' | 'reverted'>(() => {
+    const saved = localStorage.getItem('report_test_v3_status');
+    if (saved === 'accepted' || saved === 'reverted') return saved;
+    return 'pending';
+  });
+  const testV3Active = testV3Status !== 'reverted';
+
   const loadFromDb = async (
     targetUnitId = unitId,
     targetDate = reportDate,
@@ -74,6 +82,7 @@ export const Mau40PreviewEditor: React.FC<Props> = ({ units, showToast }) => {
         signerRole: targetRole
       });
       fresh.pending_patch_enabled = patchStatus !== 'reverted';
+      fresh.test_v3_enabled = testV3Active;
       setDraft(fresh);
       setIsDirty(false);
       if (!silent) {
@@ -225,7 +234,7 @@ export const Mau40PreviewEditor: React.FC<Props> = ({ units, showToast }) => {
         .replace(/[^a-zA-Z0-9\u00C0-\u1EF9]+/g, '_')
         .slice(0, 35);
       const fileName = `Bao_cao_Mau_so_40_${safeUnit}_${formatDateForFilename()}.xlsx`;
-      await exportMau40ReportExcel(draft, fileName);
+      await exportMau40ReportExcel({ ...draft, test_v3_enabled: testV3Active }, fileName);
       await logAudit(
         'EXPORT_MAU_40',
         'reports',
@@ -252,7 +261,7 @@ export const Mau40PreviewEditor: React.FC<Props> = ({ units, showToast }) => {
         .replace(/[^a-zA-Z0-9]+/g, '_')
         .slice(0, 35);
       const fname = `Bao_cao_Mau_40_${unitSlug}_${formatDateForFilename()}.docx`;
-      await exportMau40Word(draft, fname, { testWord13AndT12: testWord13Active });
+      await exportMau40Word(draft, fname, { testWord13AndT12: testWord13Active, testV3: testV3Active });
       await logAudit(
         'EXPORT_MAU_40_WORD',
         'reports',
@@ -341,7 +350,7 @@ export const Mau40PreviewEditor: React.FC<Props> = ({ units, showToast }) => {
           </div>
 
           <div>
-            <label className="block font-medium text-slate-700 mb-1">Ngày báo cáo (dd/mm/yyyy)</label>
+            <label className="block font-medium text-slate-700 mb-1">Ngày báo cáo</label>
             <DateInputVN
               value={reportDate}
               onChange={handleDateChange}
@@ -457,6 +466,40 @@ export const Mau40PreviewEditor: React.FC<Props> = ({ units, showToast }) => {
                   setTestWord13Status('reverted');
                   localStorage.setItem('mau40_test_word13_status', 'reverted');
                   showToast('Đã chọn Không — quay lại định dạng Word Mẫu 40 trước khi *Test!');
+                }}
+                className="h-8 px-3 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 font-semibold inline-flex items-center gap-1"
+              >
+                <Undo2 className="w-3.5 h-3.5" /> Không
+              </button>
+            </div>
+          </div>
+        )}
+        {/* *Test v3 Banner: Chấp nhận / Không */}
+        {testV3Status === 'pending' && (
+          <div className="pt-2.5 border-t border-emerald-200/80 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="text-blue-950 bg-blue-50 border border-blue-300 rounded-lg px-2.5 py-1.5 flex-1 min-w-[260px]">
+              <b>*Test (Mẫu 40 — Excel &amp; Word):</b> Bảng 1.1 thu gọn <i>Ghi chú</i> &amp; <i>Mục đích nuôi</i> để <i>Mã số/ GCN BTĐDSH</i> gọn 2 dòng &amp; <i>Mã số cơ sở</i> không ngắt dòng, lấy đúng <i>Ngày cấp</i> từ CITES BTĐDSH; Bảng 1.2 toàn bộ <b>cỡ chữ 11</b> &amp; cột <i>Ghi chú</i> căn giữa; chống tách 1 cơ sở qua 2 trang.
+            </div>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setTestV3Status('accepted');
+                  localStorage.setItem('report_test_v3_status', 'accepted');
+                  updateDraft({ test_v3_enabled: true });
+                  showToast('Đã Chấp nhận áp dụng chính thức bản *Test Mẫu 40 & Mẫu 41!');
+                }}
+                className="h-8 px-3 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white font-semibold inline-flex items-center gap-1"
+              >
+                <Check className="w-3.5 h-3.5" /> Chấp nhận
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setTestV3Status('reverted');
+                  localStorage.setItem('report_test_v3_status', 'reverted');
+                  updateDraft({ test_v3_enabled: false });
+                  showToast('Đã chọn Không — quay lại định dạng trước khi *Test!');
                 }}
                 className="h-8 px-3 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 font-semibold inline-flex items-center gap-1"
               >

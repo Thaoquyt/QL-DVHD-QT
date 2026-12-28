@@ -101,7 +101,7 @@ export function StatusBadge({ value }: { value: string }) {
   let cls = 'bg-slate-100 text-slate-700';
   if (['Đang hoạt động', 'Hoạt động', 'Hiện hành', 'Còn hiệu lực', 'Có mã', 'Đã xử lý', 'Đã chấp hành', 'Đang áp dụng', 'Đã nộp'].includes(v)) {
     cls = 'bg-forest-100 text-forest-800 border border-forest-200';
-  } else if (['Chưa có mã', 'Tạm ngừng hoạt động', 'Đang xử lý', 'Nháp', 'Đã tổng hợp'].includes(v)) {
+  } else if (['Chưa có mã', 'Chưa cấp', 'Tạm ngừng hoạt động', 'Đang xử lý', 'Nháp', 'Đã tổng hợp'].includes(v)) {
     cls = 'bg-amber-100 text-amber-800 border border-amber-200';
   } else if (['Đã thu hồi', 'Thu hồi mã', 'Đã xử phạt', 'Chưa chấp hành', 'Hết hiệu lực'].includes(v)) {
     cls = 'bg-red-100 text-red-700 border border-red-200';

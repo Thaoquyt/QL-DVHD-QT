@@ -97,6 +97,101 @@ export function todayVN(): string {
 }
 
 /**
+ * Placeholder code detector: strings like "Chưa có mã", "Chưa cấp", "Đang chờ", "Không", "N/A", "-", "."
+ * MUST be treated as EMPTY (not a real facility/CITES code) across grouping, display, and reports.
+ */
+const PLACEHOLDER_CODE_SET = new Set([
+  'chua co',
+  'chua co ma',
+  'chua cap',
+  'chua cap ma',
+  'chua duoc cap',
+  'chua duoc cap ma',
+  'dang cap',
+  'dang cho',
+  'dang cho cap',
+  'cho cap',
+  'cho cap ma',
+  'khong',
+  'khong co',
+  'khong co ma',
+  'khong ap dung',
+  'n/a',
+  'na',
+  'none',
+  'null',
+  'nil',
+  '-',
+  '--',
+  '—',
+  '.',
+  '..',
+  '...'
+]);
+
+export function isPlaceholderCode(value?: string | null): boolean {
+  const raw = String(value ?? '')
+    .normalize('NFC')
+    .replace(/[\u00A0\u200B\u200C\u200D\uFEFF]/g, ' ')
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!raw) return true;
+  if (/^[\s.,;:\-–—_/\\|()[\]]+$/.test(raw)) return true;
+  const ascii = raw
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[đĐ]/g, 'd')
+    .toLowerCase()
+    .replace(/^[.,;:\-–—_/\\|()[\]]+|[.,;:\-–—_/\\|()[\]]+$/g, '')
+    .trim();
+  return !ascii || PLACEHOLDER_CODE_SET.has(ascii);
+}
+
+export function sanitizeFacilityCode(value?: string | null): string {
+  const s = String(value ?? '')
+    .normalize('NFC')
+    .replace(/[\u00A0\u200B\u200C\u200D\uFEFF]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return isPlaceholderCode(s) ? '' : s;
+}
+
+/**
+ * Normalize Vietnamese province/city name prefixes ("TP. Hải Phòng", "Thành phố Hải Phòng", "Tỉnh ...")
+ * so Excel imports match the location tree without dropping values.
+ */
+export function normalizeProvinceName(raw?: string | null, knownProvinces?: string[]): string {
+  const cleaned = String(raw ?? '')
+    .normalize('NFC')
+    .replace(/[\u00A0\u200B\u200C\u200D\uFEFF]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned) return '';
+
+  const stripPrefix = (s: string) =>
+    s
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[đĐ]/g, 'd')
+      .toLowerCase()
+      .replace(/^(thanh\s*pho|tp\.?|tinh)\s+/i, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+  const targetCore = stripPrefix(cleaned);
+  if (knownProvinces && knownProvinces.length > 0) {
+    const exact = knownProvinces.find(
+      (p) => p.normalize('NFC').trim().toLowerCase() === cleaned.toLowerCase()
+    );
+    if (exact) return exact;
+    const byCore = knownProvinces.find((p) => stripPrefix(p) === targetCore);
+    if (byCore) return byCore;
+  }
+  return cleaned;
+}
+
+/**
  * Universal revoked-code rule (applies app-wide):
  * Facilities whose breeding code or CITES code was revoked (and not yet re-issued a new code)
  * are NOT counted as having an active breeding code or CITES code.
@@ -113,17 +208,80 @@ export function isCodeRevokedStatus(status?: string | null): boolean {
 }
 
 export function hasActiveFacilityCode(f: { facility_code?: string | null; code_status?: string | null }): boolean {
-  return Boolean(f.facility_code?.trim()) && !isCodeRevokedStatus(f.code_status);
+  return Boolean(sanitizeFacilityCode(f.facility_code)) && !isCodeRevokedStatus(f.code_status);
 }
 
 export function hasActiveCitesCode(f: { cites_code?: string | null; cites_code_status?: string | null }): boolean {
-  return Boolean(f.cites_code?.trim()) && !isCodeRevokedStatus(f.cites_code_status);
+  return Boolean(sanitizeFacilityCode(f.cites_code)) && !isCodeRevokedStatus(f.cites_code_status);
 }
 
 export function getEffectiveFacilityCode(f: { facility_code?: string | null; code_status?: string | null }): string {
-  return hasActiveFacilityCode(f) ? String(f.facility_code).trim() : '';
+  return hasActiveFacilityCode(f) ? sanitizeFacilityCode(f.facility_code) : '';
 }
 
 export function getEffectiveCitesCode(f: { cites_code?: string | null; cites_code_status?: string | null }): string {
-  return hasActiveCitesCode(f) ? String(f.cites_code).trim() : '';
+  return hasActiveCitesCode(f) ? sanitizeFacilityCode(f.cites_code) : '';
+}
+
+/**
+ * Returns true if a species belongs to a regulated VN legal group (non-empty, not "Thông thường",
+ * not "Chưa xác định...") OR belongs to any CITES Appendix (I, II, III, I/II...).
+ */
+export function isProtectedVnOrCitesSpecies(sp?: {
+  vn_classification?: string | null;
+  cites_appendix?: string | null;
+} | null): boolean {
+  if (!sp) return false;
+  const vnRaw = String(sp.vn_classification || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[đĐ]/g, 'd')
+    .toLowerCase()
+    .trim();
+  const hasProtectedVn =
+    Boolean(vnRaw) &&
+    vnRaw !== 'thong thuong' &&
+    !vnRaw.includes('chua xac dinh') &&
+    !vnRaw.includes('khong thuoc') &&
+    vnRaw !== 'khong' &&
+    vnRaw !== '-';
+
+  const citesRaw = String(sp.cites_appendix || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[đĐ]/g, 'd')
+    .toLowerCase()
+    .trim();
+  const hasCites =
+    Boolean(citesRaw) &&
+    citesRaw !== 'khong' &&
+    citesRaw !== 'none' &&
+    citesRaw !== 'nc' &&
+    citesRaw !== '-' &&
+    !citesRaw.includes('chua xac dinh');
+
+  return hasProtectedVn || hasCites;
+}
+
+/**
+ * Rule #5 — Unified "Tình trạng Mã số nuôi, trồng" display rule:
+ * - Has valid active code -> existing status (default "Hiện hành").
+ * - Revoked -> "Đã thu hồi".
+ * - No valid code:
+ *     + Has >= 1 protected VN or CITES species -> "Chưa cấp".
+ *     + Only "Thông thường" (non-CITES) or unverified/no species -> "" (blank).
+ */
+export function computeFacilityCodeStatusLabel(
+  f: { facility_code?: string | null; code_status?: string | null },
+  facilitySpeciesList: Array<{ vn_classification?: string | null; cites_appendix?: string | null }>
+): string {
+  if (hasActiveFacilityCode(f)) {
+    const st = String(f.code_status || '').trim();
+    return st && !isPlaceholderCode(st) ? st : 'Hiện hành';
+  }
+  if (isCodeRevokedStatus(f.code_status)) {
+    return 'Đã thu hồi';
+  }
+  const requiresCode = facilitySpeciesList.some((sp) => isProtectedVnOrCitesSpecies(sp));
+  return requiresCode ? 'Chưa cấp' : '';
 }

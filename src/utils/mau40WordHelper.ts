@@ -47,6 +47,7 @@ function cell(
     rowSpan?: number;
     verticalMerge?: (typeof VerticalMergeType)[keyof typeof VerticalMergeType];
     widthPct?: number;
+    keepNext?: boolean;
   } = {}
 ): TableCell {
   return new TableCell({
@@ -60,6 +61,7 @@ function cell(
     children: [
       new Paragraph({
         alignment: opts.align ?? AlignmentType.CENTER,
+        keepNext: Boolean(opts.keepNext),
         spacing: { before: 0, after: 0 },
         children: [
           new TextRun({
@@ -98,6 +100,8 @@ function toRoman(n: number): string {
 export interface Mau40WordOptions {
   /** *Test: cỡ chữ 13 cho mọi chữ ngoài bảng & Nơi nhận + Biểu 1.2 Ghi chú dòng Tổng 1 hàng */
   testWord13AndT12?: boolean;
+  /** *Test v3: Thu gọn Ghi chú & Mục đích nuôi (Bảng 1.1), Bảng 1.2 cỡ 11 & căn giữa Ghi chú, không tách cơ sở qua 2 trang */
+  testV3?: boolean;
 }
 
 /**
@@ -110,6 +114,7 @@ export async function exportMau40Word(
   options: Mau40WordOptions = {}
 ): Promise<void> {
   const testOn = Boolean(options.testWord13AndT12);
+  const testV3On = options.testV3 ?? (draft.test_v3_enabled !== false);
   const hdrSize = testOn ? 26 : 22; // 13pt vs 11pt
   const titleSize = testOn ? 26 : 28; // 13pt vs 14pt
   const subSize = testOn ? 26 : 24; // 13pt vs 12pt
@@ -206,6 +211,13 @@ export async function exportMau40Word(
   });
 
   // Build Table 1.1 — EXACT 3-tier header matching Excel Mẫu 40 (cols 12 & 13 share parent header "Cơ sở được Ban Thư ký CITES cấp mã số, cơ sở BTĐDSH")
+  // *Test v3: tighten Mục đích nuôi (5.5%) & Ghi chú (5.5%) to widen Mã số cơ sở nuôi, trồng (9.5%, no wrap) & Mã số/GCN BTĐDSH (10%, 2 lines)
+  const wCol11 = testV3On ? 9.5 : 7;
+  const wCol12 = testV3On ? 10 : 8.5;
+  const wCol13 = testV3On ? 6.5 : 7.5;
+  const wCol14 = testV3On ? 5.5 : 7;
+  const wCol15 = testV3On ? 5.5 : 7;
+
   const t11Rows: TableRow[] = [
     new TableRow({
       tableHeader: true,
@@ -217,10 +229,10 @@ export async function exportMau40Word(
         cell('Tổng', { bold: true, rowSpan: 3, widthPct: 6 }),
         cell('Bố mẹ', { bold: true, colSpan: 2, widthPct: 8 }),
         cell('Các cá thể khác', { bold: true, colSpan: 3, widthPct: 14 }),
-        cell('Mã số cơ sở nuôi, trồng (1)', { bold: true, rowSpan: 3, widthPct: 7 }),
-        cell('Cơ sở được Ban Thư ký CITES cấp mã số, cơ sở BTĐDSH', { bold: true, colSpan: 2, rowSpan: 2, widthPct: 16 }),
-        cell('Mục đích nuôi (2)', { bold: true, rowSpan: 3, widthPct: 7 }),
-        cell('Ghi chú', { bold: true, rowSpan: 3, widthPct: 7 })
+        cell('Mã số cơ sở nuôi, trồng (1)', { bold: true, rowSpan: 3, widthPct: wCol11 }),
+        cell('Cơ sở được Ban Thư ký CITES cấp mã số, cơ sở BTĐDSH', { bold: true, colSpan: 2, rowSpan: 2, widthPct: wCol12 + wCol13 }),
+        cell('Mục đích nuôi (2)', { bold: true, rowSpan: 3, widthPct: wCol14 }),
+        cell('Ghi chú', { bold: true, rowSpan: 3, widthPct: wCol15 })
       ]
     }),
     new TableRow({
@@ -240,8 +252,8 @@ export async function exportMau40Word(
       tableHeader: true,
       cantSplit: true,
       children: [
-        cell('Mã số/ GCN cơ sở BTĐDSH số', { bold: true, widthPct: 8.5 }),
-        cell('Ngày cấp', { bold: true, widthPct: 7.5 })
+        cell('Mã số/ GCN cơ sở BTĐDSH số', { bold: true, widthPct: wCol12 }),
+        cell('Ngày cấp', { bold: true, widthPct: wCol13 })
       ]
     }),
     new TableRow({
@@ -323,25 +335,26 @@ export async function exportMau40Word(
               (Number(r.k_cai) || 0) +
               (Number(r.k_cxd) || 0);
             const hasAnyNum = [bmD, bmC, r.k_duc, r.k_cai, r.k_cxd].some((x) => String(x || '').trim() !== '');
+            const keepWithNext = testV3On && isMulti && idx < facRows.length - 1;
             t11Rows.push(
               new TableRow({
                 cantSplit: true,
                 children: [
-                  cell(idx === 0 ? String(facStt) : '', { verticalMerge: vMerge }),
-                  cell(idx === 0 ? first.owner_and_address : '', { align: AlignmentType.LEFT, verticalMerge: vMerge }),
-                  cell(r.vietnamese_name, { align: AlignmentType.LEFT }),
-                  cell(r.scientific_name, { italic: true, align: AlignmentType.LEFT }),
-                  cell(hasAnyNum ? sum.toLocaleString('vi-VN') : '', { bold: true }),
-                  cell(bmD),
-                  cell(bmC),
-                  cell(r.k_duc),
-                  cell(r.k_cai),
-                  cell(r.k_cxd),
-                  cell(idx === 0 ? first.facility_code : '', { verticalMerge: vMerge }),
-                  cell(idx === 0 ? first.cites_code : '', { verticalMerge: vMerge }),
-                  cell(idx === 0 ? first.issue_date : '', { verticalMerge: vMerge }),
-                  cell(r.purpose_symbol),
-                  cell(idx === 0 ? first.note : '', { align: AlignmentType.LEFT, verticalMerge: vMerge })
+                  cell(idx === 0 ? String(facStt) : '', { verticalMerge: vMerge, keepNext: keepWithNext }),
+                  cell(idx === 0 ? first.owner_and_address : '', { align: AlignmentType.LEFT, verticalMerge: vMerge, keepNext: keepWithNext }),
+                  cell(r.vietnamese_name, { align: AlignmentType.LEFT, keepNext: keepWithNext }),
+                  cell(r.scientific_name, { italic: true, align: AlignmentType.LEFT, keepNext: keepWithNext }),
+                  cell(hasAnyNum ? sum.toLocaleString('vi-VN') : '', { bold: true, keepNext: keepWithNext }),
+                  cell(bmD, { keepNext: keepWithNext }),
+                  cell(bmC, { keepNext: keepWithNext }),
+                  cell(r.k_duc, { keepNext: keepWithNext }),
+                  cell(r.k_cai, { keepNext: keepWithNext }),
+                  cell(r.k_cxd, { keepNext: keepWithNext }),
+                  cell(idx === 0 ? first.facility_code : '', { verticalMerge: vMerge, keepNext: keepWithNext }),
+                  cell(idx === 0 ? first.cites_code : '', { verticalMerge: vMerge, keepNext: keepWithNext }),
+                  cell(idx === 0 ? first.issue_date : '', { verticalMerge: vMerge, keepNext: keepWithNext }),
+                  cell(r.purpose_symbol, { keepNext: keepWithNext }),
+                  cell(idx === 0 ? first.note : '', { align: AlignmentType.LEFT, verticalMerge: vMerge, keepNext: keepWithNext })
                 ]
               })
             );
@@ -351,8 +364,10 @@ export async function exportMau40Word(
     }
   }
 
-  // Table 1.2: balanced column widths so Ghi chú fits 1 line cleanly without wasting space
+  // Table 1.2: *Test v3 -> entire table font size 11pt (22 half-pt) + Ghi chú centered horizontally & vertically!
   const t12Widths = testOn ? [4.5, 23.5, 23.5, 12, 12.5, 24] : [5, 24, 24, 14, 14, 19];
+  const t12Size = testV3On ? 22 : 19; // 11pt vs 9.5pt
+  const t12NoteAlign = testV3On ? AlignmentType.CENTER : AlignmentType.LEFT;
   const rawTotalNote = draft.table12_total_note ?? t12.autoTotalNote;
   const finalTotalNote = testOn
     ? rawTotalNote.replace(/\(\s*có\s+/gi, '(')
@@ -361,64 +376,71 @@ export async function exportMau40Word(
   const t12Rows: TableRow[] = [
     new TableRow({
       tableHeader: true,
+      cantSplit: true,
       children: [
-        cell('TT', { bold: true, widthPct: t12Widths[0] }),
-        cell('Tên tiếng Việt', { bold: true, widthPct: t12Widths[1] }),
-        cell('Tên khoa học', { bold: true, widthPct: t12Widths[2] }),
-        cell('Tổng số cá thể', { bold: true, widthPct: t12Widths[3] }),
-        cell('Tổng số cơ sở nuôi', { bold: true, widthPct: t12Widths[4] }),
-        cell('Ghi chú', { bold: true, widthPct: t12Widths[5] })
+        cell('TT', { bold: true, size: t12Size, widthPct: t12Widths[0] }),
+        cell('Tên tiếng Việt', { bold: true, size: t12Size, widthPct: t12Widths[1] }),
+        cell('Tên khoa học', { bold: true, size: t12Size, widthPct: t12Widths[2] }),
+        cell('Tổng số cá thể', { bold: true, size: t12Size, widthPct: t12Widths[3] }),
+        cell('Tổng số cơ sở nuôi', { bold: true, size: t12Size, widthPct: t12Widths[4] }),
+        cell('Ghi chú', { bold: true, size: t12Size, widthPct: t12Widths[5] })
       ]
     }),
     new TableRow({
       tableHeader: true,
-      children: ['1', '2', '3', '4', '5', '6'].map((n) => cell(n, { italic: true }))
+      cantSplit: true,
+      children: ['1', '2', '3', '4', '5', '6'].map((n) => cell(n, { italic: true, size: t12Size }))
     }),
     new TableRow({
+      cantSplit: true,
       children: [
-        cell('I', { bold: true }),
-        cell('Loài thuộc Danh mục nguy cấp, quý, hiếm / Phụ lục CITES', { bold: true, align: AlignmentType.LEFT, colSpan: 5 })
+        cell('I', { bold: true, size: t12Size }),
+        cell('Loài thuộc Danh mục nguy cấp, quý, hiếm / Phụ lục CITES', { bold: true, size: t12Size, align: AlignmentType.LEFT, colSpan: 5 })
       ]
     }),
     ...t12.groupI.map((row, idx) =>
       new TableRow({
+        cantSplit: true,
         children: [
-          cell(String(idx + 1)),
-          cell(row.vietnamese_name, { align: AlignmentType.LEFT }),
-          cell(row.scientific_name, { italic: true, align: AlignmentType.LEFT }),
-          cell(row.total_individuals.toLocaleString('vi-VN')),
-          cell(row.total_facilities.toLocaleString('vi-VN')),
-          cell(row.note, { align: AlignmentType.LEFT })
+          cell(String(idx + 1), { size: t12Size }),
+          cell(row.vietnamese_name, { align: AlignmentType.LEFT, size: t12Size }),
+          cell(row.scientific_name, { italic: true, align: AlignmentType.LEFT, size: t12Size }),
+          cell(row.total_individuals.toLocaleString('vi-VN'), { size: t12Size }),
+          cell(row.total_facilities.toLocaleString('vi-VN'), { size: t12Size }),
+          cell(row.note, { align: t12NoteAlign, size: t12Size })
         ]
       })
     ),
     new TableRow({
+      cantSplit: true,
       children: [
-        cell('II', { bold: true }),
-        cell('Động vật rừng thông thường', { bold: true, align: AlignmentType.LEFT, colSpan: 5 })
+        cell('II', { bold: true, size: t12Size }),
+        cell('Động vật rừng thông thường', { bold: true, size: t12Size, align: AlignmentType.LEFT, colSpan: 5 })
       ]
     }),
     ...t12.groupII.map((row, idx) =>
       new TableRow({
+        cantSplit: true,
         children: [
-          cell(String(idx + 1)),
-          cell(row.vietnamese_name, { align: AlignmentType.LEFT }),
-          cell(row.scientific_name, { italic: true, align: AlignmentType.LEFT }),
-          cell(row.total_individuals.toLocaleString('vi-VN')),
-          cell(row.total_facilities.toLocaleString('vi-VN')),
-          cell(row.note, { align: AlignmentType.LEFT })
+          cell(String(idx + 1), { size: t12Size }),
+          cell(row.vietnamese_name, { align: AlignmentType.LEFT, size: t12Size }),
+          cell(row.scientific_name, { italic: true, align: AlignmentType.LEFT, size: t12Size }),
+          cell(row.total_individuals.toLocaleString('vi-VN'), { size: t12Size }),
+          cell(row.total_facilities.toLocaleString('vi-VN'), { size: t12Size }),
+          cell(row.note, { align: t12NoteAlign, size: t12Size })
         ]
       })
     ),
     new TableRow({
+      cantSplit: true,
       children: [
-        cell('Tổng', { bold: true, colSpan: 3 }),
-        cell(t12.totalIndividuals.toLocaleString('vi-VN'), { bold: true }),
-        cell(t12.totalFacilities.toLocaleString('vi-VN'), { bold: true }),
+        cell('Tổng', { bold: true, size: t12Size, colSpan: 3 }),
+        cell(t12.totalIndividuals.toLocaleString('vi-VN'), { bold: true, size: t12Size }),
+        cell(t12.totalFacilities.toLocaleString('vi-VN'), { bold: true, size: t12Size }),
         cell(finalTotalNote, {
-          align: AlignmentType.LEFT,
+          align: t12NoteAlign,
           italic: true,
-          size: testOn ? 18 : 19,
+          size: testV3On ? 22 : (testOn ? 18 : 19),
           characterSpacing: testOn ? -8 : undefined
         })
       ]

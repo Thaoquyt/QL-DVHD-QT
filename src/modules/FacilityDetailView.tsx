@@ -187,9 +187,12 @@ export const FacilityDetailView: React.FC<Props> = ({
       )
     : undefined;
 
+  const [sameOwnerAsFacility, setSameOwnerAsFacility] = useState(false);
+
   // Sync form when switching facility
   useEffect(() => {
     setForm(facility);
+    setSameOwnerAsFacility(false);
     setDirty(false);
   }, [facility.id]);
 
@@ -836,7 +839,7 @@ export const FacilityDetailView: React.FC<Props> = ({
           </div>
           <div>
             <label className="block text-slate-500 mb-1 font-medium">Địa chỉ chi tiết cơ sở</label>
-            <input value={form.address_full || ''} onChange={(e) => updateField('address_full', e.target.value)} className="w-full h-9 rounded-lg border border-slate-300 px-2.5" />
+            <input value={form.address_full || ''} onChange={(e) => updateField('address_full', e.target.value)} placeholder="Số nhà, đường, ngõ ..." className="w-full h-9 rounded-lg border border-slate-300 px-2.5" />
           </div>
 
           <div className="sm:col-span-2 lg:col-span-4">
@@ -965,13 +968,13 @@ export const FacilityDetailView: React.FC<Props> = ({
                   <input value={form.facility_code || ''} onChange={(e) => updateField('facility_code', e.target.value)} className="w-full h-8 rounded border border-slate-300 bg-white px-2 font-mono font-semibold" />
                 </div>
                 <div>
-                  <label className="block text-slate-500 mb-0.5">Ngày cấp (dd/mm/yyyy)</label>
+                  <label className="block text-slate-500 mb-0.5">Ngày cấp</label>
                   <DateInputVN value={form.code_issue_date || ''} onChange={(v) => updateField('code_issue_date', v)} className="w-full h-8 rounded border border-slate-300 bg-white px-2 text-xs" />
                 </div>
                 <div>
                   <label className="block text-slate-500 mb-0.5">Tình trạng mã</label>
-                  <select value={form.code_status || 'Hiện hành'} onChange={(e) => updateField('code_status', e.target.value)} className="w-full h-8 rounded border border-slate-300 bg-white px-2">
-                    <option value="">Chưa cấp mã</option>
+                  <select value={form.code_status || ''} onChange={(e) => updateField('code_status', e.target.value)} className="w-full h-8 rounded border border-slate-300 bg-white px-2">
+                    <option value="">Chưa cấp</option>
                     <option value="Hiện hành">Hiện hành</option>
                     <option value="Đã thu hồi">Đã thu hồi</option>
                   </select>
@@ -1009,7 +1012,7 @@ export const FacilityDetailView: React.FC<Props> = ({
                   <input value={form.cites_code || ''} onChange={(e) => updateField('cites_code', e.target.value)} className="w-full h-8 rounded border border-slate-300 bg-white px-2 font-mono font-semibold" />
                 </div>
                 <div>
-                  <label className="block text-slate-500 mb-0.5">Ngày cấp (dd/mm/yyyy)</label>
+                  <label className="block text-slate-500 mb-0.5">Ngày cấp</label>
                   <DateInputVN value={form.cites_code_issue_date || ''} onChange={(v) => updateField('cites_code_issue_date', v)} className="w-full h-8 rounded border border-slate-300 bg-white px-2 text-xs" />
                 </div>
                 <div>
@@ -1046,7 +1049,7 @@ export const FacilityDetailView: React.FC<Props> = ({
                   />
                 </div>
                 <div>
-                  <label className="block text-slate-500 mb-0.5">Ngày cấp (dd/mm/yyyy)</label>
+                  <label className="block text-slate-500 mb-0.5">Ngày cấp</label>
                   <DateInputVN
                     value={form.cites_secretariat_issue_date || ''}
                     onChange={(v) => updateField('cites_secretariat_issue_date', v)}
@@ -1128,7 +1131,7 @@ export const FacilityDetailView: React.FC<Props> = ({
                   <input value={form.business_reg_number || ''} onChange={(e) => updateField('business_reg_number', e.target.value)} className="w-full h-8 rounded border border-slate-300 bg-white px-2" />
                 </div>
                 <div>
-                  <label className="block text-slate-500 mb-0.5">Ngày cấp (dd/mm/yyyy)</label>
+                  <label className="block text-slate-500 mb-0.5">Ngày cấp</label>
                   <DateInputVN value={form.business_reg_issue_date || ''} onChange={(v) => updateField('business_reg_issue_date', v)} className="w-full h-8 rounded border border-slate-300 bg-white px-2 text-xs" />
                 </div>
               </div>
@@ -1245,7 +1248,7 @@ export const FacilityDetailView: React.FC<Props> = ({
                   <input value={form.owner_tax_code || ''} onChange={(e) => updateField('owner_tax_code', e.target.value)} className="w-full h-8 rounded border border-slate-300 bg-white px-2" />
                 </div>
                 <div>
-                  <label className="block text-slate-500 mb-0.5">Ngày cấp (dd/mm/yyyy)</label>
+                  <label className="block text-slate-500 mb-0.5">Ngày cấp</label>
                   <DateInputVN value={form.tax_code_issue_date || ''} onChange={(v) => updateField('tax_code_issue_date', v)} className="w-full h-8 rounded border border-slate-300 bg-white px-2 text-xs" />
                 </div>
               </div>
@@ -1260,23 +1263,48 @@ export const FacilityDetailView: React.FC<Props> = ({
         <div className="bg-white rounded-xl border border-forest-200 overflow-hidden">
           <div className="px-4 py-2.5 bg-forest-100 border-b border-forest-200 flex flex-wrap items-center justify-between gap-2">
             <span className="font-semibold text-forest-900 text-sm">Bảng Chủ sở hữu</span>
-            <label className="inline-flex items-center gap-1.5 text-xs font-medium text-amber-900 bg-amber-50 border border-amber-300 px-2.5 py-1 rounded-lg cursor-pointer">
-              <input
-                type="checkbox"
-                checked={false}
-                onChange={(e) => {
-                  if (e.target.checked) {
-                    setSwitchOwnerModal({
-                      from_period: form.code_issue_date?.slice(0, 4) || '',
-                      to_period: formatDateVN(new Date().toISOString().slice(0, 10)),
-                      note: 'Chuyển đổi sang chủ sở hữu mới'
-                    });
-                  }
-                }}
-                className="accent-amber-600 w-3.5 h-3.5"
-              />
-              Đổi sang chủ sở hữu khác
-            </label>
+            <div className="flex flex-wrap items-center gap-2">
+              <label className="inline-flex items-center gap-1.5 text-xs font-medium text-forest-900 bg-white border border-forest-300 px-2.5 py-1 rounded-lg cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={sameOwnerAsFacility}
+                  onChange={(e) => {
+                    const checked = e.target.checked;
+                    setSameOwnerAsFacility(checked);
+                    if (checked) {
+                      setForm((prev) => ({
+                        ...prev,
+                        owner_name: prev.facility_name || '',
+                        owner_province: prev.province || '',
+                        owner_commune: prev.commune || '',
+                        owner_village: prev.village || '',
+                        owner_address_detail: prev.address_full || ''
+                      }));
+                      setDirty(true);
+                    }
+                  }}
+                  className="accent-[#2f7a47] w-3.5 h-3.5"
+                />
+                Cùng tên
+              </label>
+              <label className="inline-flex items-center gap-1.5 text-xs font-medium text-amber-900 bg-amber-50 border border-amber-300 px-2.5 py-1 rounded-lg cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={false}
+                  onChange={(e) => {
+                    if (e.target.checked) {
+                      setSwitchOwnerModal({
+                        from_period: form.code_issue_date?.slice(0, 4) || '',
+                        to_period: formatDateVN(new Date().toISOString().slice(0, 10)),
+                        note: 'Chuyển đổi sang chủ sở hữu mới'
+                      });
+                    }
+                  }}
+                  className="accent-amber-600 w-3.5 h-3.5"
+                />
+                Đổi sang chủ sở hữu khác
+              </label>
+            </div>
           </div>
           <div className="p-4 grid sm:grid-cols-2 gap-3 text-xs">
             <div>
@@ -1303,7 +1331,7 @@ export const FacilityDetailView: React.FC<Props> = ({
               </div>
             </div>
             <div>
-              <label className="block text-slate-500 mb-1 font-medium">Ngày cấp CCCD (dd/mm/yyyy)</label>
+              <label className="block text-slate-500 mb-1 font-medium">Ngày cấp CCCD</label>
               <DateInputVN value={form.owner_cccd_issue_date || ''} onChange={(v) => updateField('owner_cccd_issue_date', v)} />
             </div>
             <div className="sm:col-span-2">
@@ -1347,7 +1375,7 @@ export const FacilityDetailView: React.FC<Props> = ({
             </div>
             <div>
               <label className="block text-slate-500 mb-1 font-medium">Địa chỉ chi tiết (Chủ sở hữu)</label>
-              <input value={form.owner_address_detail || ''} onChange={(e) => updateField('owner_address_detail', e.target.value)} placeholder="Số nhà, đường, ngõ..." className="w-full h-9 rounded-lg border border-slate-300 px-2.5" />
+              <input value={form.owner_address_detail || ''} onChange={(e) => updateField('owner_address_detail', e.target.value)} placeholder="Số nhà, đường, ngõ ..." className="w-full h-9 rounded-lg border border-slate-300 px-2.5" />
             </div>
           </div>
         </div>
@@ -1383,7 +1411,7 @@ export const FacilityDetailView: React.FC<Props> = ({
               </div>
             </div>
             <div>
-              <label className="block text-slate-500 mb-1 font-medium">Ngày cấp CCCD (dd/mm/yyyy)</label>
+              <label className="block text-slate-500 mb-1 font-medium">Ngày cấp CCCD</label>
               <DateInputVN value={form.manager_cccd_issue_date || ''} onChange={(v) => updateField('manager_cccd_issue_date', v)} />
             </div>
             <div className="sm:col-span-2">
@@ -1427,7 +1455,7 @@ export const FacilityDetailView: React.FC<Props> = ({
             </div>
             <div>
               <label className="block text-slate-500 mb-1 font-medium">Địa chỉ chi tiết (Người quản lý)</label>
-              <input value={form.manager_address_detail || ''} onChange={(e) => updateField('manager_address_detail', e.target.value)} placeholder="Số nhà, đường, ngõ..." className="w-full h-9 rounded-lg border border-slate-300 px-2.5" />
+              <input value={form.manager_address_detail || ''} onChange={(e) => updateField('manager_address_detail', e.target.value)} placeholder="Số nhà, đường, ngõ ..." className="w-full h-9 rounded-lg border border-slate-300 px-2.5" />
             </div>
           </div>
         </div>
@@ -1535,7 +1563,7 @@ export const FacilityDetailView: React.FC<Props> = ({
             {inventories.length > 0 && (
               <tfoot>
                 <tr className="bg-forest-50 font-semibold text-forest-900">
-                  <td colSpan={3} className="px-3 py-2">Cộng toàn cơ sở</td>
+                  <td colSpan={4} className="px-3 py-2">Cộng toàn cơ sở</td>
                   {colSums.map((s, idx) => <td key={idx} className="px-2 py-2 text-center">{s}</td>)}
                   <td className="px-3 py-2 text-center text-forest-800 bg-forest-100">{grandTotal}</td>
                 </tr>
@@ -2032,7 +2060,7 @@ export const FacilityDetailView: React.FC<Props> = ({
                   </select>
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">Ngày thu hồi / thay thế (dd/mm/yyyy)</label>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Ngày thu hồi / thay thế</label>
                   <DateInputVN value={archiveCodeModal.event_date} onChange={(v) => setArchiveCodeModal({ ...archiveCodeModal, event_date: v })} />
                 </div>
               </div>
@@ -2219,7 +2247,7 @@ export const FacilityDetailView: React.FC<Props> = ({
                 <input value={editingSpecies.legal_source || ''} onChange={(e) => setEditingSpecies({ ...editingSpecies, legal_source: e.target.value })} className="w-full h-9 rounded border border-slate-300 px-2.5" />
               </div>
               <div>
-                <label className="block font-medium text-slate-700 mb-1">Ngày hiệu lực (dd/mm/yyyy)</label>
+                <label className="block font-medium text-slate-700 mb-1">Ngày hiệu lực</label>
                 <DateInputVN value={editingSpecies.effective_date || ''} onChange={(v) => setEditingSpecies({ ...editingSpecies, effective_date: v })} />
               </div>
               <div className="sm:col-span-2">
@@ -2333,7 +2361,7 @@ export const FacilityDetailView: React.FC<Props> = ({
                 <input required value={editingViolation.decision_number || ''} onChange={(e) => setEditingViolation({ ...editingViolation, decision_number: e.target.value })} className="w-full h-9 rounded border border-slate-300 px-2.5" />
               </div>
               <div>
-                <label className="block font-medium text-slate-700 mb-1">Ngày ban hành (dd/mm/yyyy)</label>
+                <label className="block font-medium text-slate-700 mb-1">Ngày ban hành</label>
                 <DateInputVN value={editingViolation.decision_date || ''} onChange={(v) => setEditingViolation({ ...editingViolation, decision_date: v })} />
               </div>
               <div>
@@ -2989,7 +3017,7 @@ export const FacilityDetailView: React.FC<Props> = ({
                 />
               </div>
               <div>
-                <label className="block text-slate-500 mb-1">Ngày cấp (dd/mm/yyyy)</label>
+                <label className="block text-slate-500 mb-1">Ngày cấp</label>
                 <DateInputVN
                   value={editingBizRegHist.business_reg_issue_date || ''}
                   onChange={(v) => setEditingBizRegHist({ ...editingBizRegHist, business_reg_issue_date: v })}

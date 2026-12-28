@@ -24,6 +24,7 @@ import {
 } from '../db/database';
 import { formatDateVN } from '../utils/formatters';
 import { DateInputVN } from '../components/DateInputVN';
+import { ConfirmSkipModal, type ConfirmSkipState } from '../components/ConfirmSkipModal';
 import { useCoreData } from '../hooks/useCoreData';
 import { syncVnOptionsFromData } from '../db/seed';
 import {
@@ -37,6 +38,7 @@ interface Props {
 }
 
 export const ClassificationSubTab: React.FC<Props> = ({ showToast }) => {
+  const [confirmSkipState, setConfirmSkipState] = useState<ConfirmSkipState | null>(null);
   const coreData = useCoreData();
   const [scope, setScope] = useState<'VN' | 'CITES'>('VN');
   const [search, setSearch] = useState('');
@@ -641,7 +643,7 @@ export const ClassificationSubTab: React.FC<Props> = ({ showToast }) => {
                   <input value={docName} onChange={(e) => setDocName(e.target.value)} className="w-full h-9 rounded border border-slate-300 px-2.5" />
                 </div>
                 <div>
-                  <label className="block font-medium text-slate-700 mb-1">Ngày hiệu lực (dd/mm/yyyy)</label>
+                  <label className="block font-medium text-slate-700 mb-1">Ngày hiệu lực</label>
                   <DateInputVN value={effectiveDate} onChange={setEffectiveDate} />
                 </div>
               </div>
@@ -700,7 +702,18 @@ export const ClassificationSubTab: React.FC<Props> = ({ showToast }) => {
                         {it.decision === 'pending' ? (
                           <div className="inline-flex gap-1.5">
                             <button onClick={() => handleDecisionItem(reviewBatch, it.id, 'approved')} className="h-7 px-2 rounded bg-forest-600 text-white inline-flex items-center gap-1"><CheckCircle2 className="w-3.5 h-3.5" /> Chấp thuận</button>
-                            <button onClick={() => handleDecisionItem(reviewBatch, it.id, 'skipped')} className="h-7 px-2 rounded border border-slate-300 text-slate-600 inline-flex items-center gap-1"><XCircle className="w-3.5 h-3.5" /> Bỏ qua</button>
+                            <button
+                              onClick={() =>
+                                setConfirmSkipState({
+                                  itemLabel: `Thay đổi phân loại loài "${it.vietnamese_name}" (${it.old_value} → ${it.new_value})`,
+                                  warningDetail: 'Mục thay đổi này sẽ bị bỏ qua và không cập nhật vào danh mục phân loại.',
+                                  onConfirm: () => handleDecisionItem(reviewBatch, it.id, 'skipped')
+                                })
+                              }
+                              className="h-7 px-2 rounded border border-slate-300 text-slate-600 inline-flex items-center gap-1"
+                            >
+                              <XCircle className="w-3.5 h-3.5" /> Bỏ qua
+                            </button>
                           </div>
                         ) : (
                           <span className="font-semibold text-forest-700">{it.decision === 'approved' ? 'Đã áp dụng' : 'Đã bỏ qua'}</span>
@@ -717,6 +730,7 @@ export const ClassificationSubTab: React.FC<Props> = ({ showToast }) => {
           </div>
         </div>
       )}
+      <ConfirmSkipModal state={confirmSkipState} onCancel={() => setConfirmSkipState(null)} />
     </div>
   );
 };

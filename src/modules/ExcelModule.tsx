@@ -25,6 +25,8 @@ import {
   ArrowRight,
   Columns3,
   GripVertical,
+  Search,
+  Check,
   X
 } from 'lucide-react';
 import { ClassificationSubTab } from './ClassificationSubTab';
@@ -33,14 +35,30 @@ import {
   buildSpeciesPlusLookupUrl,
   classifySpeciesThreeLayers,
   loadThreeLayerContext,
+  normalizeSciKey,
+  normalizeVnKey,
+  saveCustomSpeciesOverride,
   UNVERIFIED_CLASSIFICATION_LABEL
 } from '../engines/citesIndexEngine';
-import { formatDateVN, formatDateForFilename } from '../utils/formatters';
+import {
+  formatDateVN,
+  formatDateForFilename,
+  sanitizeFacilityCode,
+  normalizeProvinceName,
+  isPlaceholderCode,
+  isCodeRevokedStatus
+} from '../utils/formatters';
 import { buildStyledWorksheet, writeStyledWorkbook } from '../utils/excelStyleHelper';
 import { AutocompleteInput } from '../components/AutocompleteInput';
+import { ConfirmSkipModal, type ConfirmSkipState } from '../components/ConfirmSkipModal';
 import {
   parseThreeTierExcel,
   exportThreeTierTemplate,
+  buildFacilityIdentityKey,
+  groupFacilityImportRows,
+  detectInternalFacilityDuplicates,
+  detectExistingFacilityDuplicates,
+  type GroupedFacilityImport,
   type FieldRegistryItem,
   type DataType,
   type ImportPreviewResult,
@@ -210,6 +228,31 @@ export const ExcelModule: React.FC<Props> = ({ showToast }) => {
   // Per-row selection & smart verification/reconciliation state for 3-tier Excel import
   const [facRowSelected, setFacRowSelected] = useState<Record<number, boolean>>({});
   const [editedImportRows, setEditedImportRows] = useState<Record<string, any>[]>([]);
+  // Safe "Xóa dữ liệu" (Thông tin cơ sở nuôi) modal — tách bạch hoàn toàn khỏi dữ liệu lõi
+  const [deleteFacModalOpen, setDeleteFacModalOpen] = useState(false);
+  const [alsoDeleteExcelCustomFields, setAlsoDeleteExcelCustomFields] = useState(false);
+  const [deletingFacilities, setDeletingFacilities] = useState(false);
+  // Import confirmation & grouped unmatched species actions (mutually exclusive: Chọn loài chuẩn <-> Lưu loài mới)
+  const [importingExcel, setImportingExcel] = useState(false);
+  const [importErrorBanner, setImportErrorBanner] = useState('');
+  const [saveNewSpeciesMap, setSaveNewSpeciesMap] = useState<Record<string, boolean>>({});
+  const [selectedStandardSpeciesMap, setSelectedStandardSpeciesMap] = useState<
+    Record<
+      string,
+      {
+        vietnamese_name: string;
+        scientific_name: string;
+        vn_classification: string;
+        cites_appendix: string;
+      }
+    >
+  >({});
+  const [activeStandardPickerKey, setActiveStandardPickerKey] = useState<string | null>(null);
+  const [standardPickerQuery, setStandardPickerQuery] = useState('');
+  // Rule #1: Duplicate review choices (internal Excel & existing IndexedDB) + Rule #7 ConfirmSkipModal
+  const [internalDupChoices, setInternalDupChoices] = useState<Record<string, 'merge' | 'split'>>({});
+  const [existingDupChoices, setExistingDupChoices] = useState<Record<string, 'merge' | 'split' | 'skip'>>({});
+  const [confirmSkipState, setConfirmSkipState] = useState<ConfirmSkipState | null>(null);
   const [rowVerifications, setRowVerifications] = useState<
     Array<{
       rowIdx: number;
@@ -292,6 +335,93 @@ export const ExcelModule: React.FC<Props> = ({ showToast }) => {
         : [],
     [data]
   );
+
+  // Unified searchable catalog (947 reference species + VN/CITES + existing species) for "Chọn loài chuẩn"
+  const standardSpeciesCatalog = useMemo(() => {
+    const stripAccents = (s: string) =>
+      s
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/đ/g, 'd')
+        .replace(/\s+/g, ' ')
+        .trim();
+
+    type CatalogItem = {
+      id: string;
+      vietnamese_name: string;
+      scientific_name: string;
+      other_names: string[];
+      old_scientific_names: string[];
+      vn_classification: string;
+      cites_appendix: string;
+      source: string;
+      searchRaw: string;
+      searchNoAccent: string;
+    };
+
+    const items: CatalogItem[] = [];
+    const seen = new Set<string>();
+
+    const pushEntry = (e: {
+      id: string;
+      vietnamese_name: string;
+      scientific_name: string;
+      other_names?: string[];
+      old_scientific_names?: string[];
+      vn_classification?: string;
+      cites_appendix?: string;
+      source?: string;
+    }) => {
+      const sciNorm = normalizeSciKey(e.scientific_name);
+      const vnNorm = normalizeVnKey(e.vietnamese_name);
+      const dedupKey = sciNorm ? `sci::${sciNorm}` : `vn::${vnNorm}`;
+      if (!sciNorm && !vnNorm) return;
+      if (seen.has(dedupKey)) return;
+      seen.add(dedupKey);
+      const otherNames = (e.other_names || []).filter(Boolean);
+      const oldSci = (e.old_scientific_names || []).filter(Boolean);
+      const combined = [e.vietnamese_name, e.scientific_name, ...otherNames, ...oldSci].filter(Boolean).join(' | ');
+      items.push({
+        id: e.id,
+        vietnamese_name: e.vietnamese_name || '',
+        scientific_name: e.scientific_name || '',
+        other_names: otherNames,
+        old_scientific_names: oldSci,
+        vn_classification: e.vn_classification || 'Thông thường',
+        cites_appendix: e.cites_appendix || 'Không',
+        source: e.source || 'Phân loại chuẩn',
+        searchRaw: combined.toLowerCase(),
+        searchNoAccent: stripAccents(combined)
+      });
+    };
+
+    for (const ref of data?.classificationRefs || []) {
+      pushEntry({
+        id: `ref-${ref.id}`,
+        vietnamese_name: ref.vietnamese_name || '',
+        scientific_name: ref.scientific_name || '',
+        other_names: ref.other_names || [],
+        old_scientific_names: ref.old_scientific_names || [],
+        vn_classification: ref.vn_group || 'Thông thường',
+        cites_appendix: ref.cites_appendix || 'Không',
+        source: ref.vn_document_ref || 'Danh mục chuẩn'
+      });
+    }
+    for (const sp of data?.species || []) {
+      pushEntry({
+        id: `sp-${sp.id}`,
+        vietnamese_name: sp.vietnamese_name || '',
+        scientific_name: sp.scientific_name || '',
+        other_names: sp.other_names || [],
+        old_scientific_names: sp.old_scientific_names || [],
+        vn_classification: sp.vn_classification || 'Thông thường',
+        cites_appendix: sp.cites_appendix || 'Không',
+        source: 'Loài đang nuôi'
+      });
+    }
+    return items;
+  }, [data?.classificationRefs, data?.species]);
 
   // ===== Tùy chỉnh & Sắp xếp cột cho file Excel "Tải mẫu trống" (cơ chế ngang giống Tab 2 Cơ sở nuôi) =====
   const LOCKED_TEMPLATE_KEYS = useMemo(() => new Set(['facility_name', 'owner_name']), []);
@@ -712,6 +842,13 @@ export const ExcelModule: React.FC<Props> = ({ showToast }) => {
     if (!file) return;
     setFileName(file.name);
     setParseErr('');
+    setImportErrorBanner('');
+    setSaveNewSpeciesMap({});
+    setSelectedStandardSpeciesMap({});
+    setActiveStandardPickerKey(null);
+    setStandardPickerQuery('');
+    setInternalDupChoices({});
+    setExistingDupChoices({});
     try {
       const res = await parseThreeTierExcel(file, engineRegistry);
       setPreview(res);
@@ -992,6 +1129,117 @@ export const ExcelModule: React.FC<Props> = ({ showToast }) => {
     setEditedImportRows((prev) => prev.map((row, i) => (i === rowIdx ? { ...row, ...patch } : row)));
   };
 
+  const updateEditedImportRowsBatch = (rowIndices: number[], patch: Record<string, any>) => {
+    const idxSet = new Set(rowIndices);
+    setEditedImportRows((prev) => prev.map((row, i) => (idxSet.has(i) ? { ...row, ...patch } : row)));
+  };
+
+  const excelCustomFieldsList = useMemo(
+    () => (data?.registry || []).filter((f) => f.is_core === false || f.source === 'excel_import'),
+    [data?.registry]
+  );
+
+  const handleDeleteFacilityDataOnly = async () => {
+    if (!data) return;
+    setDeletingFacilities(true);
+    try {
+      const now = new Date().toISOString();
+      // Capture pre-delete snapshot in IndexedDB so user can still Undo if needed
+      const snapPayload = {
+        facilities: await db.facilities.toArray(),
+        species: await db.species.toArray(),
+        facility_species: await db.facility_species.toArray(),
+        inventory: await db.inventory.toArray(),
+        transactions: await db.transactions.toArray(),
+        violations: await db.violations.toArray(),
+        documents: await db.documents.toArray(),
+        facility_owner_history: await db.facility_owner_history.toArray(),
+        facility_code_history: await db.facility_code_history.toArray(),
+        field_registry: await db.field_registry.toArray()
+      };
+      await db.import_snapshots.put({
+        ...createBaseMeta({ id: 'latest-excel-import' }),
+        file_name: `Before_Clear_Facilities_${formatDateForFilename()}.json`,
+        imported_rows: data.facilities.length,
+        snapshot_json: JSON.stringify(snapPayload)
+      });
+
+      let deletedCustomFieldCount = 0;
+      await db.transaction(
+        'rw',
+        [
+          db.facilities,
+          db.facility_species,
+          db.inventory,
+          db.transactions,
+          db.violations,
+          db.documents,
+          db.facility_owner_history,
+          db.facility_code_history,
+          db.field_registry
+        ],
+        async () => {
+          const softDeleteAll = async (tbl: any) => {
+            const activeRows = await tbl.filter((x: any) => !x.is_deleted).toArray();
+            for (const row of activeRows) {
+              await tbl.update(row.id, {
+                is_deleted: true,
+                updated_at: now,
+                version: (row.version || 0) + 1,
+                sync_status: 'pending'
+              });
+            }
+          };
+
+          // ONLY soft-delete facility operational tables (propagates cleanly via DongBo_*.json!)
+          // NEVER touch species, classification_refs, cites_index_cache, legal_documents, custom_species_overrides, units, locations, purposes!
+          await softDeleteAll(db.facilities);
+          await softDeleteAll(db.facility_species);
+          await softDeleteAll(db.inventory);
+          await softDeleteAll(db.transactions);
+          await softDeleteAll(db.violations);
+          await softDeleteAll(db.documents);
+          await softDeleteAll(db.facility_owner_history);
+          await softDeleteAll(db.facility_code_history);
+
+          if (alsoDeleteExcelCustomFields) {
+            const nonCoreFields = await db.field_registry
+              .filter((f) => !f.is_deleted && (f.is_core === false || f.source === 'excel_import') && !f.is_system_locked)
+              .toArray();
+            for (const f of nonCoreFields) {
+              await db.field_registry.update(f.id, {
+                is_deleted: true,
+                updated_at: now,
+                version: (f.version || 0) + 1,
+                sync_status: 'pending'
+              });
+              deletedCustomFieldCount++;
+            }
+          }
+        }
+      );
+
+      await logAudit(
+        'CLEAR_FACILITY_DATA_ONLY',
+        'facilities',
+        'all',
+        `Xóa sạch dữ liệu cơ sở nuôi (${data.facilities.length} cơ sở)${
+          deletedCustomFieldCount > 0 ? ` và ${deletedCustomFieldCount} trường phụ thêm từ Excel` : ''
+        } — giữ nguyên toàn bộ dữ liệu lõi`
+      );
+      await runDataAudit();
+      setDeleteFacModalOpen(false);
+      setAlsoDeleteExcelCustomFields(false);
+      showToast(
+        `Đã xóa sạch dữ liệu cơ sở nuôi${
+          deletedCustomFieldCount > 0 ? ` & ${deletedCustomFieldCount} trường phụ Excel` : ''
+        } (toàn bộ dữ liệu lõi vẫn nguyên vẹn)!`
+      );
+    } finally {
+      setDeletingFacilities(false);
+    }
+  };
+
   const applyAllStandardSuggestions = () => {
     setEditedImportRows((prev) =>
       prev.map((row, i) => {
@@ -1032,6 +1280,8 @@ export const ExcelModule: React.FC<Props> = ({ showToast }) => {
       legacy_names: [],
       is_system_locked: false,
       is_custom: true,
+      is_core: false,
+      source: 'excel_import',
       order: nextOrder
     });
     // Auto-add new core column to Facilities table's saved templates so it appears immediately
@@ -1054,193 +1304,579 @@ export const ExcelModule: React.FC<Props> = ({ showToast }) => {
   };
 
   const handleConfirmAtomicImport = async () => {
-    if (!preview || !data) return;
+    setImportErrorBanner('');
+    if (!preview || !data) {
+      const msg = 'Chưa có dữ liệu xem trước từ file Excel để nhập.';
+      setImportErrorBanner(msg);
+      showToast(msg);
+      return;
+    }
     if (preview.errors.length > 0) {
-      showToast('Không thể nhập: File đang có lỗi nghiêm trọng. Hệ thống rollback!');
+      const msg = `Không thể nhập: File đang có ${preview.errors.length} lỗi nghiêm trọng. Vui lòng xem mục "Danh sách lỗi cần sửa" bên dưới và xử lý trước khi nhập.`;
+      setImportErrorBanner(msg);
+      showToast(msg);
       return;
     }
 
-    // 1. Capture pre-import snapshot in IndexedDB so user can Undo completely (Requirement #2)
-    const snapshotPayload = {
-      facilities: await db.facilities.toArray(),
-      species: await db.species.toArray(),
-      facility_species: await db.facility_species.toArray(),
-      inventory: await db.inventory.toArray(),
-      violations: await db.violations.toArray(),
-      field_registry: await db.field_registry.toArray()
-    };
-    await db.import_snapshots.put({
-      ...createBaseMeta({ id: 'latest-excel-import' }),
-      file_name: fileName || 'excel_import.xlsx',
-      imported_rows: preview.rows.length,
-      snapshot_json: JSON.stringify(snapshotPayload)
+    const rowsToImport = editedImportRows.length === preview.rows.length ? editedImportRows : preview.rows;
+    const validSelectedRows = rowsToImport.filter(
+      (r, idx) => facRowSelected[idx] !== false && String(r?.facility_name || '').trim() !== ''
+    );
+    if (validSelectedRows.length === 0) {
+      const msg =
+        'Không có dòng cơ sở nuôi hợp lệ nào được chọn để nhập (hãy kiểm tra cột "Tên cơ sở" có dữ liệu và ít nhất 1 dòng được chọn).';
+      setImportErrorBanner(msg);
+      showToast(msg);
+      return;
+    }
+
+    const invalidNewCols = preview.newColumns.filter((nc) => {
+      const act = newColActions[nc.suggested_key] || 'add';
+      return act !== 'add' && act !== 'skip' && !act.startsWith('merge:');
     });
+    if (invalidNewCols.length > 0) {
+      const msg = `Vui lòng chọn cách xử lý (Thêm mới / Gộp / Bỏ qua) cho cột mới: ${invalidNewCols.map((c) => c.header).join(', ')}.`;
+      setImportErrorBanner(msg);
+      showToast(msg);
+      return;
+    }
 
-    let mergedVnAliases: string[] | null = null;
-    const importedVnGroups = new Set<string>();
+    setImportingExcel(true);
+    try {
+      // Đọc mã văn bản VN hiện hành TRƯỚC khi mở db.transaction (vì db.legal_documents không nằm trong store của transaction!)
+      const activeVnDocCode = await getActiveVnDocCodeFromDb();
 
-    await db.transaction(
-      'rw',
-      [db.field_registry, db.facilities, db.species, db.facility_species, db.inventory, db.violations],
-      async () => {
-        const mergeMap = new Map<string, string>();
-        for (const nc of preview.newColumns) {
-          const action = newColActions[nc.suggested_key] || 'add';
-          if (action === 'add') {
-            await handleApproveNewColumn(nc);
-          } else if (action.startsWith('merge:')) {
-            const targetKey = action.slice(6);
-            mergeMap.set(nc.suggested_key, targetKey);
-            const targetField = data.registry.find(
-              (f) => (f.entity_type || 'facility') === 'facility' && f.key === targetKey
-            );
-            if (targetField) {
-              const nextAliases = [...new Set([...(targetField.aliases || []), nc.header])];
-              await db.field_registry.update(targetField.id, {
-                aliases: nextAliases,
-                updated_at: new Date().toISOString(),
-                version: (targetField.version || 1) + 1
-              });
-              if (targetKey === 'vn_classification') {
-                mergedVnAliases = nextAliases;
+      // 1. Capture pre-import snapshot in IndexedDB so user can Undo completely (Requirement #2)
+      const snapshotPayload = {
+        facilities: await db.facilities.toArray(),
+        species: await db.species.toArray(),
+        facility_species: await db.facility_species.toArray(),
+        inventory: await db.inventory.toArray(),
+        violations: await db.violations.toArray(),
+        field_registry: await db.field_registry.toArray()
+      };
+      await db.import_snapshots.put({
+        ...createBaseMeta({ id: 'latest-excel-import' }),
+        file_name: fileName || 'excel_import.xlsx',
+        imported_rows: validSelectedRows.length,
+        snapshot_json: JSON.stringify(snapshotPayload)
+      });
+
+      let mergedVnAliases: string[] | null = null;
+      const importedVnGroups = new Set<string>();
+      let createdFacilityCount = 0;
+      let updatedFacilityCount = 0;
+      let skippedFacilityCount = 0;
+      let totalSpeciesLinked = 0;
+
+      await db.transaction(
+        'rw',
+        [db.field_registry, db.facilities, db.species, db.facility_species, db.inventory, db.violations],
+        async () => {
+          const mergeMap = new Map<string, string>();
+          const extraKeys = new Set<string>();
+          const skippedKeys = new Set<string>();
+          for (const nc of preview.newColumns) {
+            const action = newColActions[nc.suggested_key] || 'add';
+            if (action === 'add') {
+              await handleApproveNewColumn(nc);
+              extraKeys.add(nc.suggested_key);
+            } else if (action.startsWith('merge:')) {
+              const targetKey = action.slice(6);
+              mergeMap.set(nc.suggested_key, targetKey);
+              const targetField = data.registry.find(
+                (f) => (f.entity_type || 'facility') === 'facility' && f.key === targetKey
+              );
+              if (targetField) {
+                const nextAliases = [...new Set([...(targetField.aliases || []), nc.header])];
+                await db.field_registry.update(targetField.id, {
+                  aliases: nextAliases,
+                  updated_at: new Date().toISOString(),
+                  version: (targetField.version || 1) + 1
+                });
+                if (targetKey === 'vn_classification') {
+                  mergedVnAliases = nextAliases;
+                }
+              }
+            } else {
+              // Rule #4: Bỏ qua / không chọn Thêm mới hoặc Gộp -> loại bỏ hoàn toàn
+              skippedKeys.add(nc.suggested_key);
+            }
+          }
+          for (const cf of data.registry.filter((f) => f.is_core === false || f.source === 'excel_import' || f.is_custom)) {
+            if (!skippedKeys.has(cf.key)) {
+              extraKeys.add(cf.key);
+            }
+          }
+
+          const knownProvinces = [...new Set((data.locations || []).map((l) => l.province).filter(Boolean))];
+          const vioByRow = new Map(preview.violations.map((v) => [v.row, v.items]));
+          const baseGroupedFacilities = groupFacilityImportRows(rowsToImport, {
+            selectedMap: facRowSelected,
+            mergeMap,
+            extraKeys,
+            skippedKeys,
+            violationsByRow: vioByRow
+          });
+
+          // Apply user-chosen internal duplicate merges ("Gộp chung 1 cơ sở")
+          const internalMatches = detectInternalFacilityDuplicates(baseGroupedFacilities);
+          const groupByKey = new Map<string, GroupedFacilityImport>(
+            baseGroupedFacilities.map((g) => [g.identityKey, { ...g, facilityRow: { ...g.facilityRow }, breedingPurposes: [...g.breedingPurposes], extraFields: { ...g.extraFields }, speciesItems: [...g.speciesItems], violations: [...g.violations] }])
+          );
+          const mergedAwayKeys = new Set<string>();
+          for (const m of internalMatches) {
+            if (internalDupChoices[m.id] !== 'merge') continue;
+            const left = groupByKey.get(m.leftKey);
+            const right = groupByKey.get(m.rightKey);
+            if (!left || !right || mergedAwayKeys.has(m.leftKey) || mergedAwayKeys.has(m.rightKey)) continue;
+            for (const [k, v] of Object.entries(right.facilityRow)) {
+              if (v !== undefined && v !== null && String(v).trim() !== '' && (left.facilityRow[k] === undefined || String(left.facilityRow[k]).trim() === '')) {
+                left.facilityRow[k] = v;
               }
             }
+            for (const [k, v] of Object.entries(right.extraFields)) {
+              if (v !== undefined && v !== null && String(v).trim() !== '' && left.extraFields[k] === undefined) {
+                left.extraFields[k] = v;
+              }
+            }
+            for (const p of right.breedingPurposes) {
+              if (!left.breedingPurposes.includes(p)) left.breedingPurposes.push(p);
+            }
+            left.speciesItems.push(...right.speciesItems);
+            left.violations.push(...right.violations);
+            left.rowIndices.push(...right.rowIndices);
+            left.excelRowNums.push(...right.excelRowNums);
+            mergedAwayKeys.add(m.rightKey);
+          }
+          const groupedFacilities = [...groupByKey.values()].filter((g) => !mergedAwayKeys.has(g.identityKey));
+
+          // Build existing facility index & existing duplicate matches (3 explicit choices: Gộp / Tách / Bỏ)
+          const existingFacilities = await db.facilities.filter((f) => !f.is_deleted).toArray();
+          const existingFacById = new Map<string, Facility>(existingFacilities.map((ef) => [ef.id, ef]));
+          const existingFacByKey = new Map<string, Facility>();
+          for (const ef of existingFacilities) {
+            existingFacByKey.set(buildFacilityIdentityKey(ef), ef);
+          }
+          const existingMatches = detectExistingFacilityDuplicates(groupedFacilities, existingFacilities);
+          const existingMatchByIncomingKey = new Map(existingMatches.map((m) => [m.incomingKey, m]));
+
+          const existingFsAll = await db.facility_species.filter((fs) => !fs.is_deleted).toArray();
+          const existingInvAll = await db.inventory.filter((inv) => !inv.is_deleted).toArray();
+          const existingVioAll = await db.violations.filter((v) => !v.is_deleted).toArray();
+
+          const cleanCodeStatus = (rawCode: string, rawStatus: unknown): string => {
+            const st = String(rawStatus || '').trim();
+            if (isCodeRevokedStatus(st)) return 'Đã thu hồi';
+            if (rawCode) return st && !isPlaceholderCode(st) ? st : 'Hiện hành';
+            return '';
+          };
+
+          const parseCoordNum = (v: unknown): number | null => {
+            if (typeof v === 'number' && Number.isFinite(v)) return v;
+            const s = String(v ?? '').trim().replace(',', '.');
+            if (!s) return null;
+            const n = Number(s);
+            return Number.isFinite(n) ? n : null;
+          };
+
+          for (const grp of groupedFacilities) {
+            const r = grp.facilityRow;
+            const cleanFacCode = sanitizeFacilityCode(r.breeding_code_number ?? r.facility_code);
+            const cleanCitesCode = sanitizeFacilityCode(r.cites_code_number ?? r.cites_code);
+            const cleanSecCitesCode = sanitizeFacilityCode(r.cites_secretariat_code);
+            const facName = String(r.facility_name || '').trim() || cleanFacCode;
+            if (!facName) continue;
+
+            // Rule #1: Honor user's 3-way choice (Gộp / Tách / Bỏ) for duplicates against existing IndexedDB facilities
+            const dbMatch = existingMatchByIncomingKey.get(grp.identityKey);
+            const dbChoice = dbMatch ? existingDupChoices[dbMatch.id] || 'merge' : 'split';
+            if (dbMatch && dbChoice === 'skip') {
+              skippedFacilityCount++;
+              continue;
+            }
+
+            const normalizedProvince = normalizeProvinceName(r.facility_province, knownProvinces);
+            const normalizedOwnerProvince = normalizeProvinceName(r.owner_province, knownProvinces);
+            const normalizedManagerProvince = normalizeProvinceName(r.manager_province, knownProvinces);
+            // Rule #1: NEVER auto-concatenate address_detail from province/commune/village! Keep each tier independent.
+            const incomingFacDetail = String(r.facility_address_detail || '').trim();
+            const incomingOwnerDetail = String(r.owner_address_detail || '').trim();
+            const incomingManagerDetail = String(r.manager_address_detail || '').trim();
+            const incomingLat = parseCoordNum(r.coord_google_x);
+            const incomingLng = parseCoordNum(r.coord_google_y);
+
+            // Rule #4: Filter extraFields strictly to approved extraKeys only (never skippedKeys)
+            const approvedExtra: Record<string, any> = {};
+            for (const [ek, ev] of Object.entries(grp.extraFields)) {
+              if (!skippedKeys.has(ek) && extraKeys.has(ek)) {
+                approvedExtra[ek] = ev;
+              }
+            }
+
+            const existingFac =
+              dbChoice === 'split'
+                ? undefined
+                : (dbMatch ? existingFacById.get(dbMatch.existingFacilityId) : undefined) ||
+                  existingFacByKey.get(grp.identityKey);
+            let facId: string;
+            const finalOwnerName = String(r.owner_name || existingFac?.owner_name || '').trim();
+
+            if (existingFac) {
+              facId = existingFac.id;
+              const mergedPurposes = [
+                ...new Set([...(existingFac.breeding_purposes || []), ...grp.breedingPurposes].filter(Boolean))
+              ];
+              const mergedExtra = {
+                ...(existingFac.extra_fields || {}),
+                ...approvedExtra
+              };
+              const finalFacCode = cleanFacCode || sanitizeFacilityCode(existingFac.facility_code);
+              const finalCitesCode = cleanCitesCode || sanitizeFacilityCode(existingFac.cites_code);
+              const finalProvince =
+                normalizedProvince || normalizeProvinceName(existingFac.province, knownProvinces) || '';
+              const finalCommune = String(r.facility_commune || existingFac.commune || '').trim();
+              const finalVillage = String(r.facility_village || existingFac.village || '').trim();
+
+              const updatedFac: Facility = {
+                ...existingFac,
+                ...mergedExtra,
+                extra_fields: Object.keys(mergedExtra).length > 0 ? mergedExtra : existingFac.extra_fields,
+                facility_code: finalFacCode,
+                code_status:
+                  cleanCodeStatus(finalFacCode, r.breeding_code_status) ||
+                  cleanCodeStatus(finalFacCode, existingFac.code_status),
+                code_issue_date: String(r.breeding_code_issue_date || existingFac.code_issue_date || ''),
+                cites_code: finalCitesCode,
+                cites_code_issue_date: String(r.cites_code_issue_date || existingFac.cites_code_issue_date || ''),
+                cites_code_status:
+                  cleanCodeStatus(finalCitesCode, r.cites_code_status) ||
+                  cleanCodeStatus(finalCitesCode, existingFac.cites_code_status),
+                cites_secretariat_code: cleanSecCitesCode || sanitizeFacilityCode(existingFac.cites_secretariat_code),
+                cites_secretariat_issue_date: String(
+                  r.cites_secretariat_issue_date || existingFac.cites_secretariat_issue_date || ''
+                ),
+                facility_name: facName || existingFac.facility_name,
+                activity_status: String(r.activity_status || existingFac.activity_status || 'Đang hoạt động'),
+                breeding_purposes: mergedPurposes,
+                owner_name: finalOwnerName,
+                owner_type: String(r.owner_type || existingFac.owner_type || 'Cá nhân'),
+                owner_phone: String(r.owner_phone || existingFac.owner_phone || ''),
+                owner_cccd: String(r.owner_id_number || existingFac.owner_cccd || ''),
+                owner_cccd_issue_date: String(r.owner_id_issue_date || existingFac.owner_cccd_issue_date || ''),
+                owner_province: normalizedOwnerProvince || existingFac.owner_province || '',
+                owner_commune: String(r.owner_commune || existingFac.owner_commune || '').trim(),
+                owner_village: String(r.owner_village || existingFac.owner_village || '').trim(),
+                owner_address_detail: incomingOwnerDetail || existingFac.owner_address_detail || '',
+                owner_address: incomingOwnerDetail || existingFac.owner_address || '',
+                business_reg_number: String(r.business_reg_number || existingFac.business_reg_number || ''),
+                business_reg_issue_date: String(r.business_reg_issue_date || existingFac.business_reg_issue_date || ''),
+                owner_tax_code: String(r.tax_code_number || existingFac.owner_tax_code || ''),
+                tax_code_issue_date: String(r.tax_code_issue_date || existingFac.tax_code_issue_date || ''),
+                owner_is_manager:
+                  r.owner_is_manager !== undefined
+                    ? r.owner_is_manager === 'Có' || r.owner_is_manager === true
+                    : existingFac.owner_is_manager,
+                // Rule #3: NEVER auto-copy owner_name to manager_name!
+                manager_name: String(r.manager_name || existingFac.manager_name || '').trim(),
+                manager_phone: String(r.manager_phone || existingFac.manager_phone || ''),
+                manager_cccd: String(r.manager_id_number || existingFac.manager_cccd || ''),
+                manager_cccd_issue_date: String(r.manager_id_issue_date || existingFac.manager_cccd_issue_date || ''),
+                manager_province: normalizedManagerProvince || existingFac.manager_province || '',
+                manager_commune: String(r.manager_commune || existingFac.manager_commune || '').trim(),
+                manager_village: String(r.manager_village || existingFac.manager_village || '').trim(),
+                manager_address_detail: incomingManagerDetail || existingFac.manager_address_detail || '',
+                manager_address: incomingManagerDetail || existingFac.manager_address || '',
+                province: finalProvince,
+                commune: finalCommune,
+                village: finalVillage,
+                address_full: incomingFacDetail || existingFac.address_full || '',
+                lat: incomingLat !== null ? incomingLat : existingFac.lat,
+                lng: incomingLng !== null ? incomingLng : existingFac.lng,
+                management_unit: String(r.management_unit || existingFac.management_unit || 'Hạt Kiểm lâm khu vực I'),
+                violation_status: grp.violations.length > 0 ? 'Đã xử phạt' : existingFac.violation_status,
+                note: String(r.notes || existingFac.note || ''),
+                updated_at: new Date().toISOString(),
+                version: (existingFac.version || 1) + 1,
+                sync_status: 'pending'
+              };
+              await db.facilities.put(updatedFac);
+              existingFacByKey.set(grp.identityKey, updatedFac);
+              existingFacById.set(updatedFac.id, updatedFac);
+              updatedFacilityCount++;
+            } else {
+              facId = crypto.randomUUID();
+              const finalProvince = normalizedProvince || '';
+              const finalCommune = String(r.facility_commune || '').trim();
+              const finalVillage = String(r.facility_village || '').trim();
+
+              const newFac: Facility = {
+                ...createBaseMeta({ id: facId }),
+                ...approvedExtra,
+                extra_fields: Object.keys(approvedExtra).length > 0 ? approvedExtra : undefined,
+                facility_code: cleanFacCode,
+                code_status: cleanCodeStatus(cleanFacCode, r.breeding_code_status),
+                code_issue_date: String(r.breeding_code_issue_date || ''),
+                cites_code: cleanCitesCode,
+                cites_code_issue_date: String(r.cites_code_issue_date || ''),
+                cites_code_status: cleanCodeStatus(cleanCitesCode, r.cites_code_status),
+                cites_secretariat_code: cleanSecCitesCode,
+                cites_secretariat_issue_date: String(r.cites_secretariat_issue_date || ''),
+                facility_name: facName,
+                activity_status: String(r.activity_status || 'Đang hoạt động'),
+                breeding_purposes: grp.breedingPurposes,
+                owner_name: finalOwnerName,
+                owner_type: String(r.owner_type || 'Cá nhân'),
+                owner_phone: String(r.owner_phone || ''),
+                owner_cccd: String(r.owner_id_number || ''),
+                owner_cccd_issue_date: String(r.owner_id_issue_date || ''),
+                owner_province: normalizedOwnerProvince,
+                owner_commune: String(r.owner_commune || '').trim(),
+                owner_village: String(r.owner_village || '').trim(),
+                owner_address_detail: incomingOwnerDetail,
+                owner_address: incomingOwnerDetail,
+                business_reg_number: String(r.business_reg_number || ''),
+                business_reg_issue_date: String(r.business_reg_issue_date || ''),
+                owner_tax_code: String(r.tax_code_number || ''),
+                tax_code_issue_date: String(r.tax_code_issue_date || ''),
+                owner_is_manager: r.owner_is_manager === 'Có' || r.owner_is_manager === true,
+                // Rule #3: NEVER auto-copy owner_name to manager_name! Leave blank ("") if missing in Excel
+                manager_name: String(r.manager_name || '').trim(),
+                manager_phone: String(r.manager_phone || ''),
+                manager_cccd: String(r.manager_id_number || ''),
+                manager_cccd_issue_date: String(r.manager_id_issue_date || ''),
+                manager_province: normalizedManagerProvince,
+                manager_commune: String(r.manager_commune || '').trim(),
+                manager_village: String(r.manager_village || '').trim(),
+                manager_address_detail: incomingManagerDetail,
+                manager_address: incomingManagerDetail,
+                province: finalProvince,
+                commune: finalCommune,
+                village: finalVillage,
+                address_full: incomingFacDetail,
+                lat: incomingLat,
+                lng: incomingLng,
+                management_unit: String(r.management_unit || 'Hạt Kiểm lâm khu vực I'),
+                violation_status: grp.violations.length > 0 ? 'Đã xử phạt' : 'Chưa xử phạt',
+                note: String(r.notes || '')
+              };
+              await db.facilities.put(newFac);
+              if (dbChoice !== 'split') {
+                existingFacByKey.set(grp.identityKey, newFac);
+              }
+              existingFacById.set(newFac.id, newFac);
+              createdFacilityCount++;
+            }
+
+            // Link all species items belonging to this unique facility (upsert per species to avoid duplicates)
+            for (const spItem of grp.speciesItems) {
+              if (
+                spItem.vn_classification &&
+                spItem.vn_classification !== UNVERIFIED_CLASSIFICATION_LABEL
+              ) {
+                importedVnGroups.add(spItem.vn_classification);
+              }
+              const targetVn = spItem.species_vietnamese_name;
+              const targetSci = spItem.species_scientific_name;
+              let sp = await db.species
+                .filter(
+                  (s) =>
+                    !s.is_deleted &&
+                    Boolean(
+                      (targetSci && normalizeSciKey(s.scientific_name) === normalizeSciKey(targetSci)) ||
+                        (targetVn && s.vietnamese_name.toLowerCase() === targetVn.toLowerCase())
+                    )
+                )
+                .first();
+              if (!sp) {
+                const importedVnCls =
+                  spItem.vn_classification === UNVERIFIED_CLASSIFICATION_LABEL ? '' : spItem.vn_classification;
+                const spId = crypto.randomUUID();
+                sp = {
+                  ...createBaseMeta({ id: spId }),
+                  species_code: `SP-IMP-${Math.floor(100 + Math.random() * 900)}`,
+                  vietnamese_name: targetVn,
+                  scientific_name: targetSci,
+                  other_names: spItem.species_other_name ? [spItem.species_other_name] : [],
+                  vn_classification: importedVnCls,
+                  vn_priority: computeVnPriorityForDoc(importedVnCls, activeVnDocCode, false),
+                  cites_appendix: spItem.cites_classification || 'Không',
+                  legal_source: importedVnCls ? activeVnDocCode : '',
+                  effective_date: '2026-01-01',
+                  status: 'Đang áp dụng'
+                } as Species;
+                await db.species.put(sp);
+              }
+
+              const invNums = {
+                bm_duc: spItem.bm_duc,
+                bm_cai: spItem.bm_cai,
+                k_duc: spItem.k_duc,
+                k_cai: spItem.k_cai,
+                k_cxd: spItem.k_cxd
+              };
+
+              const existingFs = existingFsAll.find(
+                (fs) => fs.facility_id === facId && fs.species_id === sp!.id
+              );
+              if (existingFs) {
+                await db.facility_species.update(existingFs.id, {
+                  purpose: grp.breedingPurposes.join(', ') || existingFs.purpose,
+                  farming_form: spItem.species_farming_form || existingFs.farming_form,
+                  updated_at: new Date().toISOString(),
+                  version: (existingFs.version || 1) + 1,
+                  sync_status: 'pending'
+                });
+                const existingInv = existingInvAll.find(
+                  (inv) => inv.facility_species_id === existingFs.id
+                );
+                if (existingInv) {
+                  await db.inventory.update(existingInv.id, {
+                    ...invNums,
+                    total: computeInventoryTotal(invNums),
+                    updated_at: new Date().toISOString(),
+                    version: (existingInv.version || 1) + 1,
+                    sync_status: 'pending'
+                  });
+                } else {
+                  const newInv = {
+                    ...createBaseMeta(),
+                    facility_species_id: existingFs.id,
+                    facility_id: facId,
+                    species_id: sp.id,
+                    ...invNums,
+                    total: computeInventoryTotal(invNums)
+                  };
+                  await db.inventory.put(newInv);
+                  existingInvAll.push(newInv);
+                }
+              } else {
+                const fsId = crypto.randomUUID();
+                const newFs = {
+                  ...createBaseMeta({ id: fsId }),
+                  facility_id: facId,
+                  species_id: sp.id,
+                  purpose: grp.breedingPurposes.join(', '),
+                  farming_form: spItem.species_farming_form || undefined
+                };
+                await db.facility_species.put(newFs);
+                existingFsAll.push(newFs);
+
+                const newInv = {
+                  ...createBaseMeta(),
+                  facility_species_id: fsId,
+                  facility_id: facId,
+                  species_id: sp.id,
+                  ...invNums,
+                  total: computeInventoryTotal(invNums)
+                };
+                await db.inventory.put(newInv);
+                existingInvAll.push(newInv);
+              }
+              totalSpeciesLinked++;
+            }
+
+            // Link deduplicated violations for this facility
+            for (const vItem of grp.violations) {
+              const decNum = String(vItem.violation_decision_number || '');
+              const decDate = String(vItem.violation_decision_date || '');
+              const act = String(vItem.violation_act || '');
+              const dupVio = existingVioAll.some(
+                (ev) =>
+                  ev.facility_id === facId &&
+                  ev.decision_number === decNum &&
+                  ev.decision_date === decDate &&
+                  ev.act === act
+              );
+              if (dupVio) continue;
+              const vio: ViolationRecord = {
+                ...createBaseMeta(),
+                facility_id: facId,
+                decision_number: decNum,
+                decision_date: decDate,
+                authority: String(vItem.violation_authority || ''),
+                subject: String(vItem.violation_subject || finalOwnerName),
+                act,
+                legal_basis: String(vItem.violation_legal_basis || ''),
+                fine_amount: 0,
+                status: 'Đã xử lý',
+                note: 'Tách tự động từ ô Alt+Enter Excel 3 tầng'
+              };
+              await db.violations.put(vio);
+              existingVioAll.push(vio);
+            }
           }
         }
-        const vioByRow = new Map(preview.violations.map((v) => [v.row, v.items]));
+      );
 
-        const rowsToImport = editedImportRows.length === preview.rows.length ? editedImportRows : preview.rows;
-        for (let rowIdx = 0; rowIdx < rowsToImport.length; rowIdx++) {
-          if (facRowSelected[rowIdx] === false) continue;
-          const rawRow = rowsToImport[rowIdx];
-          const r: Record<string, any> = { ...rawRow };
-          for (const [srcKey, tgtKey] of mergeMap.entries()) {
-            if (r[srcKey] !== undefined && (r[tgtKey] === undefined || r[tgtKey] === '')) {
-              r[tgtKey] = r[srcKey];
-            }
-          }
-          if (r.vn_classification && String(r.vn_classification).trim()) {
-            importedVnGroups.add(String(r.vn_classification).trim());
-          }
-          const facName = String(r.facility_name || '').trim();
-          if (!facName) continue;
+      const importedFacilityCount = createdFacilityCount + updatedFacilityCount;
 
-          const parsedPurposes = Array.isArray(r.breeding_purpose)
-            ? r.breeding_purpose.map((x: any) => String(x).trim()).filter(Boolean)
-            : String(r.breeding_purpose || '')
-                .split(/[,;/]+/)
-                .map((x) => x.trim())
-                .filter(Boolean);
-          const facId = crypto.randomUUID();
-          const fac: Facility = {
-            ...createBaseMeta({ id: facId }),
-            facility_code: String(r.breeding_code_number || ''),
-            code_status: r.breeding_code_number ? 'Hiện hành' : '',
-            code_issue_date: String(r.breeding_code_issue_date || ''),
-            facility_name: facName,
-            activity_status: String(r.activity_status || 'Đang hoạt động'),
-            breeding_purposes: parsedPurposes,
-            owner_name: String(r.owner_name || ''),
-            owner_type: String(r.owner_type || 'Cá nhân'),
-            owner_phone: String(r.owner_phone || ''),
-            owner_cccd: String(r.owner_id_number || ''),
-            owner_is_manager: r.owner_is_manager === 'Có' || r.owner_is_manager === true,
-            manager_name: String(r.manager_name || r.owner_name || ''),
-            province: String(r.facility_province || 'Hải Phòng'),
-            commune: String(r.facility_commune || ''),
-            village: String(r.facility_village || ''),
-            address_full:
-              String(r.facility_address_detail || '') ||
-              [r.facility_village, r.facility_commune, r.facility_province].filter(Boolean).join(', '),
-            lat: typeof r.coord_google_x === 'number' ? r.coord_google_x : null,
-            lng: typeof r.coord_google_y === 'number' ? r.coord_google_y : null,
-            management_unit: String(r.management_unit || 'Hạt Kiểm lâm khu vực I'),
-            violation_status: vioByRow.has(r._row) ? 'Đã xử phạt' : 'Chưa xử phạt',
-            note: String(r.notes || '')
-          };
-          await db.facilities.put(fac);
-
-          if (r.species_vietnamese_name) {
-            let sp = await db.species
-              .filter((s) => !s.is_deleted && s.vietnamese_name.toLowerCase() === String(r.species_vietnamese_name).toLowerCase())
-              .first();
-            if (!sp) {
-              const activeVnDocCode = await getActiveVnDocCodeFromDb();
-              const importedVnCls = String(r.vn_classification || 'Thông thường');
-              const spId = crypto.randomUUID();
-              sp = {
-                ...createBaseMeta({ id: spId }),
-                species_code: `SP-IMP-${Math.floor(100 + Math.random() * 900)}`,
-                vietnamese_name: String(r.species_vietnamese_name),
-                scientific_name: String(r.species_scientific_name || ''),
-                other_names: r.species_other_name ? [String(r.species_other_name)] : [],
-                vn_classification: importedVnCls,
-                vn_priority: computeVnPriorityForDoc(importedVnCls, activeVnDocCode, false),
-                cites_appendix: String(r.cites_classification || 'Không'),
-                legal_source: activeVnDocCode,
-                effective_date: '2026-01-01',
-                status: 'Đang áp dụng'
-              } as Species;
-              await db.species.put(sp);
-            }
-
-            const fsId = crypto.randomUUID();
-            await db.facility_species.put({
-              ...createBaseMeta({ id: fsId }),
-              facility_id: facId,
-              species_id: sp.id,
-              purpose: parsedPurposes.join(', '),
-              farming_form: r.species_farming_form ? String(r.species_farming_form).trim() : undefined
-            });
-
-            const invNums = {
-              bm_duc: Number(r.quantity_parent_male || 0),
-              bm_cai: Number(r.quantity_parent_female || 0),
-              k_duc: Number(r.quantity_other_male || 0),
-              k_cai: Number(r.quantity_other_female || 0),
-              k_cxd: Number(r.quantity_other_unknown || 0)
-            };
-            await db.inventory.put({
-              ...createBaseMeta(),
-              facility_species_id: fsId,
-              facility_id: facId,
-              species_id: sp.id,
-              ...invNums,
-              total: computeInventoryTotal(invNums)
-            });
-          }
-
-          for (const vItem of vioByRow.get(r._row) || []) {
-            const vio: ViolationRecord = {
-              ...createBaseMeta(),
-              facility_id: facId,
-              decision_number: String(vItem.violation_decision_number || ''),
-              decision_date: String(vItem.violation_decision_date || ''),
-              authority: String(vItem.violation_authority || ''),
-              subject: String(vItem.violation_subject || fac.owner_name),
-              act: String(vItem.violation_act || ''),
-              legal_basis: String(vItem.violation_legal_basis || ''),
-              fine_amount: 0,
-              status: 'Đã xử lý',
-              note: 'Tách tự động từ ô Alt+Enter Excel 3 tầng'
-            };
-            await db.violations.put(vio);
-          }
+      // Save toggled "Lưu loài mới" entries into custom_species_overrides (auto-synced via DongBo_*.json on Google Drive)
+      let savedNewSpeciesCount = 0;
+      const savedOverrideKeys = new Set<string>();
+      for (const v of rowVerifications) {
+        if (v.speciesStatus !== 'unmatched') continue;
+        const baseRow = preview.rows[v.rowIdx] || {};
+        const sciNorm = normalizeSciKey(baseRow.species_scientific_name);
+        const vnNorm = normalizeVnKey(baseRow.species_vietnamese_name);
+        const gKey = sciNorm ? `sci::${sciNorm}` : vnNorm ? `vn::${vnNorm}` : `row::${v.rowIdx}`;
+        if (!saveNewSpeciesMap[gKey] || savedOverrideKeys.has(gKey)) continue;
+        savedOverrideKeys.add(gKey);
+        const curRow = rowsToImport[v.rowIdx] || {};
+        const sciVal = String(curRow.species_scientific_name || '').trim();
+        const vnVal = String(curRow.species_vietnamese_name || '').trim();
+        const vnClsRaw = String(curRow.vn_classification || '').trim();
+        const citesVal = String(curRow.cites_classification || 'Không').trim();
+        if (sciVal || vnVal) {
+          await saveCustomSpeciesOverride({
+            scientific_name: sciVal || vnVal,
+            vietnamese_name: vnVal,
+            vn_classification: vnClsRaw === UNVERIFIED_CLASSIFICATION_LABEL ? '' : vnClsRaw,
+            cites_appendix: citesVal || 'Không'
+          });
+          savedNewSpeciesCount++;
         }
       }
-    );
 
-    if (mergedVnAliases) {
-      await syncUnifiedVnClassificationFields({ aliases: mergedVnAliases });
-    }
-    if (importedVnGroups.size > 0) {
-      await syncVnOptionsFromData([...importedVnGroups]);
-    }
+      if (mergedVnAliases) {
+        await syncUnifiedVnClassificationFields({ aliases: mergedVnAliases });
+      }
+      if (importedVnGroups.size > 0) {
+        await syncVnOptionsFromData([...importedVnGroups]);
+      }
 
-    await logAudit('IMPORT_EXCEL_3TIER', 'facilities', 'batch', `Nhập thành công ${preview.rows.length} dòng từ ${fileName}`);
-    await runDataAudit();
-    showToast(`Đã nhập toàn vẹn ${preview.rows.length} dòng dữ liệu từ Excel 3 tầng (đã lưu bản chụp Hoàn tác)!`);
-    setPreview(null);
+      await logAudit(
+        'IMPORT_EXCEL_3TIER',
+        'facilities',
+        'batch',
+        `Nhập thành công ${importedFacilityCount} cơ sở nuôi (tạo mới ${createdFacilityCount}, cập nhật ${updatedFacilityCount} · ${totalSpeciesLinked} mục loài) từ ${fileName}${
+          savedNewSpeciesCount > 0 ? ` (lưu ${savedNewSpeciesCount} loài mới)` : ''
+        }`
+      );
+      await runDataAudit();
+      showToast(
+        `Đã nhập thành công ${importedFacilityCount} cơ sở nuôi (${
+          updatedFacilityCount > 0 || skippedFacilityCount > 0
+            ? `tạo mới ${createdFacilityCount}, gộp ${updatedFacilityCount}${skippedFacilityCount > 0 ? `, bỏ qua ${skippedFacilityCount}` : ''}`
+            : `gộp từ ${validSelectedRows.length} dòng loài`
+        })${
+          savedNewSpeciesCount > 0 ? ` & lưu ${savedNewSpeciesCount} loài mới (tự đồng bộ Drive)` : ''
+        }!`
+      );
+      setPreview(null);
+      setSaveNewSpeciesMap({});
+      setSelectedStandardSpeciesMap({});
+      setActiveStandardPickerKey(null);
+      setStandardPickerQuery('');
+      setImportErrorBanner('');
+    } catch (err: any) {
+      console.error('handleConfirmAtomicImport error:', err);
+      const errMsg = `Lỗi khi nhập dữ liệu: ${err?.message || String(err)}`;
+      setImportErrorBanner(errMsg);
+      showToast(errMsg);
+    } finally {
+      setImportingExcel(false);
+    }
   };
 
   const handleUndoLastImport = async () => {
@@ -1600,6 +2236,17 @@ export const ExcelModule: React.FC<Props> = ({ showToast }) => {
             >
               <Download className="w-4 h-4" /> Xuất dữ liệu ra Excel 3 tầng
             </button>
+            <button
+              type="button"
+              onClick={() => {
+                setAlsoDeleteExcelCustomFields(false);
+                setDeleteFacModalOpen(true);
+              }}
+              className="h-9 px-3 rounded-lg border border-red-300 bg-white hover:bg-red-50 text-red-700 text-xs font-semibold flex items-center gap-1.5"
+              title="Xóa dữ liệu cơ sở nuôi (tuyệt đối không ảnh hưởng dữ liệu lõi)"
+            >
+              <Trash2 className="w-4 h-4" /> Xóa dữ liệu
+            </button>
           </div>
         )}
       </div>
@@ -1795,41 +2442,69 @@ export const ExcelModule: React.FC<Props> = ({ showToast }) => {
             {parseErr && <div className="text-xs text-red-600 font-medium">{parseErr}</div>}
           </div>
 
-          {preview && (
+          {preview && (() => {
+            const previewRowsActive =
+              editedImportRows.length === preview.rows.length ? editedImportRows : preview.rows;
+            const previewGroups = groupFacilityImportRows(previewRowsActive, {
+              selectedMap: facRowSelected
+            });
+            return (
             <div className="bg-white rounded-xl border border-forest-200 p-4 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-forest-100 pb-3">
                 <div>
                   <h4 className="font-semibold text-forest-900">Xem trước trước khi nhập</h4>
-                  <p className="text-xs text-slate-500">
-                    Đọc được <b>{preview.total}</b> dòng · Khớp <b>{Object.keys(preview.mapped).length}</b> cột ·{' '}
+                  <p className="text-xs text-slate-600">
+                    <b className="text-forest-900">{previewGroups.length} cơ sở nuôi</b> (gộp từ <b>{preview.total}</b> dòng loài trong Excel) · Khớp <b>{Object.keys(preview.mapped).length}</b> cột ·{' '}
                     <b>{preview.violations.length}</b> dòng có vi phạm · <b>{preview.errors.length}</b> lỗi
                   </p>
                 </div>
                 <button
+                  type="button"
                   onClick={handleConfirmAtomicImport}
-                  disabled={preview.errors.length > 0 || preview.total === 0}
-                  className="h-10 px-4 rounded-lg bg-forest-600 hover:bg-forest-700 text-white text-sm font-medium flex items-center gap-1.5 disabled:opacity-40"
+                  disabled={importingExcel}
+                  className="h-10 px-4 rounded-lg bg-forest-600 hover:bg-forest-700 text-white text-sm font-medium flex items-center gap-1.5 disabled:opacity-50"
                 >
-                  <CheckCircle2 className="w-4 h-4" /> Xác nhận nhập vào IndexedDB
+                  <CheckCircle2 className="w-4 h-4" />
+                  {importingExcel ? 'Đang nhập dữ liệu...' : 'Xác nhận nhập dữ liệu'}
                 </button>
               </div>
 
+              {importErrorBanner && (
+                <div className="rounded-lg bg-red-50 border border-red-300 px-3.5 py-2.5 text-xs text-red-800 font-medium flex items-start gap-2">
+                  <AlertTriangle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+                  <span>{importErrorBanner}</span>
+                </div>
+              )}
+
               {preview.newColumns.length > 0 && (
-                <div className="rounded-lg bg-amber-50 border border-amber-200 p-3 space-y-2">
-                  <div className="text-xs font-semibold text-amber-900 flex items-center gap-1.5">
-                    <PlusCircle className="w-4 h-4" /> Phát hiện {preview.newColumns.length} cột mới — Chọn Thêm mới vào dữ liệu lõi HOẶC Gộp vào trường có sẵn:
+                <div className="rounded-xl bg-[#C2410C] border-2 border-[#2563EB] p-4 space-y-2.5 shadow-md text-white">
+                  <div className="text-xs font-bold text-white flex items-center gap-1.5">
+                    <PlusCircle className="w-4 h-4 text-white shrink-0" /> Phát hiện {preview.newColumns.length} cột/trường thông tin mới — Chọn Thêm mới (gắn cờ trường phụ Excel), Gộp vào trường có sẵn, hoặc Bỏ qua:
                   </div>
                   {preview.newColumns.map((nc) => (
-                    <div key={nc.suggested_key} className="flex flex-wrap items-center justify-between gap-2 text-xs bg-white p-2 rounded border border-amber-200">
-                      <span>
-                        <b>{nc.header}</b> → <code>{nc.suggested_key}</code> ({nc.suggested_type})
+                    <div key={nc.suggested_key} className="flex flex-wrap items-center justify-between gap-2 text-xs bg-white text-slate-900 p-2.5 rounded-lg border border-[#2563EB]/40 shadow-sm">
+                      <span className="font-medium text-slate-900">
+                        <b className="text-slate-950">{nc.header}</b> → <code className="px-1 py-0.5 rounded bg-slate-100 text-slate-800">{nc.suggested_key}</code> ({nc.suggested_type})
                       </span>
                       <select
                         value={newColActions[nc.suggested_key] || 'add'}
-                        onChange={(e) => setNewColActions({ ...newColActions, [nc.suggested_key]: e.target.value })}
-                        className="h-8 rounded border border-amber-300 bg-white px-2 text-xs font-medium"
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          if (val === 'skip') {
+                            setConfirmSkipState({
+                              itemLabel: `Cột Excel mới "${nc.header}" (${nc.suggested_key})`,
+                              warningDetail:
+                                'Dữ liệu của cột này sẽ bị loại bỏ hoàn toàn và KHÔNG được lưu vào Cơ sở nuôi hay đồng bộ Google Drive.',
+                              onConfirm: () =>
+                                setNewColActions((prev) => ({ ...prev, [nc.suggested_key]: 'skip' }))
+                            });
+                          } else {
+                            setNewColActions({ ...newColActions, [nc.suggested_key]: val });
+                          }
+                        }}
+                        className="h-8 rounded border border-slate-300 bg-white text-slate-900 px-2 text-xs font-semibold"
                       >
-                        <option value="add">(a) Thêm mới vào dữ liệu lõi (Field Registry)</option>
+                        <option value="add">(a) Thêm mới (trường phụ từ Excel)</option>
                         <option value="skip">Bỏ qua cột này</option>
                         {engineRegistry.map((f) => (
                           <option key={f.key} value={`merge:${f.key}`}>
@@ -1841,6 +2516,151 @@ export const ExcelModule: React.FC<Props> = ({ showToast }) => {
                   ))}
                 </div>
               )}
+
+              {/* Rule #1: Internal Excel Duplicate Detection (Gộp chung 1 cơ sở / Tách riêng) */}
+              {(() => {
+                const internalDups = detectInternalFacilityDuplicates(previewGroups);
+                if (!internalDups.length) return null;
+                return (
+                  <div className="rounded-xl border-2 border-amber-400 bg-amber-50/90 p-3.5 space-y-2.5 text-xs">
+                    <div className="font-bold text-amber-950 flex items-center gap-1.5">
+                      <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0" />
+                      Phát hiện {internalDups.length} cặp cơ sở có dấu hiệu trùng thông tin trong file Excel — Chọn Gộp chung hoặc Tách riêng:
+                    </div>
+                    {internalDups.map((m) => {
+                      const choice = internalDupChoices[m.id] || 'split';
+                      return (
+                        <div key={m.id} className="rounded-lg bg-white border border-amber-200 p-2.5 space-y-1.5">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="font-semibold text-slate-900">
+                              <span>{m.leftName}</span>{' '}
+                              <span className="text-slate-500 font-normal">(Dòng {m.leftRows.join(', ')})</span>
+                              {' ↔ '}
+                              <span>{m.rightName}</span>{' '}
+                              <span className="text-slate-500 font-normal">(Dòng {m.rightRows.join(', ')})</span>
+                            </div>
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => setInternalDupChoices((prev) => ({ ...prev, [m.id]: 'merge' }))}
+                                className={`h-7 px-2.5 rounded-lg text-[11px] font-semibold border ${
+                                  choice === 'merge'
+                                    ? 'bg-forest-600 text-white border-forest-600'
+                                    : 'bg-white text-forest-800 border-forest-300 hover:bg-forest-50'
+                                }`}
+                              >
+                                Gộp chung 1 cơ sở
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setInternalDupChoices((prev) => ({ ...prev, [m.id]: 'split' }))}
+                                className={`h-7 px-2.5 rounded-lg text-[11px] font-semibold border ${
+                                  choice === 'split'
+                                    ? 'bg-blue-600 text-white border-blue-600'
+                                    : 'bg-white text-blue-800 border-blue-300 hover:bg-blue-50'
+                                }`}
+                              >
+                                Tách riêng
+                              </button>
+                            </div>
+                          </div>
+                          <div className="text-[11px] text-amber-900">
+                            <b>Trùng trường:</b>{' '}
+                            {m.matchedFields.map((f) => `${f.label}: "${f.value}"`).join(' · ')}
+                          </div>
+                          {m.differences.length > 0 && (
+                            <div className="text-[11px] text-slate-600">
+                              <b>Khác nhau:</b>{' '}
+                              {m.differences.map((d) => `${d.label} (${d.left} ≠ ${d.right})`).join(' · ')}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                );
+              })()}
+
+              {/* Rule #1: Duplicate Detection against Existing IndexedDB Facilities (Gộp / Tách / Bỏ) */}
+              {(() => {
+                const existingDups = detectExistingFacilityDuplicates(previewGroups, data?.facilities || []);
+                if (!existingDups.length) return null;
+                return (
+                  <div className="rounded-xl border-2 border-blue-400 bg-blue-50/90 p-3.5 space-y-2.5 text-xs">
+                    <div className="font-bold text-blue-950 flex items-center gap-1.5">
+                      <AlertTriangle className="w-4 h-4 text-blue-700 shrink-0" />
+                      Phát hiện {existingDups.length} cơ sở trùng với dữ liệu đã có trong App — Chọn Gộp / Tách / Bỏ:
+                    </div>
+                    {existingDups.map((m) => {
+                      const choice = existingDupChoices[m.id] || 'merge';
+                      return (
+                        <div key={m.id} className="rounded-lg bg-white border border-blue-200 p-2.5 space-y-1.5">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="font-semibold text-slate-900">
+                              File Excel: <span className="text-blue-900">{m.incomingName}</span>{' '}
+                              <span className="text-slate-500 font-normal">(Dòng {m.incomingRows.join(', ')})</span>
+                              {' ↔ '}Đã có: <span className="text-forest-800">{m.existingFacilityName}</span>
+                            </div>
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => setExistingDupChoices((prev) => ({ ...prev, [m.id]: 'merge' }))}
+                                className={`h-7 px-2.5 rounded-lg text-[11px] font-semibold border ${
+                                  choice === 'merge'
+                                    ? 'bg-forest-600 text-white border-forest-600'
+                                    : 'bg-white text-forest-800 border-forest-300 hover:bg-forest-50'
+                                }`}
+                              >
+                                Gộp
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setExistingDupChoices((prev) => ({ ...prev, [m.id]: 'split' }))}
+                                className={`h-7 px-2.5 rounded-lg text-[11px] font-semibold border ${
+                                  choice === 'split'
+                                    ? 'bg-blue-600 text-white border-blue-600'
+                                    : 'bg-white text-blue-800 border-blue-300 hover:bg-blue-50'
+                                }`}
+                              >
+                                Tách
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setConfirmSkipState({
+                                    itemLabel: `Cơ sở "${m.incomingName}" (Dòng ${m.incomingRows.join(', ')})`,
+                                    warningDetail:
+                                      'Cơ sở này sẽ bị bỏ qua hoàn toàn khi bấm Xác nhận nhập dữ liệu (không gộp, không tạo mới).',
+                                    onConfirm: () =>
+                                      setExistingDupChoices((prev) => ({ ...prev, [m.id]: 'skip' }))
+                                  })
+                                }
+                                className={`h-7 px-2.5 rounded-lg text-[11px] font-semibold border ${
+                                  choice === 'skip'
+                                    ? 'bg-slate-600 text-white border-slate-600'
+                                    : 'bg-white text-amber-800 border-amber-300 hover:bg-amber-50'
+                                }`}
+                              >
+                                Bỏ
+                              </button>
+                            </div>
+                          </div>
+                          <div className="text-[11px] text-blue-900">
+                            <b>Trùng trường:</b>{' '}
+                            {m.matchedFields.map((f) => `${f.label}: "${f.value}"`).join(' · ')}
+                          </div>
+                          {m.differences.length > 0 && (
+                            <div className="text-[11px] text-slate-600">
+                              <b>Khác nhau:</b>{' '}
+                              {m.differences.map((d) => `${d.label} (Excel: ${d.incoming} ≠ App: ${d.existing})`).join(' · ')}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                );
+              })()}
 
               {preview.errors.length > 0 && (
                 <div className="rounded-lg bg-red-50 border border-red-200 p-3 space-y-1">
@@ -1860,11 +2680,6 @@ export const ExcelModule: React.FC<Props> = ({ showToast }) => {
                 const autoOkCount = rowVerifications.filter(
                   (v) => (v.speciesStatus === 'exact' || v.speciesStatus === 'auto_filled') && v.fieldIssues.length === 0
                 ).length;
-                const needReviewList = rowVerifications.filter(
-                  (v) =>
-                    ['name_mismatch', 'sci_mismatch', 'class_mismatch', 'unmatched'].includes(v.speciesStatus) ||
-                    v.fieldIssues.length > 0
-                );
                 const vnGroupOpts =
                   engineRegistry.find((f) => f.key === 'vn_classification')?.options || [
                     'Ưu tiên bảo vệ',
@@ -1873,6 +2688,57 @@ export const ExcelModule: React.FC<Props> = ({ showToast }) => {
                     'Thông thường'
                   ];
                 const citesOpts = ['Không', 'I', 'II', 'III'];
+
+                const unmatchedRows = rowVerifications.filter((v) => v.speciesStatus === 'unmatched');
+                const nonUnmatchedReviewList = rowVerifications.filter(
+                  (v) =>
+                    ['name_mismatch', 'sci_mismatch', 'class_mismatch'].includes(v.speciesStatus) ||
+                    (v.speciesStatus !== 'unmatched' && v.fieldIssues.length > 0)
+                );
+
+                // Group duplicate unmatched species by stable original normalized scientific_name (fallback vietnamese_name)
+                const groupedUnmatchedMap = new Map<
+                  string,
+                  {
+                    groupKey: string;
+                    rowIndices: number[];
+                    relatedItems: Array<{ excelRowNum: number; facilityName: string; facilityKey: string }>;
+                    firstVerification: (typeof rowVerifications)[number];
+                    candidates: (typeof rowVerifications)[number]['candidateSpecies'];
+                  }
+                >();
+                for (const v of unmatchedRows) {
+                  const baseRow = preview.rows[v.rowIdx] || editedImportRows[v.rowIdx] || {};
+                  const curRow = editedImportRows[v.rowIdx] || baseRow;
+                  const sciNorm = normalizeSciKey(baseRow.species_scientific_name);
+                  const vnNorm = normalizeVnKey(baseRow.species_vietnamese_name);
+                  const gKey = sciNorm ? `sci::${sciNorm}` : vnNorm ? `vn::${vnNorm}` : `row::${v.rowIdx}`;
+                  const facLabel = String(curRow.facility_name || '(Chưa có tên cơ sở)').trim();
+                  const facKey = buildFacilityIdentityKey(curRow);
+                  const existing = groupedUnmatchedMap.get(gKey);
+                  if (existing) {
+                    existing.rowIndices.push(v.rowIdx);
+                    existing.relatedItems.push({ excelRowNum: v.excelRowNum, facilityName: facLabel, facilityKey: facKey });
+                  } else {
+                    groupedUnmatchedMap.set(gKey, {
+                      groupKey: gKey,
+                      rowIndices: [v.rowIdx],
+                      relatedItems: [{ excelRowNum: v.excelRowNum, facilityName: facLabel, facilityKey: facKey }],
+                      firstVerification: v,
+                      candidates: v.candidateSpecies
+                    });
+                  }
+                }
+                const groupedUnmatchedList = [...groupedUnmatchedMap.values()];
+
+                const stripAccentQuery = (s: string) =>
+                  s
+                    .toLowerCase()
+                    .normalize('NFD')
+                    .replace(/[\u0300-\u036f]/g, '')
+                    .replace(/đ/g, 'd')
+                    .replace(/\s+/g, ' ')
+                    .trim();
 
                 return (
                   <div className="rounded-xl border border-forest-200 bg-forest-50/40 p-3.5 space-y-3">
@@ -1883,17 +2749,25 @@ export const ExcelModule: React.FC<Props> = ({ showToast }) => {
                         </div>
                         <div className="text-slate-600">
                           <span className="text-emerald-700 font-semibold">{autoOkCount} dòng khớp chuẩn &amp; tự động phân loại</span>
-                          {needReviewList.length > 0 && (
+                          {groupedUnmatchedList.length > 0 && (
                             <>
                               {' '}·{' '}
                               <span className="text-amber-800 font-semibold">
-                                {needReviewList.length} dòng có chênh lệch tên / thông tin chưa chuẩn cần xác minh
+                                {groupedUnmatchedList.length} loài chưa có trong phân loại VN/CITES ({unmatchedRows.length} dòng đã gom nhóm)
+                              </span>
+                            </>
+                          )}
+                          {nonUnmatchedReviewList.length > 0 && (
+                            <>
+                              {' '}·{' '}
+                              <span className="text-orange-800 font-semibold">
+                                {nonUnmatchedReviewList.length} dòng chênh lệch tên / thông tin chưa chuẩn
                               </span>
                             </>
                           )}
                         </div>
                       </div>
-                      {needReviewList.length > 0 && (
+                      {nonUnmatchedReviewList.length > 0 && (
                         <button
                           type="button"
                           onClick={applyAllStandardSuggestions}
@@ -1904,7 +2778,265 @@ export const ExcelModule: React.FC<Props> = ({ showToast }) => {
                       )}
                     </div>
 
-                    {needReviewList.length > 0 && (
+                    {/* Grouped Alert Cards for Unmatched Species (1 unique card per species, batch-applied to all related rows!) */}
+                    {groupedUnmatchedList.length > 0 && (
+                      <div className="space-y-2.5">
+                        {groupedUnmatchedList.map((grp) => {
+                          const firstRow = editedImportRows[grp.rowIndices[0]] || {};
+                          const sciVal = String(firstRow.species_scientific_name || '');
+                          const vnVal = String(firstRow.species_vietnamese_name || '');
+                          const vnClsVal = String(firstRow.vn_classification || UNVERIFIED_CLASSIFICATION_LABEL);
+                          const citesVal = String(firstRow.cites_classification || 'Không');
+                          const uniqueFacCount = new Set(grp.relatedItems.map((x) => x.facilityKey)).size;
+                          const isSaveNewSelected = !!saveNewSpeciesMap[grp.groupKey];
+                          const pickedStandard = selectedStandardSpeciesMap[grp.groupKey];
+                          const isPickerOpen = activeStandardPickerKey === grp.groupKey;
+
+                          const filteredStandardList = isPickerOpen
+                            ? (() => {
+                                const qRaw = standardPickerQuery.trim().toLowerCase();
+                                const qNoAccent = stripAccentQuery(standardPickerQuery);
+                                if (!qRaw) return standardSpeciesCatalog.slice(0, 30);
+                                return standardSpeciesCatalog
+                                  .filter(
+                                    (item) =>
+                                      item.searchRaw.includes(qRaw) || item.searchNoAccent.includes(qNoAccent)
+                                  )
+                                  .slice(0, 30);
+                              })()
+                            : [];
+
+                          return (
+                            <div
+                              key={grp.groupKey}
+                              className="rounded-xl border border-amber-300 bg-amber-50/90 p-3 space-y-2.5 text-xs shadow-sm"
+                            >
+                              <div className="flex flex-wrap items-start justify-between gap-2">
+                                <div className="space-y-0.5">
+                                  <div className="font-bold text-amber-950 flex items-center gap-1.5 flex-wrap">
+                                    <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0" />
+                                    {UNVERIFIED_CLASSIFICATION_LABEL}:{' '}
+                                    <span>{vnVal || '(Chưa có tên Việt)'}</span>
+                                    {sciVal && <i className="font-semibold text-slate-700">({sciVal})</i>}
+                                    {pickedStandard && (
+                                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-300 text-[10.5px] font-semibold">
+                                        <Check className="w-3 h-3" /> Đã ánh xạ loài chuẩn
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div className="text-[11px] text-amber-900">
+                                    Loài chưa khớp ở cả 2 nhánh VN &amp; CITES — không tự gán Thông thường. Thao tác bên dưới sẽ áp dụng đồng loạt cho toàn bộ <b>{grp.rowIndices.length} dòng</b> liên quan.
+                                  </div>
+                                </div>
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <a
+                                    href={buildSpeciesPlusLookupUrl(sciVal || vnVal)}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="h-7 px-2.5 rounded-lg border border-blue-300 bg-white hover:bg-blue-50 text-blue-700 text-[11px] font-semibold inline-flex items-center gap-1"
+                                  >
+                                    Tra cứu Species+
+                                  </a>
+
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      if (isPickerOpen) {
+                                        setActiveStandardPickerKey(null);
+                                      } else {
+                                        setActiveStandardPickerKey(grp.groupKey);
+                                        setStandardPickerQuery(vnVal || sciVal || '');
+                                      }
+                                    }}
+                                    className={`h-7 px-2.5 rounded-lg text-[11px] font-semibold inline-flex items-center gap-1 transition-colors ${
+                                      pickedStandard
+                                        ? 'bg-emerald-700 hover:bg-emerald-800 text-white'
+                                        : 'bg-forest-600 hover:bg-forest-700 text-white'
+                                    }`}
+                                  >
+                                    <Search className="w-3 h-3" />
+                                    {pickedStandard ? 'Đổi loài chuẩn' : 'Chọn loài chuẩn'}
+                                  </button>
+
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      const nextVal = !isSaveNewSelected;
+                                      setSaveNewSpeciesMap((prev) => ({ ...prev, [grp.groupKey]: nextVal }));
+                                      if (nextVal) {
+                                        // Loại trừ lẫn nhau: bật Lưu loài mới -> tự hủy Chọn loài chuẩn
+                                        setSelectedStandardSpeciesMap((prev) => {
+                                          if (!prev[grp.groupKey]) return prev;
+                                          const copy = { ...prev };
+                                          delete copy[grp.groupKey];
+                                          return copy;
+                                        });
+                                        if (activeStandardPickerKey === grp.groupKey) {
+                                          setActiveStandardPickerKey(null);
+                                        }
+                                      }
+                                    }}
+                                    className={`h-7 px-2.5 rounded-lg text-[11px] font-semibold inline-flex items-center gap-1 transition-colors ${
+                                      isSaveNewSelected
+                                        ? 'bg-slate-500 hover:bg-slate-600 text-white'
+                                        : 'bg-blue-600 hover:bg-blue-700 text-white'
+                                    }`}
+                                  >
+                                    {isSaveNewSelected && <Check className="w-3.5 h-3.5" />}
+                                    {isSaveNewSelected ? 'Đã chọn: Lưu loài mới' : 'Lưu loài mới'}
+                                  </button>
+                                </div>
+                              </div>
+
+                              {/* Quick-search Standard Species Picker (947 loài chuẩn + VN/CITES) */}
+                              {isPickerOpen && (
+                                <div className="rounded-lg border-2 border-forest-500 bg-white p-2.5 space-y-2 shadow-sm">
+                                  <div className="flex items-center gap-2">
+                                    <div className="relative flex-1">
+                                      <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                                      <input
+                                        autoFocus
+                                        value={standardPickerQuery}
+                                        onChange={(e) => setStandardPickerQuery(e.target.value)}
+                                        placeholder="Tìm theo tên tiếng Việt (có dấu/không dấu), tên khoa học mới hoặc cũ..."
+                                        className="w-full h-8 pl-8 pr-2.5 rounded-lg border border-slate-300 text-xs focus:border-forest-600 outline-none"
+                                      />
+                                    </div>
+                                    <button
+                                      type="button"
+                                      onClick={() => setActiveStandardPickerKey(null)}
+                                      className="h-8 px-2.5 rounded-lg border border-slate-300 text-xs text-slate-600 hover:bg-slate-100"
+                                    >
+                                      Đóng
+                                    </button>
+                                  </div>
+                                  <div className="max-h-52 overflow-y-auto divide-y divide-slate-100 border border-slate-200 rounded-lg">
+                                    {filteredStandardList.length === 0 ? (
+                                      <div className="p-3 text-center text-[11px] text-slate-500">
+                                        Không tìm thấy loài chuẩn phù hợp với &ldquo;{standardPickerQuery}&rdquo;.
+                                      </div>
+                                    ) : (
+                                      filteredStandardList.map((item) => (
+                                        <button
+                                          key={item.id}
+                                          type="button"
+                                          onClick={() => {
+                                            updateEditedImportRowsBatch(grp.rowIndices, {
+                                              species_vietnamese_name: item.vietnamese_name,
+                                              species_scientific_name: item.scientific_name,
+                                              vn_classification: item.vn_classification,
+                                              cites_classification: item.cites_appendix
+                                            });
+                                            setSelectedStandardSpeciesMap((prev) => ({
+                                              ...prev,
+                                              [grp.groupKey]: {
+                                                vietnamese_name: item.vietnamese_name,
+                                                scientific_name: item.scientific_name,
+                                                vn_classification: item.vn_classification,
+                                                cites_appendix: item.cites_appendix
+                                              }
+                                            }));
+                                            // Loại trừ lẫn nhau: chọn loài chuẩn -> tự tắt Lưu loài mới
+                                            setSaveNewSpeciesMap((prev) => ({ ...prev, [grp.groupKey]: false }));
+                                            setActiveStandardPickerKey(null);
+                                            showToast(
+                                              `Đã ánh xạ loài chuẩn "${item.vietnamese_name} (${item.scientific_name})" cho ${grp.rowIndices.length} dòng liên quan!`
+                                            );
+                                          }}
+                                          className="w-full text-left px-2.5 py-2 hover:bg-forest-50 flex flex-wrap items-center justify-between gap-2 transition-colors"
+                                        >
+                                          <div className="min-w-0">
+                                            <div className="font-semibold text-forest-950 text-xs">
+                                              {item.vietnamese_name || '(Chưa có tên Việt)'}{' '}
+                                              <i className="font-normal text-slate-600">({item.scientific_name})</i>
+                                            </div>
+                                            {item.old_scientific_names.length > 0 && (
+                                              <div className="text-[10.5px] text-slate-500 truncate">
+                                                Tên KH cũ/đồng nghĩa: <i>{item.old_scientific_names.join(', ')}</i>
+                                              </div>
+                                            )}
+                                          </div>
+                                          <div className="flex items-center gap-1 shrink-0">
+                                            <span className="px-1.5 py-0.5 rounded bg-forest-100 text-forest-800 text-[10px] font-semibold">
+                                              VN: {item.vn_classification || 'Không'}
+                                            </span>
+                                            <span className="px-1.5 py-0.5 rounded bg-blue-100 text-blue-800 text-[10px] font-semibold">
+                                              CITES: {item.cites_appendix || 'Không'}
+                                            </span>
+                                          </div>
+                                        </button>
+                                      ))
+                                    )}
+                                  </div>
+                                </div>
+                              )}
+
+                              <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-2 bg-white rounded-lg border border-amber-200 p-2.5">
+                                <div>
+                                  <label className="block text-[10.5px] font-semibold text-slate-600 mb-0.5">Tên tiếng Việt</label>
+                                  <input
+                                    value={vnVal}
+                                    onChange={(e) =>
+                                      updateEditedImportRowsBatch(grp.rowIndices, { species_vietnamese_name: e.target.value })
+                                    }
+                                    className="w-full h-8 rounded border border-slate-300 px-2 text-xs"
+                                  />
+                                </div>
+                                <div>
+                                  <label className="block text-[10.5px] font-semibold text-slate-600 mb-0.5">Tên khoa học</label>
+                                  <input
+                                    value={sciVal}
+                                    onChange={(e) =>
+                                      updateEditedImportRowsBatch(grp.rowIndices, { species_scientific_name: e.target.value })
+                                    }
+                                    className="w-full h-8 rounded border border-slate-300 px-2 text-xs italic"
+                                  />
+                                </div>
+                                <div>
+                                  <label className="block text-[10.5px] font-semibold text-slate-600 mb-0.5">Phân loại VN</label>
+                                  <select
+                                    value={vnClsVal}
+                                    onChange={(e) =>
+                                      updateEditedImportRowsBatch(grp.rowIndices, { vn_classification: e.target.value })
+                                    }
+                                    className="w-full h-8 rounded border border-slate-300 bg-white px-1.5 text-xs"
+                                  >
+                                    <option value={UNVERIFIED_CLASSIFICATION_LABEL}>{UNVERIFIED_CLASSIFICATION_LABEL}</option>
+                                    <option value="">Không thuộc Danh mục VN</option>
+                                    {vnGroupOpts.map((opt) => (
+                                      <option key={opt} value={opt}>{opt}</option>
+                                    ))}
+                                  </select>
+                                </div>
+                                <div>
+                                  <label className="block text-[10.5px] font-semibold text-slate-600 mb-0.5">Phụ lục CITES</label>
+                                  <select
+                                    value={citesVal}
+                                    onChange={(e) =>
+                                      updateEditedImportRowsBatch(grp.rowIndices, { cites_classification: e.target.value })
+                                    }
+                                    className="w-full h-8 rounded border border-slate-300 bg-white px-1.5 text-xs"
+                                  >
+                                    {citesOpts.map((opt) => (
+                                      <option key={opt} value={opt}>{opt}</option>
+                                    ))}
+                                  </select>
+                                </div>
+                              </div>
+
+                              <div className="text-[11px] text-slate-700 bg-white/80 rounded-lg border border-amber-200/80 px-2.5 py-1.5 leading-relaxed">
+                                <b className="text-amber-950">Liên quan ({uniqueFacCount} cơ sở):</b>{' '}
+                                {grp.relatedItems
+                                  .map((it) => `Dòng ${it.excelRowNum} – ${it.facilityName}`)
+                                  .join('; ')}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    {nonUnmatchedReviewList.length > 0 && (
                       <div className="overflow-x-auto rounded-lg border border-amber-200 bg-white">
                         <table className="min-w-full text-xs">
                           <thead>
@@ -1919,7 +3051,7 @@ export const ExcelModule: React.FC<Props> = ({ showToast }) => {
                             </tr>
                           </thead>
                           <tbody>
-                            {needReviewList.map((v) => {
+                            {nonUnmatchedReviewList.map((v) => {
                               const row = editedImportRows[v.rowIdx] || {};
                               return (
                                 <React.Fragment key={v.rowIdx}>
@@ -2078,7 +3210,8 @@ export const ExcelModule: React.FC<Props> = ({ showToast }) => {
                 );
               })()}
             </div>
-          )}
+            );
+          })()}
         </div>
       )}
 
@@ -2844,6 +3977,93 @@ export const ExcelModule: React.FC<Props> = ({ showToast }) => {
           </form>
         </div>
       )}
+
+      {/* Confirm Delete Facility Data Only Modal */}
+      {deleteFacModalOpen && (
+        <div className="fixed inset-0 z-50 bg-black/50 p-3 grid place-items-center">
+          <div className="w-full max-w-lg bg-white rounded-xl shadow-xl border border-red-200 overflow-hidden">
+            <div className="px-4 py-3 bg-red-50 border-b border-red-200 flex items-center justify-between">
+              <h3 className="font-semibold text-red-900 flex items-center gap-2 text-sm">
+                <AlertTriangle className="w-4 h-4 text-red-600" />
+                Xác nhận xóa dữ liệu Cơ sở nuôi
+              </h3>
+              <button
+                type="button"
+                disabled={deletingFacilities}
+                onClick={() => setDeleteFacModalOpen(false)}
+                className="text-slate-500 hover:text-slate-700 disabled:opacity-40"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div className="p-4 space-y-3 text-xs text-slate-700 leading-relaxed">
+              <div className="rounded-lg bg-red-50/70 border border-red-200 p-3 text-red-900 space-y-1">
+                <div className="font-semibold">
+                  Dữ liệu sẽ bị xóa (chuyển vào Thùng rác xóa mềm &amp; đồng bộ Google Drive):
+                </div>
+                <ul className="list-disc pl-4 space-y-0.5">
+                  <li>Toàn bộ danh sách Cơ sở nuôi &amp; các loài đang nuôi trong từng cơ sở</li>
+                  <li>Tồn kho, giao dịch biến động, vi phạm, hồ sơ/giấy tờ đính kèm và lịch sử chủ sở hữu / mã số</li>
+                </ul>
+              </div>
+
+              <div className="rounded-lg bg-emerald-50 border border-emerald-200 p-3 text-emerald-900 space-y-1">
+                <div className="font-semibold">Dữ liệu lõi được BẢO TOÀN 100% (không bị ảnh hưởng):</div>
+                <ul className="list-disc pl-4 space-y-0.5">
+                  <li>Danh mục 947 loài chuẩn, Phân loại Việt Nam (TT 85 / TT 66) &amp; Phụ lục CITES (chỉ mục nền + ngoại lệ đã lưu)</li>
+                  <li>Đơn vị quản lý, Cây địa danh 3 cấp, Mục đích nuôi &amp; cấu trúc trường dữ liệu lõi của App</li>
+                </ul>
+              </div>
+
+              <label
+                className={`flex items-start gap-2.5 p-2.5 rounded-lg border cursor-pointer transition-colors ${
+                  excelCustomFieldsList.length > 0
+                    ? 'border-amber-200 bg-amber-50/60 hover:bg-amber-50'
+                    : 'border-slate-200 bg-slate-50 opacity-60 cursor-not-allowed'
+                }`}
+              >
+                <input
+                  type="checkbox"
+                  checked={alsoDeleteExcelCustomFields}
+                  disabled={excelCustomFieldsList.length === 0 || deletingFacilities}
+                  onChange={(e) => setAlsoDeleteExcelCustomFields(e.target.checked)}
+                  className="mt-0.5 w-4 h-4 rounded border-slate-300 text-red-600 focus:ring-red-500"
+                />
+                <div className="space-y-0.5">
+                  <div className="font-semibold text-slate-800">
+                    Xóa luôn các trường thông tin phụ từng thêm từ Excel ({excelCustomFieldsList.length} trường)
+                  </div>
+                  <div className="text-[11px] text-slate-600">
+                    {excelCustomFieldsList.length > 0
+                      ? `Chỉ xóa các trường phụ thêm khi nhập Excel (${excelCustomFieldsList.map((f) => f.label).slice(0, 4).join(', ')}${excelCustomFieldsList.length > 4 ? '...' : ''}); tuyệt đối không xóa trường dữ liệu lõi.`
+                      : 'Hiện chưa có trường thông tin phụ nào được thêm từ Excel.'}
+                  </div>
+                </div>
+              </label>
+            </div>
+            <div className="p-3 bg-slate-50 border-t border-slate-200 flex justify-end gap-2">
+              <button
+                type="button"
+                disabled={deletingFacilities}
+                onClick={() => setDeleteFacModalOpen(false)}
+                className="h-9 px-3.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-xs font-medium text-slate-700 disabled:opacity-50"
+              >
+                Hủy
+              </button>
+              <button
+                type="button"
+                disabled={deletingFacilities}
+                onClick={handleDeleteFacilityDataOnly}
+                className="h-9 px-4 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-50"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                {deletingFacilities ? 'Đang xóa dữ liệu...' : 'Xác nhận xóa dữ liệu'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      <ConfirmSkipModal state={confirmSkipState} onCancel={() => setConfirmSkipState(null)} />
     </div>
   );
 };

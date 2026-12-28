@@ -24,6 +24,7 @@ import {
   type LegalRelationType,
   type LegalUpdateProposalRecord
 } from '../db/database';
+import { ConfirmSkipModal, type ConfirmSkipState } from '../components/ConfirmSkipModal';
 import {
   applyLegalProposal,
   checkLegalRegistryUpdates,
@@ -135,6 +136,7 @@ const DOC_STATUS_BADGE: Record<string, { label: string; cls: string }> = {
 };
 
 export const LegalUpdateSubTab: React.FC<Props> = ({ onOpenFacility, showToast }) => {
+  const [confirmSkipState, setConfirmSkipState] = useState<ConfirmSkipState | null>(null);
   const [registryUrl, setRegistryUrl] = useState<string>(getLegalRegistryUrl);
   const [autoCheck, setAutoCheck] = useState<boolean>(getAutoCheckLegalEnabled);
   const [checking, setChecking] = useState(false);
@@ -386,7 +388,7 @@ export const LegalUpdateSubTab: React.FC<Props> = ({ onOpenFacility, showToast }
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="font-semibold text-forest-900 text-sm flex items-center gap-1.5">
             <Scale className="w-4 h-4 text-forest-600" />
-            Tự động rà soát &amp; Cập nhật Phụ lục Việt Nam / Phụ lục CITES (0 đồng · Offline-first)
+            Tự động rà soát &amp; Cập nhật Phụ lục Việt Nam / Phụ lục CITES
           </div>
           <div className="flex flex-wrap items-center gap-2 text-xs">
             <button
@@ -525,11 +527,11 @@ export const LegalUpdateSubTab: React.FC<Props> = ({ onOpenFacility, showToast }
                 </select>
               </div>
               <div>
-                <label className="block text-slate-600 mb-1 font-medium">Ngày ban hành (dd/mm/yyyy)</label>
+                <label className="block text-slate-600 mb-1 font-medium">Ngày ban hành</label>
                 <DateInputVN value={mIssued} onChange={setMIssued} />
               </div>
               <div>
-                <label className="block text-slate-600 mb-1 font-medium">Ngày hiệu lực (dd/mm/yyyy)</label>
+                <label className="block text-slate-600 mb-1 font-medium">Ngày hiệu lực</label>
                 <DateInputVN value={mEffective} onChange={setMEffective} />
               </div>
               <div>
@@ -616,11 +618,18 @@ export const LegalUpdateSubTab: React.FC<Props> = ({ onOpenFacility, showToast }
                   </button>
                   <button
                     type="button"
-                    onClick={() => {
-                      dismissDetectedLegalAlert(alert.id);
-                      setDetectedAlerts(getStoredDetectedLegalAlerts(false));
-                      showToast('Đã đánh dấu Đã xem / Bỏ qua cảnh báo.');
-                    }}
+                    onClick={() =>
+                      setConfirmSkipState({
+                        itemLabel: `Cảnh báo văn bản "${alert.title || alert.id}"`,
+                        warningDetail:
+                          'Cảnh báo này sẽ được đánh dấu đã xem/bỏ qua và không hiển thị lại trên banner đầu trang.',
+                        onConfirm: () => {
+                          dismissDetectedLegalAlert(alert.id);
+                          setDetectedAlerts(getStoredDetectedLegalAlerts(false));
+                          showToast('Đã đánh dấu Đã xem / Bỏ qua cảnh báo.');
+                        }
+                      })
+                    }
                     className="h-8 px-2.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-600 font-medium"
                   >
                     Đã xem / Bỏ qua
@@ -774,14 +783,21 @@ export const LegalUpdateSubTab: React.FC<Props> = ({ onOpenFacility, showToast }
                     </button>
                     <button
                       type="button"
-                      onClick={async () => {
-                        await db.legal_update_proposals.update(activeProposal.id, {
-                          status: 'DISMISSED',
-                          updated_at: new Date().toISOString(),
-                          version: (activeProposal.version || 1) + 1
-                        });
-                        showToast(`Đã bỏ qua đề xuất ${activeProposal.doc_code}.`);
-                      }}
+                      onClick={() =>
+                        setConfirmSkipState({
+                          itemLabel: `Gói đề xuất cập nhật pháp lý "${activeProposal.doc_code}"`,
+                          warningDetail:
+                            'Gói đề xuất này sẽ được đánh dấu Bỏ qua và các thay đổi loài trong gói sẽ KHÔNG được áp dụng vào hệ thống.',
+                          onConfirm: async () => {
+                            await db.legal_update_proposals.update(activeProposal.id, {
+                              status: 'DISMISSED',
+                              updated_at: new Date().toISOString(),
+                              version: (activeProposal.version || 1) + 1
+                            });
+                            showToast(`Đã bỏ qua đề xuất ${activeProposal.doc_code}.`);
+                          }
+                        })
+                      }
                       className="h-9 px-2.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-600 inline-flex items-center gap-1"
                     >
                       <XCircle className="w-4 h-4" /> Bỏ qua
@@ -1312,6 +1328,7 @@ export const LegalUpdateSubTab: React.FC<Props> = ({ onOpenFacility, showToast }
           </div>
         )}
       </div>
+      <ConfirmSkipModal state={confirmSkipState} onCancel={() => setConfirmSkipState(null)} />
     </div>
   );
 };

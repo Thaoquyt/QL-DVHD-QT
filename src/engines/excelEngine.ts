@@ -4,6 +4,7 @@ import {
   writeStyledWorkbook,
   type ExcelColumnDropdown
 } from '../utils/excelStyleHelper';
+import { sanitizeFacilityCode } from '../utils/formatters';
 
 export type DataType = 'text' | 'number' | 'date' | 'coord' | 'select' | 'multiselect' | 'boolean';
 
@@ -60,13 +61,515 @@ export interface ImportPreviewResult {
   total: number;
 }
 
+export interface GroupedSpeciesImportItem {
+  rowIdx: number;
+  excelRowNum: number;
+  species_vietnamese_name: string;
+  species_scientific_name: string;
+  species_other_name: string;
+  vn_classification: string;
+  cites_classification: string;
+  species_farming_form: string;
+  bm_duc: number;
+  bm_cai: number;
+  k_duc: number;
+  k_cai: number;
+  k_cxd: number;
+  total: number;
+}
+
+export interface InternalDuplicateMatch {
+  id: string;
+  leftKey: string;
+  rightKey: string;
+  leftName: string;
+  rightName: string;
+  leftRows: number[];
+  rightRows: number[];
+  matchedFields: Array<{ label: string; value: string }>;
+  differences: Array<{ label: string; left: string; right: string }>;
+}
+
+export interface ExistingDbDuplicateMatch {
+  id: string;
+  incomingKey: string;
+  incomingName: string;
+  incomingRows: number[];
+  existingFacilityId: string;
+  existingFacilityName: string;
+  matchedFields: Array<{ label: string; value: string }>;
+  differences: Array<{ label: string; incoming: string; existing: string }>;
+}
+
+export interface GroupedFacilityImport {
+  identityKey: string;
+  rowIndices: number[];
+  excelRowNums: number[];
+  facilityRow: Record<string, any>;
+  breedingPurposes: string[];
+  extraFields: Record<string, any>;
+  speciesItems: GroupedSpeciesImportItem[];
+  violations: Record<string, any>[];
+}
+
 const SHEET = 'Dữ liệu';
 const HR = 3;
 
 const norm = (s: unknown): string =>
   String(s ?? '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/g, 'd').replace(/\s+/g, ' ').trim();
 
-const clean = (s: unknown): string => String(s ?? '').replace(/\s+/g, ' ').trim();
+const normIdPart = (s: unknown): string =>
+  String(s ?? '')
+    .normalize('NFC')
+    .replace(/[\u00A0\u200B\u200C\u200D\uFEFF]/g, ' ')
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase()
+    .replace(/^[.,;:\-–—_/\\|()[\]]+|[.,;:\-–—_/\\|()[\]]+$/g, '')
+    .trim();
+
+const SPECIES_ONLY_KEYS = new Set([
+  '_row',
+  'species_vietnamese_name',
+  'species_scientific_name',
+  'species_other_name',
+  'vn_classification',
+  'cites_classification',
+  'vn_priority',
+  'species_farming_form',
+  'quantity_total',
+  'quantity_parent_male',
+  'quantity_parent_female',
+  'quantity_other_male',
+  'quantity_other_female',
+  'quantity_other_unknown'
+]);
+
+const SUMMARY_ROW_REGEX = /^(tong(\s+cong)?|cong|total|grand\s+total|tong\s+so)\b/i;
+
+export function isSummaryOrTotalRow(row: Record<string, any>): boolean {
+  const hasSpeciesSci = !empty(row.species_scientific_name);
+  if (hasSpeciesSci) return false;
+  const checkFields = [row.facility_name, row.owner_name, row.species_vietnamese_name, row.stt, row.management_unit];
+  for (const val of checkFields) {
+    if (empty(val)) continue;
+    const n = norm(val);
+    if (SUMMARY_ROW_REGEX.test(n)) return true;
+  }
+  return false;
+}
+
+export function hasSpeciesInfoInRow(row: Record<string, any>): boolean {
+  if (!empty(row.species_vietnamese_name) || !empty(row.species_scientific_name)) return true;
+  const qtyKeys = [
+    'quantity_total',
+    'quantity_parent_male',
+    'quantity_parent_female',
+    'quantity_other_male',
+    'quantity_other_female',
+    'quantity_other_unknown'
+  ];
+  return qtyKeys.some((k) => {
+    const n = Number(row[k]);
+    return Number.isFinite(n) && n > 0;
+  });
+}
+
+export function buildFacilityIdentityKey(row: Record<string, any>): string {
+  const realCode = sanitizeFacilityCode(row.breeding_code_number ?? row.facility_code);
+  const code = normIdPart(realCode);
+  if (code) return `code::${code}`;
+  const name = normIdPart(row.facility_name);
+  const owner = normIdPart(row.owner_name || row.owner_phone || row.owner_id_number || row.owner_cccd);
+  const addr = normIdPart(
+    row.address_full ||
+      row.facility_address_detail ||
+      [row.facility_village ?? row.village, row.facility_commune ?? row.commune, row.facility_province ?? row.province]
+        .filter((x) => !empty(x))
+        .join(', ')
+  );
+  return `name::${name}||owner::${owner}||addr::${addr}`;
+}
+
+/**
+ * Forward-fill facility identity & general fields for rows where Excel merged cells
+ * or left facility columns blank on subsequent species rows, while skipping summary/total rows.
+ */
+export function forwardFillFacilityRows(rawRows: Record<string, any>[]): {
+  rows: Record<string, any>[];
+  inheritedRowNums: Set<number>;
+} {
+  const out: Record<string, any>[] = [];
+  const inheritedRowNums = new Set<number>();
+  let lastFacilityRow: Record<string, any> | null = null;
+
+  for (const raw of rawRows) {
+    if (isSummaryOrTotalRow(raw)) continue;
+
+    const r: Record<string, any> = { ...raw };
+    const hasIdentity =
+      Boolean(sanitizeFacilityCode(r.breeding_code_number ?? r.facility_code)) ||
+      !empty(r.facility_name) ||
+      !empty(r.owner_name);
+
+    if (!hasIdentity && hasSpeciesInfoInRow(r) && lastFacilityRow) {
+      for (const [k, v] of Object.entries(lastFacilityRow)) {
+        if (SPECIES_ONLY_KEYS.has(k)) continue;
+        if (empty(r[k]) && !empty(v)) {
+          r[k] = Array.isArray(v) ? [...v] : v;
+        }
+      }
+      if (typeof r._row === 'number') inheritedRowNums.add(r._row);
+    }
+
+    const nowHasIdentity =
+      Boolean(sanitizeFacilityCode(r.breeding_code_number ?? r.facility_code)) ||
+      !empty(r.facility_name) ||
+      !empty(r.owner_name);
+    if (nowHasIdentity) {
+      lastFacilityRow = r;
+    }
+
+    out.push(r);
+  }
+
+  return { rows: out, inheritedRowNums };
+}
+
+/**
+ * Group multiple Excel species rows belonging to the same facility into 1 unique facility entry
+ * globally across the entire sheet (even if rows of the same facility are non-adjacent).
+ */
+export function groupFacilityImportRows(
+  rows: Record<string, any>[],
+  options?: {
+    selectedMap?: Record<number, boolean>;
+    mergeMap?: Map<string, string>;
+    extraKeys?: Set<string>;
+    skippedKeys?: Set<string>;
+    violationsByRow?: Map<number, Record<string, any>[]>;
+  }
+): GroupedFacilityImport[] {
+  const selectedMap = options?.selectedMap;
+  const mergeMap = options?.mergeMap;
+  const extraKeys = options?.extraKeys ?? new Set<string>();
+  const skippedKeys = options?.skippedKeys ?? new Set<string>();
+  const violationsByRow = options?.violationsByRow;
+
+  const groupsMap = new Map<string, GroupedFacilityImport>();
+  const seenSpeciesByGroup = new Map<string, Set<string>>();
+  const seenViolationsByGroup = new Map<string, Set<string>>();
+
+  for (let rowIdx = 0; rowIdx < rows.length; rowIdx++) {
+    if (selectedMap && selectedMap[rowIdx] === false) continue;
+    const rawRow = rows[rowIdx];
+    if (!rawRow || isSummaryOrTotalRow(rawRow)) continue;
+
+    const r: Record<string, any> = {};
+    for (const [k, v] of Object.entries(rawRow)) {
+      if (skippedKeys.has(k)) continue;
+      r[k] = v;
+    }
+    if (mergeMap) {
+      for (const [srcKey, tgtKey] of mergeMap.entries()) {
+        if (!empty(rawRow[srcKey]) && empty(r[tgtKey])) {
+          r[tgtKey] = rawRow[srcKey];
+        }
+        delete r[srcKey];
+      }
+    }
+
+    const facName = String(r.facility_name || '').trim();
+    const facCode = sanitizeFacilityCode(r.breeding_code_number ?? r.facility_code);
+    if (!facName && !facCode) continue;
+
+    const identityKey = buildFacilityIdentityKey(r);
+    const excelRowNum = typeof r._row === 'number' ? r._row : rowIdx + 4;
+
+    const parsedPurposes = Array.isArray(r.breeding_purpose)
+      ? r.breeding_purpose.map((x: any) => String(x).trim()).filter(Boolean)
+      : String(r.breeding_purpose || '')
+          .split(/[,;/]+/)
+          .map((x) => x.trim())
+          .filter(Boolean);
+
+    let group = groupsMap.get(identityKey);
+    if (!group) {
+      group = {
+        identityKey,
+        rowIndices: [],
+        excelRowNums: [],
+        facilityRow: {},
+        breedingPurposes: [],
+        extraFields: {},
+        speciesItems: [],
+        violations: []
+      };
+      groupsMap.set(identityKey, group);
+      seenSpeciesByGroup.set(identityKey, new Set());
+      seenViolationsByGroup.set(identityKey, new Set());
+    }
+
+    group.rowIndices.push(rowIdx);
+    group.excelRowNums.push(excelRowNum);
+
+    // Merge facility-level fields: first non-empty wins (never overwrite non-empty with empty)
+    for (const [k, v] of Object.entries(r)) {
+      if (SPECIES_ONLY_KEYS.has(k)) continue;
+      if (!empty(v) && empty(group.facilityRow[k])) {
+        group.facilityRow[k] = v;
+      }
+      if (extraKeys.has(k) && !empty(v) && empty(group.extraFields[k])) {
+        group.extraFields[k] = v;
+      }
+    }
+
+    // Merge multi-value breeding_purposes without duplicates
+    for (const p of parsedPurposes) {
+      if (!group.breedingPurposes.some((x) => normIdPart(x) === normIdPart(p))) {
+        group.breedingPurposes.push(p);
+      }
+    }
+
+    // Add species item if present, deduplicating identical (species + numbers + farming_form) within same facility
+    const spVn = String(r.species_vietnamese_name || '').trim();
+    const spSci = String(r.species_scientific_name || '').trim();
+    if (spVn || spSci) {
+      const bm_duc = parseQuantityNumber(r.quantity_parent_male);
+      const bm_cai = parseQuantityNumber(r.quantity_parent_female);
+      const k_duc = parseQuantityNumber(r.quantity_other_male);
+      const k_cai = parseQuantityNumber(r.quantity_other_female);
+      let k_cxd = parseQuantityNumber(r.quantity_other_unknown);
+      const rawTotal = parseQuantityNumber(r.quantity_total);
+      const subSum = bm_duc + bm_cai + k_duc + k_cai + k_cxd;
+      // Rule #3: If Excel supplied quantity_total > 0 while 5 sub-columns are empty/0, preserve total in k_cxd!
+      if (subSum === 0 && rawTotal > 0) {
+        k_cxd = rawTotal;
+      }
+      const finalTotal = bm_duc + bm_cai + k_duc + k_cai + k_cxd;
+      const farmingForm = String(r.species_farming_form || '').trim();
+      const spDedupKey = [
+        normIdPart(spSci),
+        normIdPart(spVn),
+        normIdPart(farmingForm),
+        bm_duc,
+        bm_cai,
+        k_duc,
+        k_cai,
+        k_cxd
+      ].join('|');
+      const seenSp = seenSpeciesByGroup.get(identityKey)!;
+      if (!seenSp.has(spDedupKey)) {
+        seenSp.add(spDedupKey);
+        group.speciesItems.push({
+          rowIdx,
+          excelRowNum,
+          species_vietnamese_name: spVn,
+          species_scientific_name: spSci,
+          species_other_name: String(r.species_other_name || '').trim(),
+          vn_classification: String(r.vn_classification || '').trim(),
+          cites_classification: String(r.cites_classification || 'Không').trim() || 'Không',
+          species_farming_form: farmingForm,
+          bm_duc,
+          bm_cai,
+          k_duc,
+          k_cai,
+          k_cxd,
+          total: finalTotal
+        });
+      }
+    }
+
+    // Merge violations deduplicated
+    const rowVios = violationsByRow?.get(excelRowNum) || [];
+    const seenVio = seenViolationsByGroup.get(identityKey)!;
+    for (const vItem of rowVios) {
+      const vKey = [
+        normIdPart(vItem.violation_decision_number),
+        normIdPart(vItem.violation_decision_date),
+        normIdPart(vItem.violation_act)
+      ].join('|');
+      if (!seenVio.has(vKey)) {
+        seenVio.add(vKey);
+        group.violations.push(vItem);
+      }
+    }
+  }
+
+  return [...groupsMap.values()];
+}
+
+const cleanMatchVal = (v: unknown, isCode = false): string => {
+  const s = isCode ? sanitizeFacilityCode(String(v ?? '')) : clean(v);
+  return normIdPart(s);
+};
+
+const extract6MatchFields = (row: Record<string, any>) => ({
+  facility_name: { label: 'Tên cơ sở', raw: clean(row.facility_name), norm: cleanMatchVal(row.facility_name) },
+  owner_name: { label: 'Tên chủ sở hữu', raw: clean(row.owner_name), norm: cleanMatchVal(row.owner_name) },
+  owner_phone: { label: 'SĐT chủ cơ sở', raw: clean(row.owner_phone), norm: cleanMatchVal(row.owner_phone).replace(/[^0-9]/g, '') },
+  facility_code: {
+    label: 'Mã số',
+    raw: sanitizeFacilityCode(row.breeding_code_number ?? row.facility_code),
+    norm: cleanMatchVal(row.breeding_code_number ?? row.facility_code, true)
+  },
+  license_code: {
+    label: 'Giấy phép',
+    raw: sanitizeFacilityCode(row.business_reg_number || row.cites_code_number || row.cites_code),
+    norm: cleanMatchVal(row.business_reg_number || row.cites_code_number || row.cites_code, true)
+  },
+  owner_cccd: {
+    label: 'CCCD',
+    raw: sanitizeFacilityCode(row.owner_id_number ?? row.owner_cccd),
+    norm: cleanMatchVal(row.owner_id_number ?? row.owner_cccd, true)
+  }
+});
+
+/**
+ * Rule #1: Detect potential internal duplicates among grouped facilities in the same Excel file
+ * sharing >= 1 normalized non-placeholder field among: Tên cơ sở, Chủ sở hữu, SĐT, Mã số, Giấy phép, CCCD.
+ */
+export function detectInternalFacilityDuplicates(groups: GroupedFacilityImport[]): InternalDuplicateMatch[] {
+  const matches: InternalDuplicateMatch[] = [];
+  const extracted = groups.map((g) => ({ g, fields: extract6MatchFields(g.facilityRow) }));
+
+  for (let i = 0; i < extracted.length; i++) {
+    for (let j = i + 1; j < extracted.length; j++) {
+      const a = extracted[i];
+      const b = extracted[j];
+      const matchedFields: Array<{ label: string; value: string }> = [];
+      const differences: Array<{ label: string; left: string; right: string }> = [];
+
+      for (const k of ['facility_name', 'owner_name', 'owner_phone', 'facility_code', 'license_code', 'owner_cccd'] as const) {
+        const fa = a.fields[k];
+        const fb = b.fields[k];
+        if (fa.norm && fb.norm && fa.norm === fb.norm) {
+          matchedFields.push({ label: fa.label, value: fa.raw || fb.raw });
+        } else if ((fa.raw || fb.raw) && fa.norm !== fb.norm) {
+          differences.push({ label: fa.label, left: fa.raw || '(trống)', right: fb.raw || '(trống)' });
+        }
+      }
+
+      if (matchedFields.length > 0) {
+        matches.push({
+          id: `${a.g.identityKey}|||${b.g.identityKey}`,
+          leftKey: a.g.identityKey,
+          rightKey: b.g.identityKey,
+          leftName: a.fields.facility_name.raw || a.fields.facility_code.raw || '(Chưa có tên)',
+          rightName: b.fields.facility_name.raw || b.fields.facility_code.raw || '(Chưa có tên)',
+          leftRows: a.g.excelRowNums,
+          rightRows: b.g.excelRowNums,
+          matchedFields,
+          differences
+        });
+      }
+    }
+  }
+  return matches;
+}
+
+/**
+ * Rule #1: Detect duplicates between incoming Excel facility groups and existing facilities in IndexedDB
+ * so user ALWAYS gets 3 explicit choices: Gộp / Tách / Bỏ (never silent overwrite or silent skip).
+ */
+export function detectExistingFacilityDuplicates(
+  groups: GroupedFacilityImport[],
+  existingFacilities: Array<Record<string, any>>
+): ExistingDbDuplicateMatch[] {
+  const matches: ExistingDbDuplicateMatch[] = [];
+  const existingExtracted = existingFacilities.map((ef) => ({
+    ef,
+    idKey: buildFacilityIdentityKey(ef),
+    fields: extract6MatchFields(ef)
+  }));
+
+  for (const grp of groups) {
+    const incFields = extract6MatchFields(grp.facilityRow);
+    let bestMatch: ExistingDbDuplicateMatch | null = null;
+    let bestScore = 0;
+
+    for (const ex of existingExtracted) {
+      const matchedFields: Array<{ label: string; value: string }> = [];
+      const differences: Array<{ label: string; incoming: string; existing: string }> = [];
+
+      for (const k of ['facility_name', 'owner_name', 'owner_phone', 'facility_code', 'license_code', 'owner_cccd'] as const) {
+        const fi = incFields[k];
+        const fe = ex.fields[k];
+        if (fi.norm && fe.norm && fi.norm === fe.norm) {
+          matchedFields.push({ label: fi.label, value: fi.raw || fe.raw });
+        } else if ((fi.raw || fe.raw) && fi.norm !== fe.norm) {
+          differences.push({ label: fi.label, incoming: fi.raw || '(trống)', existing: fe.raw || '(trống)' });
+        }
+      }
+
+      const exactIdMatch = ex.idKey === grp.identityKey;
+      const score = (exactIdMatch ? 10 : 0) + matchedFields.length;
+      if (score > bestScore && (exactIdMatch || matchedFields.length > 0)) {
+        bestScore = score;
+        bestMatch = {
+          id: `${grp.identityKey}|||${ex.ef.id}`,
+          incomingKey: grp.identityKey,
+          incomingName: incFields.facility_name.raw || incFields.facility_code.raw || '(Chưa có tên)',
+          incomingRows: grp.excelRowNums,
+          existingFacilityId: String(ex.ef.id),
+          existingFacilityName: ex.fields.facility_name.raw || ex.fields.facility_code.raw || '(Chưa có tên)',
+          matchedFields:
+            matchedFields.length > 0
+              ? matchedFields
+              : [{ label: 'Khóa định danh cơ sở', value: grp.identityKey }],
+          differences
+        };
+      }
+    }
+
+    if (bestMatch) matches.push(bestMatch);
+  }
+  return matches;
+}
+
+const clean = (s: unknown): string =>
+  String(s ?? '')
+    .replace(/[\u00A0\u200B\u200C\u200D\uFEFF]/g, ' ')
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+/**
+ * Robust integer quantity parser for Excel cells:
+ * Handles numeric values, formula cached values, thousands separators ("1.200", "1,200", "1 200"),
+ * hidden NBSP (\u00A0), and trailing units ("50 con", "12 cá thể").
+ */
+export function parseQuantityNumber(v: unknown): number {
+  if (typeof v === 'number') return Number.isFinite(v) && v > 0 ? Math.round(v) : 0;
+  if (v === undefined || v === null) return 0;
+  let s = String(v)
+    .normalize('NFC')
+    .replace(/[\u00A0\u200B\u200C\u200D\uFEFF]/g, ' ')
+    .trim();
+  if (!s) return 0;
+  // Extract leading numeric token (strip trailing units like "con", "cá thể")
+  const m = s.match(/[-+]?\d[\d\s.,]*/);
+  if (!m) return 0;
+  s = m[0].replace(/\s+/g, '');
+  // Handle thousands separators: "1.200" or "1,200" or "1.200.000" or "1,200,000"
+  if (/^\d{1,3}(\.\d{3})+$/.test(s)) {
+    s = s.replace(/\./g, '');
+  } else if (/^\d{1,3}(,\d{3})+$/.test(s)) {
+    s = s.replace(/,/g, '');
+  } else if (s.includes(',') && s.includes('.')) {
+    // e.g. "1.200,5" or "1,200.5"
+    if (s.lastIndexOf(',') > s.lastIndexOf('.')) {
+      s = s.replace(/\./g, '').replace(',', '.');
+    } else {
+      s = s.replace(/,/g, '');
+    }
+  } else {
+    s = s.replace(',', '.');
+  }
+  const n = Number(s);
+  return Number.isFinite(n) && n > 0 ? Math.round(n) : 0;
+}
 const empty = (v: unknown): boolean => v === undefined || v === null || String(v).trim() === '';
 const p2 = (n: number): string => String(n).padStart(2, '0');
 const iso = (y: number, m: number, d: number): string | null => {
@@ -114,6 +617,9 @@ const conv = (f: FieldRegistryItem, raw: unknown): Conv => {
   const pick = (x: string): string | undefined => opts.find((o) => norm(o) === norm(x));
   switch (f.data_type) {
     case 'number': {
+      if (f.key.startsWith('quantity_')) {
+        return { v: parseQuantityNumber(raw) };
+      }
       const n = parseNum(raw);
       return n === null ? { err: 'Sai kiểu số' } : { v: n };
     }
@@ -163,7 +669,11 @@ export async function parseThreeTierExcel(file: File, registry: FieldRegistryIte
   if (!ws || !ws['!ref']) throw new Error(`Không tìm thấy sheet "${SHEET}"`);
   const rg = XLSX.utils.decode_range(ws['!ref']);
   const H0 = rg.s.r;
-  const cellAt = (r: number, c: number): unknown => (ws[XLSX.utils.encode_cell({ r, c })] as XLSX.CellObject | undefined)?.v;
+  const cellAt = (r: number, c: number): unknown => {
+    const cellObj = ws[XLSX.utils.encode_cell({ r, c })] as XLSX.CellObject | undefined;
+    if (!cellObj) return undefined;
+    return cellObj.v !== undefined && cellObj.v !== null ? cellObj.v : cellObj.w;
+  };
 
   const mm = new Map<string, unknown>();
   const bodyMergeVal = new Map<string, unknown>();
@@ -187,15 +697,42 @@ export async function parseThreeTierExcel(file: File, registry: FieldRegistryIte
     const k = norm(n);
     if (k) tiers[t].set(k, [...(tiers[t].get(k) ?? []), f]);
   };
+  const BUILTIN_QTY_ALIASES: Record<string, string[]> = {
+    quantity_total: ['Tổng', 'Tổng số', 'Tổng loài', 'Tổng cá thể', 'Tổng số lượng', 'Số lượng', 'SL'],
+    quantity_parent_male: ['BM Đực', 'Bố mẹ đực', 'Đực bố mẹ', 'Đực (Bố mẹ)'],
+    quantity_parent_female: ['BM Cái', 'Bố mẹ cái', 'Cái bố mẹ', 'Cái (Bố mẹ)'],
+    quantity_other_male: ['Khác Đực', 'Cá thể khác đực', 'Đực khác', 'Con khác đực'],
+    quantity_other_female: ['Khác Cái', 'Cá thể khác cái', 'Cái khác', 'Con khác cái'],
+    quantity_other_unknown: ['Chưa XĐ', 'Chưa xác định', 'CXĐ', 'Không rõ giới tính', 'Khác CXĐ']
+  };
   registry.forEach((f) => {
     add(0, f.label, f);
     f.aliases?.forEach((a) => add(1, a, f));
+    BUILTIN_QTY_ALIASES[f.key]?.forEach((a) => add(1, a, f));
     f.legacy_names?.forEach((a) => add(2, a, f));
   });
-  const find = (leaf: string, l1: string): FieldRegistryItem | undefined => {
+  const find = (leaf: string, l1: string, l2: string): FieldRegistryItem | undefined => {
+    const nl1 = norm(l1);
+    const nl2 = norm(l2);
     for (const t of tiers) {
       const l = t.get(norm(leaf));
-      if (l?.length) return l.find((i) => norm(i.group_l1) === norm(l1)) ?? l[0];
+      if (!l?.length) continue;
+      // Match both L1 and L2 FIRST so "Số lượng > Bố mẹ > Đực" vs "Số lượng > Cá thể khác > Đực" never collide!
+      if (nl1 && nl2) {
+        const exactBoth = l.find((i) => norm(i.group_l1) === nl1 && norm(i.group_l2) === nl2);
+        if (exactBoth) return exactBoth;
+      }
+      if (nl2) {
+        const byL2 = l.find((i) => norm(i.group_l2) === nl2);
+        if (byL2) return byL2;
+      }
+      if (nl1) {
+        const byL1 = l.find((i) => norm(i.group_l1) === nl1 && (!nl2 || !i.group_l2));
+        if (byL1) return byL1;
+        const anyL1 = l.find((i) => norm(i.group_l1) === nl1);
+        if (anyL1) return anyL1;
+      }
+      return l[0];
     }
     return undefined;
   };
@@ -215,7 +752,7 @@ export async function parseThreeTierExcel(file: File, registry: FieldRegistryIte
     const leaf = d[d.length - 1];
     const l1 = d.length > 1 ? d[0] : '';
     const l2 = d.length > 2 ? d[1] : '';
-    const f = find(leaf, l1);
+    const f = find(leaf, l1, l2);
     if (f) {
       if (!used.has(f.key)) {
         used.add(f.key);
@@ -313,6 +850,11 @@ export async function parseThreeTierExcel(file: File, registry: FieldRegistryIte
     rows.push(row);
   }
 
+  const { rows: filledRows, inheritedRowNums } = forwardFillFacilityRows(rows);
+  const filteredWarnings = warnings.filter(
+    (w) => !(inheritedRowNums.has(w.row) && !SPECIES_ONLY_KEYS.has(w.key) && w.rawValue === '')
+  );
+
   const newColumns: NewColumnSuggestion[] = nc.map((n, i) => ({
     header: n.header,
     col: n.c,
@@ -323,7 +865,7 @@ export async function parseThreeTierExcel(file: File, registry: FieldRegistryIte
     samples: n.vals.slice(0, 5),
   }));
 
-  return { rows, violations, newColumns, errors, warnings, mapped, total: rows.length };
+  return { rows: filledRows, violations, newColumns, errors, warnings: filteredWarnings, mapped, total: filledRows.length };
 }
 
 const cell = (v: any): any =>

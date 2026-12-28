@@ -101,6 +101,8 @@ export interface Mau41ExportOptions {
   expFont13?: boolean;
   /** *Thử nghiệm: dùng canvas.measureText() căn sát độ rộng & chiều cao ô */
   useCanvasMeasure?: boolean;
+  /** *Test v3: Trừ cột Tên loài nuôi giữ nguyên, các cột khác căn giữa trên dưới & trái phải; 1 cơ sở không tách qua 2 trang */
+  testV3?: boolean;
 }
 
 /**
@@ -115,6 +117,7 @@ export async function exportMau41Excel(
 ): Promise<void> {
   if (!reports.length) return;
   const exp13 = Boolean(options.expFont13);
+  const testV3On = options.testV3 !== false;
   const bodySize = exp13 ? 13 : 12;
   const titleSize = exp13 ? 13 : 14;
   const dividerSize = exp13 ? 13 : 11;
@@ -141,7 +144,7 @@ export async function exportMau41Excel(
         orientation: 'landscape',
         fitToPage: true,
         fitToWidth: 1,
-        fitToHeight: 0,
+        fitToHeight: testV3On && rep.animals.length <= 14 && rep.plants.length <= 6 ? 1 : 0,
         horizontalCentered: true,
         margins: {
           left: 0.25,
@@ -384,6 +387,7 @@ export async function exportMau41Excel(
       for (let cc = 1; cc <= 11; cc++) {
         const c = ws.getCell(r, cc);
         const isNumCol = cc === 1 || (cc >= 4 && cc <= 9);
+        const isSpeciesNameCol = cc === 2 || cc === 3;
         c.font = {
           name: FONT_NAME,
           size: 12,
@@ -391,7 +395,7 @@ export async function exportMau41Excel(
           bold: cc === 4
         };
         c.alignment = {
-          horizontal: isNumCol ? 'center' : 'left',
+          horizontal: testV3On ? (isSpeciesNameCol ? 'left' : 'center') : (isNumCol ? 'center' : 'left'),
           vertical: 'middle',
           wrapText: true
         };
@@ -512,7 +516,9 @@ export async function exportMau41Excel(
 
       for (let cc = 1; cc <= 11; cc++) {
         const c = ws.getCell(r, cc);
-        const isCenter = cc === 1 || cc === 4 || cc === 5 || cc === 7 || cc === 9;
+        const isCenter = testV3On
+          ? cc !== 2 && cc !== 3
+          : cc === 1 || cc === 4 || cc === 5 || cc === 7 || cc === 9;
         c.font = { name: FONT_NAME, size: 12, italic: cc === 3 };
         c.alignment = { horizontal: isCenter ? 'center' : 'left', vertical: 'middle', wrapText: true };
         c.border = THIN_BORDER;
@@ -629,6 +635,7 @@ export async function exportMau41Word(
 ): Promise<void> {
   if (!reports.length) return;
   const exp13 = Boolean(options.expFont13);
+  const testV3On = options.testV3 !== false;
   const bodyHalfPt = exp13 ? 26 : 24; // 13pt vs 12pt
   const titleHalfPt = exp13 ? 26 : 28; // 13pt vs 14pt
 
@@ -847,6 +854,7 @@ export async function exportMau41Word(
             (Number(row.k_cai) || 0) +
             (Number(row.k_cxd) || 0);
           return new TableRow({
+            cantSplit: testV3On,
             children: [
               makeCell(isEmpty ? '' : String(idx + 1)),
               makeCell(row.vietnamese_name, { align: AlignmentType.LEFT }),
@@ -857,8 +865,8 @@ export async function exportMau41Word(
               makeCell(isEmpty ? '' : row.k_duc),
               makeCell(isEmpty ? '' : row.k_cai),
               makeCell(isEmpty ? '' : row.k_cxd),
-              makeCell(row.purpose, { align: AlignmentType.LEFT }),
-              makeCell(row.note, { align: AlignmentType.LEFT })
+              makeCell(row.purpose, { align: testV3On ? AlignmentType.CENTER : AlignmentType.LEFT }),
+              makeCell(row.note, { align: testV3On ? AlignmentType.CENTER : AlignmentType.LEFT })
             ]
           });
         })
@@ -919,6 +927,7 @@ export async function exportMau41Word(
         ...plantData.map((prow, idx) => {
           const hasData = Boolean(prow.common_name.trim() || prow.scientific_name.trim() || prow.quantity.trim());
           return new TableRow({
+            cantSplit: testV3On,
             children: [
               makeCell(hasData ? String(idx + 1) : ''),
               makeCell(prow.common_name, { align: AlignmentType.LEFT }),
@@ -927,8 +936,8 @@ export async function exportMau41Word(
               makeCell(prow.unit),
               makeCell(prow.area_ha),
               makeCell(prow.planting_year),
-              makeCell(prow.purpose, { align: AlignmentType.LEFT }),
-              makeCell(prow.note, { align: AlignmentType.LEFT })
+              makeCell(prow.purpose, { align: testV3On ? AlignmentType.CENTER : AlignmentType.LEFT }),
+              makeCell(prow.note, { align: testV3On ? AlignmentType.CENTER : AlignmentType.LEFT })
             ]
           });
         })

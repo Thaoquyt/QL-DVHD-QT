@@ -105,6 +105,8 @@ export interface Mau40DraftState {
   pending_patch_enabled?: boolean;
   // *Thử nghiệm: dùng canvas.measureText() căn sát độ rộng & chiều cao ô khi xuất Excel
   canvas_measure_enabled?: boolean;
+  // *Test v3: Thu gọn Ghi chú & Mục đích nuôi (Bảng 1.1), Ngày cấp CITES BTĐDSH, Bảng 1.2 cỡ 11 & căn giữa Ghi chú, không tách 1 cơ sở qua 2 trang
+  test_v3_enabled?: boolean;
 }
 
 export interface Mau40UnitProfile {
@@ -463,11 +465,8 @@ export async function buildMau40DraftFromDb(params: {
 
     const activeFacCode = getEffectiveFacilityCode(f);
     const activeCitesCode = getEffectiveCitesCode(f);
-    const activeIssueDateRaw = hasActiveCitesCode(f)
-      ? f.cites_code_issue_date
-      : hasActiveFacilityCode(f)
-        ? f.code_issue_date
-        : '';
+    // Lấy chính xác Ngày cấp từ trường CITES cấp mã BTĐDSH (KHÔNG lấy nhầm ngày cấp của Mã số cơ sở nuôi, trồng!)
+    const activeIssueDateRaw = hasActiveCitesCode(f) ? f.cites_code_issue_date : '';
     const activeIssueDate = activeIssueDateRaw ? formatDateVN(activeIssueDateRaw) : '';
 
     if (invs.length === 0) {

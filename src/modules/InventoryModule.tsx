@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { ConfirmSkipModal, type ConfirmSkipState } from '../components/ConfirmSkipModal';
 import { useLiveQuery } from 'dexie-react-hooks';
 import * as XLSX from 'xlsx';
 import {
@@ -219,6 +220,7 @@ interface Props {
 }
 
 export const InventoryModule: React.FC<Props> = ({ showToast }) => {
+  const [confirmSkipState, setConfirmSkipState] = useState<ConfirmSkipState | null>(null);
   const [subTab, setSubTab] = useState<'list' | 'period' | 'ledger' | 'charts'>('list');
   const [facFilter, setFacFilter] = useState('');
   const [spFilter, setSpFilter] = useState('');
@@ -1494,7 +1496,7 @@ export const InventoryModule: React.FC<Props> = ({ showToast }) => {
             <div className="p-4 space-y-3 text-xs max-h-[78vh] overflow-y-auto">
               <div className="grid sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="block font-medium text-slate-700 mb-1">Ngày giao dịch (dd/mm/yyyy) *</label>
+                  <label className="block font-medium text-slate-700 mb-1">Ngày giao dịch *</label>
                   <DateInputVN required value={txDate} onChange={setTxDate} />
                 </div>
                 <div>
@@ -1757,7 +1759,14 @@ export const InventoryModule: React.FC<Props> = ({ showToast }) => {
                     <p className="text-slate-700 leading-relaxed">{item.description}</p>
                     <div className="flex justify-end gap-2">
                       <button
-                        onClick={() => setLinkAuditModal((prev) => (prev ? prev.filter((x) => x.id !== item.id) : null))}
+                        onClick={() =>
+                          setConfirmSkipState({
+                            itemLabel: `Gợi ý liên kết chứng từ "${item.docNumber}"`,
+                            warningDetail: 'Liên kết giao dịch này sẽ bị bỏ qua và không được ghép vào hồ sơ.',
+                            onConfirm: () =>
+                              setLinkAuditModal((prev) => (prev ? prev.filter((x) => x.id !== item.id) : null))
+                          })
+                        }
                         className="h-8 px-3 rounded border border-slate-300 bg-white text-slate-700"
                       >
                         Bỏ qua
@@ -1863,6 +1872,7 @@ export const InventoryModule: React.FC<Props> = ({ showToast }) => {
           </div>
         </div>
       )}
+      <ConfirmSkipModal state={confirmSkipState} onCancel={() => setConfirmSkipState(null)} />
     </div>
   );
 };

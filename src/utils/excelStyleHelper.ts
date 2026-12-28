@@ -857,16 +857,26 @@ export async function exportMau40ReportExcel(
   });
 
   // Compute tight column B width from actual owner names
+  const testV3On = draft.test_v3_enabled !== false;
   const maxOwnerW = draft.table11_rows.reduce(
     (m, row) => Math.max(m, visualTextWidth(row.owner_and_address || '', { fontSize: 12 })),
     15
   );
   const tightColB = Math.max(18, Math.min(23.5, Number((maxOwnerW + 2.2).toFixed(1))));
+  // *Test v3: Measure max facility_code width so col 11 NEVER wraps codes to line 2; widen col 12 to 21.5 (2 lines); tighten col 14 & 15!
+  const maxFacCodeW = draft.table11_rows.reduce(
+    (m, row) => Math.max(m, visualTextWidth(row.facility_code || '', { fontSize: 12 })),
+    12
+  );
+  const col11W = testV3On ? Math.max(17.5, Math.min(24, Number((maxFacCodeW + 2.6).toFixed(1)))) : 14.5;
+  const col12W = testV3On ? 21.5 : 18.5;
+  const col14W = testV3On ? 8.8 : 10.5;
+  const col15W = testV3On ? 14.5 : (applyPatchV2 ? 19.5 : 15.5);
 
   // Patch v2 widens col O slightly (19.5) so Table 1.2 Total row Ghi chú (M:O = 43.5) stays cleanly on 1 line at 10.5pt
   const colWidths = applyPatchV2
-    ? [5.2, tightColB, 20, 23, 13.5, 6.5, 6.5, 6.5, 6.5, 13, 14.5, 18.5, 13.5, 10.5, 19.5]
-    : [5.2, tightColB, 20, 23, 12.8, 6.5, 6.5, 6.5, 6.5, 13, 14.5, 18.5, 13.5, 10.5, 15.5];
+    ? [5.2, tightColB, 20, 23, 13.5, 6.5, 6.5, 6.5, 6.5, 13, col11W, col12W, 13.5, col14W, col15W]
+    : [5.2, tightColB, 20, 23, 12.8, 6.5, 6.5, 6.5, 6.5, 13, col11W, col12W, 13.5, col14W, col15W];
   ws.columns = colWidths.map((width) => ({ width }));
   const preserveRows = new Set<number>();
   const headerRows = new Set<number>();
@@ -1266,6 +1276,19 @@ export async function exportMau40ReportExcel(
               ws.getRow(rr).height = Number(((ws.getRow(rr).height || 19.5) + extra).toFixed(1));
             }
           }
+          // *Test v3: Prevent 1 multi-species facility from splitting across 2 printed A4 landscape pages
+          if (testV3On && startFacRow > 1) {
+            // Printable height on A4 landscape scaled by fitToWidth (totalTableW ~ 200 chars -> ~580pt effective per page)
+            const PAGE_BUDGET_PT = 540;
+            let cumH = 0;
+            for (let rr = 1; rr < startFacRow; rr++) cumH += ws.getRow(rr).height || 19.5;
+            let facH = 0;
+            for (let rr = startFacRow; rr <= endFacRow; rr++) facH += ws.getRow(rr).height || 19.5;
+            const posOnPage = cumH % PAGE_BUDGET_PT;
+            if (posOnPage > 120 && posOnPage + facH > PAGE_BUDGET_PT) {
+              ws.getRow(startFacRow - 1).addPageBreak();
+            }
+          }
         }
 
         facStt++;
@@ -1312,8 +1335,12 @@ export async function exportMau40ReportExcel(
   ws.mergeCells(t12H2, 8, t12H2, 10); ws.getCell(t12H2, 8).value = 'Tổng số cá thể';
   ws.mergeCells(t12H2, 11, t12H2, 12); ws.getCell(t12H2, 11).value = 'Tổng số cơ sở nuôi';
 
+  const t12Font = testV3On ? 11 : tblFont;
+  const t12HdrFont = testV3On ? 11 : tblHeaderFont;
+  const t12SubNumFont = testV3On ? 11 : subNumFont;
+
   styleRange(t12H1, 1, t12H2, 15, {
-    font: { size: tblHeaderFont, bold: true },
+    font: { size: t12HdrFont, bold: true },
     alignment: { horizontal: 'center' },
     fill: FILL_HEADER,
     border: BORDER_THIN
@@ -1330,7 +1357,7 @@ export async function exportMau40ReportExcel(
   ws.mergeCells(t12Num, 11, t12Num, 12); ws.getCell(t12Num, 11).value = 5;
   ws.mergeCells(t12Num, 13, t12Num, 15); ws.getCell(t12Num, 13).value = 6;
   styleRange(t12Num, 1, t12Num, 15, {
-    font: { size: subNumFont, italic: true },
+    font: { size: t12SubNumFont, italic: true },
     alignment: { horizontal: 'center' },
     fill: FILL_SUBNUM,
     border: BORDER_THIN
@@ -1349,7 +1376,7 @@ export async function exportMau40ReportExcel(
     ws.getCell(r, 1).value = roman;
     ws.getCell(r, 2).value = title;
     styleRange(r, 1, r, 15, {
-      font: { size: tblFont, bold: true },
+      font: { size: t12Font, bold: true },
       alignment: { horizontal: 'left' },
       fill: FILL_GROUP,
       border: BORDER_THIN
@@ -1374,13 +1401,16 @@ export async function exportMau40ReportExcel(
         ws.getCell(r, 11).value = item.total_facilities;
         ws.getCell(r, 13).value = item.note || '';
       }
-      styleRange(r, 1, r, 15, { font: { size: tblFont }, alignment: { horizontal: 'left' }, border: BORDER_THIN });
+      styleRange(r, 1, r, 15, { font: { size: t12Font }, alignment: { horizontal: 'left' }, border: BORDER_THIN });
       ws.getCell(r, 1).alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
-      ws.getCell(r, 4).font = { name: 'Times New Roman', size: tblFont, italic: true };
+      ws.getCell(r, 4).font = { name: 'Times New Roman', size: t12Font, italic: true };
       ws.getCell(r, 8).alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
       ws.getCell(r, 8).numFmt = '#,##0';
       ws.getCell(r, 11).alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
       ws.getCell(r, 11).numFmt = '#,##0';
+      if (testV3On) {
+        ws.getCell(r, 13).alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
+      }
       ws.getRow(r).height = 19.5;
       r++;
     });
@@ -1407,7 +1437,7 @@ export async function exportMau40ReportExcel(
     draft.table12_total_note !== undefined ? draft.table12_total_note : t12Data.autoTotalNote;
   ws.getCell(r, 13).value = totalRowNote || '';
   styleRange(r, 1, r, 15, {
-    font: { size: tblFont, bold: true },
+    font: { size: t12Font, bold: true },
     alignment: { horizontal: 'center' },
     fill: FILL_TOTAL,
     border: BORDER_THIN
@@ -1416,14 +1446,14 @@ export async function exportMau40ReportExcel(
   ws.getCell(r, 11).numFmt = '#,##0';
   ws.getCell(r, 13).font = {
     name: 'Times New Roman',
-    size: applyPatchV2 ? 10.5 : 11.5,
+    size: testV3On ? 11 : (applyPatchV2 ? 10.5 : 11.5),
     italic: true,
     bold: false
   };
   ws.getCell(r, 13).alignment = {
-    horizontal: 'left',
+    horizontal: testV3On ? 'center' : 'left',
     vertical: 'middle',
-    wrapText: !applyPatchV2
+    wrapText: testV3On ? true : !applyPatchV2
   };
   ws.getRow(r).height = 21;
   r += 2;

@@ -66,6 +66,14 @@ export const Mau41PreviewEditor: React.FC<Props> = ({
   });
   const expFont13Active = expFont13Status !== 'reverted';
 
+  // *Test v3 (Mẫu 41): Trừ cột Tên loài nuôi giữ nguyên, các cột khác căn giữa trên dưới & trái phải; 1 cơ sở không tách qua 2 trang
+  const [testV3Status, setTestV3Status] = useState<'pending' | 'accepted' | 'reverted'>(() => {
+    const saved = localStorage.getItem('report_test_v3_status');
+    if (saved === 'accepted' || saved === 'reverted') return saved;
+    return 'pending';
+  });
+  const testV3Active = testV3Status !== 'reverted';
+
   const facilityOptions = useMemo(() => {
     return facilities
       .filter((f) => !f.is_deleted)
@@ -248,7 +256,8 @@ export const Mau41PreviewEditor: React.FC<Props> = ({
       if (kind === 'excel_all' || kind === 'excel_one') {
         const fname = `Bao_cao_Mau_41_${baseSlug}_${dateTag}.xlsx`;
         await exportMau41Excel(targetList, fname, {
-          expFont13: expFont13Active
+          expFont13: expFont13Active,
+          testV3: testV3Active
         });
         await logAudit(
           'EXPORT_MAU_41_EXCEL',
@@ -259,7 +268,7 @@ export const Mau41PreviewEditor: React.FC<Props> = ({
         showToast(`Đã xuất file Excel "${fname}" (${targetList.length} cơ sở)!`);
       } else {
         const fname = `Bao_cao_Mau_41_${baseSlug}_${dateTag}.docx`;
-        await exportMau41Word(targetList, fname, { expFont13: expFont13Active });
+        await exportMau41Word(targetList, fname, { expFont13: expFont13Active, testV3: testV3Active });
         await logAudit(
           'EXPORT_MAU_41_WORD',
           'reports',
@@ -473,6 +482,38 @@ export const Mau41PreviewEditor: React.FC<Props> = ({
                   {idx + 1}. {rep.facility_name} ({rep.animals.length} loài)
                 </button>
               ))}
+            </div>
+          </div>
+        )}
+        {/* *Test v3 Banner: Chấp nhận / Không */}
+        {testV3Status === 'pending' && (
+          <div className="pt-2.5 border-t border-emerald-200/80 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="text-blue-950 bg-blue-50 border border-blue-300 rounded-lg px-2.5 py-1.5 flex-1 min-w-[260px]">
+              <b>*Test (Mẫu 41 — Excel &amp; Word):</b> Trừ cột <i>Tên loài nuôi</i> giữ nguyên, toàn bộ các cột khác căn giữa trên dưới &amp; trái phải; 1 cơ sở không bị tách qua 2 trang giấy.
+            </div>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setTestV3Status('accepted');
+                  localStorage.setItem('report_test_v3_status', 'accepted');
+                  showToast('Đã Chấp nhận áp dụng chính thức bản *Test Mẫu 40 & Mẫu 41!');
+                }}
+                className="h-8 px-3 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white font-semibold inline-flex items-center gap-1"
+              >
+                <Check className="w-3.5 h-3.5" /> Chấp nhận
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setTestV3Status('reverted');
+                  localStorage.setItem('report_test_v3_status', 'reverted');
+                  showToast('Đã chọn Không — quay lại định dạng trước khi *Test!');
+                }}
+                className="h-8 px-3 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 font-semibold inline-flex items-center gap-1"
+              >
+                <Undo2 className="w-3.5 h-3.5" /> Không
+              </button>
             </div>
           </div>
         )}

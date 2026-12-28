@@ -33,7 +33,10 @@ import {
   formatDateForFilename,
   hasActiveFacilityCode,
   hasActiveCitesCode,
-  isCodeRevokedStatus
+  isCodeRevokedStatus,
+  computeFacilityCodeStatusLabel,
+  sanitizeFacilityCode,
+  normalizeProvinceName
 } from '../utils/formatters';
 import { SmartAutocomplete } from '../components/AutocompleteInput';
 import { StatusBadge } from '../types/navigation';
@@ -75,19 +78,32 @@ const BASE_COLS: ColumnDef[] = [
   { k: 'code_issue_date', g: ['Mã số nuôi trồng'], l: 'Ngày cấp', scope: 'facility', isDate: true, regKey: 'breeding_code_issue_date' },
   { k: 'code_status_label', g: ['Mã số nuôi trồng'], l: 'Tình trạng', scope: 'facility', regKey: 'breeding_code_status' },
   { k: 'cites_code', g: ['Mã CITES BTĐDSH'], l: 'Mã CITES', scope: 'facility', regKey: 'cites_code_number' },
+  { k: 'cites_code_issue_date', g: ['Mã CITES BTĐDSH'], l: 'Ngày cấp', scope: 'facility', isDate: true, regKey: 'cites_code_issue_date' },
   { k: 'cites_code_status', g: ['Mã CITES BTĐDSH'], l: 'Tình trạng', scope: 'facility', regKey: 'cites_code_status' },
   { k: 'cites_secretariat_code', g: ['Mã số Ban Thư ký CITES (Phụ lục I XK)'], l: 'Mã số Ban Thư ký CITES', scope: 'facility', regKey: 'cites_secretariat_code' },
+  { k: 'cites_secretariat_issue_date', g: ['Mã số Ban Thư ký CITES (Phụ lục I XK)'], l: 'Ngày cấp', scope: 'facility', isDate: true, regKey: 'cites_secretariat_issue_date' },
   { k: 'owner_name', g: ['Chủ sở hữu'], l: 'Họ tên', scope: 'facility', regKey: 'owner_name' },
   { k: 'owner_cccd', g: ['Chủ sở hữu', 'Định danh/CCCD'], l: 'Số', scope: 'facility', regKey: 'owner_id_number' },
   { k: 'owner_cccd_issue_date', g: ['Chủ sở hữu', 'Định danh/CCCD'], l: 'Ngày cấp', scope: 'facility', isDate: true, regKey: 'owner_id_issue_date' },
   { k: 'owner_phone', g: ['Chủ sở hữu'], l: 'Điện thoại', scope: 'facility', regKey: 'owner_phone' },
+  { k: 'owner_address', g: ['Chủ sở hữu'], l: 'Địa chỉ', scope: 'facility', regKey: 'owner_address_detail' },
   { k: 'business_reg_number', g: ['Giấy ĐKKD'], l: 'Số ĐKKD', scope: 'facility', regKey: 'business_reg_number' },
   { k: 'business_reg_issue_date', g: ['Giấy ĐKKD'], l: 'Ngày cấp', scope: 'facility', isDate: true, regKey: 'business_reg_issue_date' },
   { k: 'owner_tax_code', g: ['Mã số doanh nghiệp/Mã số thuế'], l: 'Số MSDN/MST', scope: 'facility', regKey: 'tax_code_number' },
+  { k: 'tax_code_issue_date', g: ['Mã số doanh nghiệp/Mã số thuế'], l: 'Ngày cấp', scope: 'facility', isDate: true, regKey: 'tax_code_issue_date' },
   { k: 'manager_name', g: ['Người quản lý'], l: 'Họ tên', scope: 'facility', regKey: 'manager_name' },
+  { k: 'manager_phone', g: ['Người quản lý'], l: 'Điện thoại', scope: 'facility', regKey: 'manager_phone' },
+  { k: 'manager_cccd', g: ['Người quản lý', 'CCCD'], l: 'Số', scope: 'facility', regKey: 'manager_id_number' },
+  { k: 'manager_cccd_issue_date', g: ['Người quản lý', 'CCCD'], l: 'Ngày cấp', scope: 'facility', isDate: true, regKey: 'manager_id_issue_date' },
+  { k: 'manager_address', g: ['Người quản lý'], l: 'Địa chỉ', scope: 'facility', regKey: 'manager_address_detail' },
   { k: 'management_unit', g: ['Địa bàn & Quản lý'], l: 'Đơn vị quản lý', scope: 'facility', regKey: 'management_unit' },
   { k: 'village', g: ['Địa bàn & Quản lý', 'Hành chính'], l: 'Thôn/TDP', scope: 'facility', regKey: 'facility_village' },
   { k: 'commune', g: ['Địa bàn & Quản lý', 'Hành chính'], l: 'Xã/Phường', scope: 'facility', regKey: 'facility_commune' },
+  { k: 'province', g: ['Địa bàn & Quản lý', 'Hành chính'], l: 'Tỉnh/Thành phố', scope: 'facility', regKey: 'facility_province' },
+  { k: 'address_full', g: ['Địa bàn & Quản lý', 'Hành chính'], l: 'Địa chỉ chi tiết cơ sở', scope: 'facility', regKey: 'facility_address_detail' },
+  { k: 'breeding_purpose', g: [], l: 'Mục đích nuôi', scope: 'facility', regKey: 'breeding_purpose' },
+  { k: 'lat', g: ['Tọa độ Google'], l: 'X', scope: 'facility', regKey: 'coord_google_x' },
+  { k: 'lng', g: ['Tọa độ Google'], l: 'Y', scope: 'facility', regKey: 'coord_google_y' },
   // Species-level columns (1 row per species, facility columns merge vertically via rowSpan)
   { k: 'species_vietnamese_name', g: ['Tên loài'], l: 'Tên Việt Nam', scope: 'species', regKey: 'species_vietnamese_name' },
   { k: 'species_scientific_name', g: ['Tên loài'], l: 'Tên khoa học', scope: 'species', regKey: 'species_scientific_name' },
@@ -104,6 +120,7 @@ const BASE_COLS: ColumnDef[] = [
   { k: 'last_violation', g: ['Vi phạm'], l: 'QĐ gần nhất', scope: 'facility', regKey: 'violation_decision_number' },
   { k: 'violation_status', g: ['Vi phạm'], l: 'Tình trạng', scope: 'facility', regKey: 'violation_status' },
   { k: 'activity_status', g: [], l: 'Hoạt động', scope: 'facility', regKey: 'activity_status' },
+  { k: 'note', g: [], l: 'Ghi chú', scope: 'facility', regKey: 'notes' },
   { k: 'total_animals', g: [], l: 'Tổng ĐV cơ sở', scope: 'facility' }
 ];
 
@@ -133,18 +150,37 @@ const DEFAULT_TEMPLATES: SavedTemplate[] = [
 ];
 
 function loadSavedTemplates(): SavedTemplate[] {
+  const LEGACY_KEY_MAP: Record<string, string> = {
+    farming_forms_label: 'species_farming_form',
+    facility_province: 'province',
+    facility_address_detail: 'address_full',
+    coord_google_x: 'lat',
+    coord_google_y: 'lng',
+    notes: 'note',
+    manager_id_number: 'manager_cccd',
+    manager_id_issue_date: 'manager_cccd_issue_date',
+    owner_address_detail: 'owner_address',
+    manager_address_detail: 'manager_address'
+  };
   try {
     const raw = localStorage.getItem('wf_col_templates_v2');
     if (raw) {
       const parsed = JSON.parse(raw);
       if (Array.isArray(parsed) && parsed.length === 5) {
         return parsed.map((t: SavedTemplate, idx: number) => {
-          const cols = (t.cols || []).map((k) => (k === 'farming_forms_label' ? 'species_farming_form' : k));
-          // Ensure "Đầy đủ" (index 1) includes business_reg_issue_date right after business_reg_number
+          const cols = [
+            ...new Set((t.cols || []).map((k) => LEGACY_KEY_MAP[k] || k))
+          ];
+          // Ensure "Đầy đủ" (index 1) includes business_reg_issue_date & province
           if (idx === 1 && !cols.includes('business_reg_issue_date')) {
             const brIdx = cols.indexOf('business_reg_number');
             if (brIdx >= 0) cols.splice(brIdx + 1, 0, 'business_reg_issue_date');
             else cols.push('business_reg_issue_date');
+          }
+          if (idx === 1 && !cols.includes('province')) {
+            const cIdx = cols.indexOf('commune');
+            if (cIdx >= 0) cols.splice(cIdx + 1, 0, 'province');
+            else cols.push('province');
           }
           return { ...t, cols };
         });
@@ -490,11 +526,7 @@ export const FacilitiesModule: React.FC<Props> = ({
         hasRevokedCode ||
         facCodeHist.length > 0;
 
-      const codeStatusLabel = activeFacCode
-        ? f.code_status || 'Hiện hành'
-        : isCodeRevokedStatus(f.code_status)
-          ? 'Đã thu hồi'
-          : 'Chưa có mã';
+      const codeStatusLabel = computeFacilityCodeStatusLabel(f, speciesRows);
 
       const codeFilterTags: string[] = [];
       if (activeFacCode) codeFilterTags.push('Có mã số nuôi trồng');
@@ -504,9 +536,21 @@ export const FacilitiesModule: React.FC<Props> = ({
       if (!activeFacCode && !activeCitesCode) codeFilterTags.push('Chưa có mã hiện hành');
 
       const addrParts = (f.address_full || '').split(',').map((x) => x.trim());
+      const knownProvinces = [...new Set((raw.locations || []).map((l) => l.province).filter(Boolean))];
+      const normalizedProv =
+        normalizeProvinceName(f.province || (f as any).facility_province, knownProvinces) ||
+        (addrParts.length >= 2 ? normalizeProvinceName(addrParts[addrParts.length - 1], knownProvinces) : '');
 
       return {
         ...f,
+        facility_code: sanitizeFacilityCode(f.facility_code),
+        cites_code: sanitizeFacilityCode(f.cites_code),
+        province: normalizedProv,
+        facility_province: normalizedProv,
+        facility_address_detail: f.address_full || '',
+        coord_google_x: f.lat,
+        coord_google_y: f.lng,
+        notes: f.note || '',
         village: f.village || (addrParts.length >= 3 ? addrParts[0] : ''),
         commune: f.commune || (addrParts.length >= 2 ? addrParts[addrParts.length - 2] : f.address_full),
         code_status_label: codeStatusLabel,
@@ -777,7 +821,7 @@ export const FacilitiesModule: React.FC<Props> = ({
       } else if (reg?.options && reg.options.length > 0) {
         opts = reg.options;
       } else if (col.k === 'code_status_label' || col.k === 'cites_code_status') {
-        opts = ['Hiện hành', 'Chưa cấp mã', 'Đã thu hồi'];
+        opts = ['Hiện hành', 'Chưa cấp', 'Đã thu hồi'];
       } else if (col.k === 'activity_status') {
         opts = ['Đang hoạt động', 'Tạm ngừng hoạt động', 'Ngừng hoạt động', 'Đã dừng hoạt động'];
       } else if (col.k === 'violation_status') {
@@ -1317,18 +1361,18 @@ export const FacilitiesModule: React.FC<Props> = ({
         )}
       </div>
 
-      {/* Table View (with STT + rowSpan vertical merging across multi-species facilities!) */}
+      {/* Table View (with STT + sticky 3-tier header + rowSpan vertical merging across multi-species facilities!) */}
       {viewMode === 'table' ? (
         <>
-          <div className="hidden md:block bg-white rounded-xl border border-forest-200 overflow-x-auto scroll-thin">
-            <table className="min-w-full text-sm border-collapse">
-              <thead>
+          <div className="hidden md:block bg-white rounded-xl border border-forest-200 overflow-auto max-h-[calc(100vh-230px)] scroll-thin relative">
+            <table className="min-w-full text-sm border-separate border-spacing-0">
+              <thead className="sticky top-0 z-20">
                 {headerRows.map((r, rIdx) => (
                   <tr key={rIdx}>
                     {rIdx === 0 && (
                       <th
                         rowSpan={headerRows.length}
-                        className="border border-forest-200 bg-forest-100 text-forest-900 px-2.5 py-2 font-semibold whitespace-nowrap text-center align-middle w-12"
+                        className="sticky left-0 z-30 border-b border-r border-forest-200 bg-forest-100 text-forest-900 px-2.5 py-2 font-semibold whitespace-nowrap text-center align-middle w-12 min-w-[48px]"
                       >
                         STT
                       </th>
@@ -1338,8 +1382,8 @@ export const FacilitiesModule: React.FC<Props> = ({
                         key={cIdx}
                         colSpan={cell.colSpan}
                         rowSpan={cell.rowSpan}
-                        className={`border border-forest-200 bg-forest-100 text-forest-900 px-3 py-2 font-semibold whitespace-nowrap text-center align-middle ${
-                          cell.isSticky ? 'sticky left-0 z-10 bg-forest-100' : ''
+                        className={`border-b border-r border-forest-200 bg-forest-100 text-forest-900 px-3 py-2 font-semibold whitespace-nowrap text-center align-middle ${
+                          cell.isSticky ? 'sticky left-12 z-30 bg-forest-100 shadow-[2px_0_4px_-2px_rgba(0,0,0,0.12)]' : ''
                         }`}
                       >
                         {cell.label}
@@ -1356,7 +1400,7 @@ export const FacilitiesModule: React.FC<Props> = ({
                       {rowIdx === 0 && (
                         <td
                           rowSpan={spRows.length}
-                          className="border border-forest-100 px-2.5 py-2 text-center align-middle font-semibold text-slate-600"
+                          className="sticky left-0 z-10 bg-white border-b border-r border-forest-100 px-2.5 py-2 text-center align-middle font-semibold text-slate-600 w-12 min-w-[48px]"
                         >
                           {fIdx + 1}
                         </td>
@@ -1369,9 +1413,9 @@ export const FacilitiesModule: React.FC<Props> = ({
                             <td
                               key={c.k}
                               rowSpan={spRows.length}
-                              className={`border border-forest-100 px-3 py-2 align-middle whitespace-nowrap ${
+                              className={`border-b border-r border-forest-100 px-3 py-2 align-middle whitespace-nowrap ${
                                 c.k === 'total_animals' ? 'text-right font-semibold' : ''
-                              } ${c.k === 'facility_name' ? 'sticky left-0 bg-white' : ''}`}
+                              } ${c.k === 'facility_name' ? 'sticky left-12 z-10 bg-white shadow-[2px_0_4px_-2px_rgba(0,0,0,0.08)]' : ''}`}
                             >
                               {c.k === 'facility_name' ? (
                                 <button onClick={() => setSelectedId(f.id)} className="font-medium text-forest-700 hover:underline text-left">
@@ -1393,7 +1437,7 @@ export const FacilitiesModule: React.FC<Props> = ({
                         return (
                           <td
                             key={c.k}
-                            className={`border border-forest-100 px-3 py-2 whitespace-nowrap ${
+                            className={`border-b border-r border-forest-100 px-3 py-2 whitespace-nowrap ${
                               ['bm_duc', 'bm_cai', 'k_duc', 'k_cai', 'k_cxd', 'species_total'].includes(c.k)
                                 ? 'text-center'
                                 : ''
@@ -1417,7 +1461,7 @@ export const FacilitiesModule: React.FC<Props> = ({
                       })}
 
                       {rowIdx === 0 && (
-                        <td rowSpan={spRows.length} className="border border-forest-100 px-2 py-1.5 whitespace-nowrap text-center align-middle">
+                        <td rowSpan={spRows.length} className="border-b border-r border-forest-100 px-2 py-1.5 whitespace-nowrap text-center align-middle">
                           <button onClick={() => setSelectedId(f.id)} className="w-8 h-8 inline-grid place-items-center rounded-md hover:bg-forest-100 text-forest-700" title="Xem & sửa chi tiết">
                             <Eye className="w-4 h-4" />
                           </button>
@@ -1451,7 +1495,7 @@ export const FacilitiesModule: React.FC<Props> = ({
                   <StatusBadge value={f.activity_status} />
                 </div>
                 <div className="text-xs text-slate-600 space-y-0.5">
-                  <div>Mã số: <b>{f.facility_code || 'Chưa có mã'}</b> · Chủ: {f.owner_name || '—'}</div>
+                  <div>Mã số: <b>{f.facility_code || f.code_status_label || '—'}</b> · Chủ: {f.owner_name || '—'}</div>
                   <div>Đơn vị: {f.management_unit} · Tổng: <b>{f.total_animals} cá thể</b></div>
                   {f.species_rows.length > 0 && (
                     <div className="text-forest-800">
@@ -1627,8 +1671,8 @@ export const FacilitiesModule: React.FC<Props> = ({
                 owner_type: 'Cá nhân',
                 owner_phone: addFacModal.owner_phone?.trim() || '',
                 owner_cccd: '',
-                owner_is_manager: true,
-                manager_name: addFacModal.owner_name?.trim() || '',
+                owner_is_manager: false,
+                manager_name: '',
                 commune: addFacModal.commune?.trim() || '',
                 village: addFacModal.village?.trim() || '',
                 province: addFacModal.province?.trim() || '',
@@ -1723,7 +1767,7 @@ export const FacilitiesModule: React.FC<Props> = ({
               </div>
               <div>
                 <label className="block text-slate-600 font-medium mb-1">Địa chỉ chi tiết của cơ sở (để trống nếu chưa nhập)</label>
-                <input value={addFacModal.address_full || ''} onChange={(e) => setAddFacModal({ ...addFacModal, address_full: e.target.value })} placeholder="Số nhà, đường, khu vực..." className="w-full h-9 rounded-lg border border-slate-300 px-2.5" />
+                <input value={addFacModal.address_full || ''} onChange={(e) => setAddFacModal({ ...addFacModal, address_full: e.target.value })} placeholder="Số nhà, đường, ngõ ..." className="w-full h-9 rounded-lg border border-slate-300 px-2.5" />
               </div>
             </div>
             <div className="p-3 bg-forest-50 border-t border-forest-200 flex justify-end gap-2">

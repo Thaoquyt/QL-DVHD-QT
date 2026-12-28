@@ -26,6 +26,7 @@ import {
 import { runDataAudit } from '../db/seed';
 import { formatDateVN } from '../utils/formatters';
 import { DateInputVN } from '../components/DateInputVN';
+import { ConfirmSkipModal, type ConfirmSkipState } from '../components/ConfirmSkipModal';
 import { useCoreData } from '../hooks/useCoreData';
 import {
   computeVnPriorityForDoc,
@@ -71,6 +72,7 @@ interface Props {
 }
 
 export const SpeciesModule: React.FC<Props> = ({ onOpenLegalUpdates, showToast }) => {
+  const [confirmSkipState, setConfirmSkipState] = useState<ConfirmSkipState | null>(null);
   const core = useCoreData();
   const [search, setSearch] = useState('');
   const [groupFilter, setGroupFilter] = useState('');
@@ -998,10 +1000,17 @@ export const SpeciesModule: React.FC<Props> = ({ onOpenLegalUpdates, showToast }
                   <Trash2 className="w-3.5 h-3.5" /> Xóa tất cả (loài chưa dùng)
                 </button>
                 <button
-                  onClick={() => {
-                    setAuditOpen(false);
-                    showToast('Đã bỏ qua tất cả để xử lý sau (lần rà soát tới vẫn sẽ hiển thị lại).');
-                  }}
+                  onClick={() =>
+                    setConfirmSkipState({
+                      itemLabel: `Tất cả ${auditIssues.length} cảnh báo rà soát loài trong phiên này`,
+                      warningDetail:
+                        'Các thay đổi đề xuất sẽ chưa được lưu/cập nhật trong phiên này (lần rà soát sau vẫn sẽ hiển thị lại).',
+                      onConfirm: () => {
+                        setAuditOpen(false);
+                        showToast('Đã bỏ qua tất cả để xử lý sau (lần rà soát tới vẫn sẽ hiển thị lại).');
+                      }
+                    })
+                  }
                   className="h-8 px-3 rounded-lg border border-slate-300 bg-white text-slate-700 text-xs font-medium inline-flex items-center gap-1"
                 >
                   <XCircle className="w-3.5 h-3.5" /> Bỏ qua tất cả
@@ -1068,7 +1077,14 @@ export const SpeciesModule: React.FC<Props> = ({ onOpenLegalUpdates, showToast }
                             Chỉnh sửa
                           </button>
                           <button
-                            onClick={() => skipOneAuditIssue(issue)}
+                            onClick={() =>
+                              setConfirmSkipState({
+                                itemLabel: `Cảnh báo loài "${issue.species.vietnamese_name}"`,
+                                warningDetail:
+                                  'Đề xuất chỉnh sửa cho loài này sẽ không được lưu trong phiên này.',
+                                onConfirm: () => skipOneAuditIssue(issue)
+                              })
+                            }
                             className="h-7 px-2 rounded border border-slate-300 text-slate-700 font-medium"
                             title="Bỏ qua trong phiên này (lần sau vẫn báo lại)"
                           >
@@ -1595,7 +1611,7 @@ export const SpeciesModule: React.FC<Props> = ({ onOpenLegalUpdates, showToast }
                   <input value={form.legal_source} onChange={(e) => setForm({ ...form, legal_source: e.target.value })} className="w-full h-9 rounded border border-slate-300 px-2" />
                 </div>
                 <div>
-                  <label className="block font-medium text-slate-700 mb-1">Ngày hiệu lực (dd/mm/yyyy)</label>
+                  <label className="block font-medium text-slate-700 mb-1">Ngày hiệu lực</label>
                   <DateInputVN value={form.effective_date} onChange={(val) => setForm({ ...form, effective_date: val })} />
                 </div>
               </div>
@@ -1610,6 +1626,7 @@ export const SpeciesModule: React.FC<Props> = ({ onOpenLegalUpdates, showToast }
           </form>
         </div>
       )}
+      <ConfirmSkipModal state={confirmSkipState} onCancel={() => setConfirmSkipState(null)} />
     </div>
   );
 };

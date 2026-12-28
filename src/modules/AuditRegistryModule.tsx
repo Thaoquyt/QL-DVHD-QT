@@ -33,6 +33,7 @@ import {
   syncUnifiedVnClassificationFields
 } from '../db/seed';
 import { formatDateTimeVN, formatDateForFilename } from '../utils/formatters';
+import { ConfirmSkipModal, type ConfirmSkipState } from '../components/ConfirmSkipModal';
 import { buildStyledWorksheet, writeStyledWorkbook } from '../utils/excelStyleHelper';
 import { DateInputVN } from '../components/DateInputVN';
 import { LegalUpdateSubTab } from './LegalUpdateSubTab';
@@ -74,6 +75,7 @@ interface Props {
 }
 
 export const AuditRegistryModule: React.FC<Props> = ({ onOpenFacility, onNavigate, initialSubTab, showToast }) => {
+  const [confirmSkipState, setConfirmSkipState] = useState<ConfirmSkipState | null>(null);
   const [subTab, setSubTab] = useState<'warnings' | 'registry' | 'logs' | 'legal'>(initialSubTab || 'warnings');
 
   React.useEffect(() => {
@@ -923,13 +925,25 @@ export const AuditRegistryModule: React.FC<Props> = ({ onOpenFacility, onNavigat
                       {w.status === 'open' && w.severity !== 'critical' && (
                         <>
                           <button
-                            onClick={() => handleIgnoreOne(w)}
+                            onClick={() =>
+                              setConfirmSkipState({
+                                itemLabel: `Cảnh báo rà soát [${w.rule_code}]: ${w.message}`,
+                                warningDetail: 'Cảnh báo này sẽ chuyển sang trạng thái Đã bỏ qua và không còn nằm trong danh sách cần xử lý.',
+                                onConfirm: () => handleIgnoreOne(w)
+                              })
+                            }
                             className="h-8 px-2.5 rounded-lg border border-slate-300 text-slate-700 text-xs hover:bg-slate-50 flex items-center gap-1"
                           >
                             <EyeOff className="w-3.5 h-3.5" /> Bỏ qua
                           </button>
                           <button
-                            onClick={() => handleIgnoreGroup(w.rule_code, w.severity)}
+                            onClick={() =>
+                              setConfirmSkipState({
+                                itemLabel: `Toàn bộ nhóm cảnh báo [${w.rule_code}]`,
+                                warningDetail: 'Tất cả cảnh báo đang mở thuộc nhóm này sẽ chuyển sang trạng thái Đã bỏ qua.',
+                                onConfirm: () => handleIgnoreGroup(w.rule_code, w.severity)
+                              })
+                            }
                             className="h-8 px-2.5 rounded-lg border border-slate-200 text-slate-500 text-xs hover:bg-slate-50"
                           >
                             Bỏ qua nhóm
@@ -1576,6 +1590,7 @@ export const AuditRegistryModule: React.FC<Props> = ({ onOpenFacility, onNavigat
           </form>
         </div>
       )}
+      <ConfirmSkipModal state={confirmSkipState} onCancel={() => setConfirmSkipState(null)} />
     </div>
   );
 };

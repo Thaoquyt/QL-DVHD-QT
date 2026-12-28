@@ -96,6 +96,8 @@ export interface Facility extends BaseEntity {
   local_folder_rel_path?: string;
   previous_local_folder_rel_path?: string;
   attachments?: Record<string, DocAttachmentRef>;
+  /** Dữ liệu các trường phụ thêm từ Excel (tách bạch khỏi dữ liệu lõi) */
+  extra_fields?: Record<string, any>;
   [extraKey: string]: any;
 }
 
@@ -308,6 +310,9 @@ export interface FieldRegistryRecord extends BaseEntity {
   legacy_names: string[];
   is_system_locked: boolean;
   is_custom?: boolean;
+  /** true = trường lõi hệ thống; false = trường phụ thêm từ nhập Excel */
+  is_core?: boolean;
+  source?: 'core' | 'excel_import' | 'manual';
   is_violation?: boolean;
   order: number;
 }
