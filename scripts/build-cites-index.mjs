@@ -42,8 +42,7 @@ async function main() {
 
   for (let page = 1; page <= MAX_PAGES; page++) {
     const params = new URLSearchParams({
-      taxonomy: 'cites_eu',
-      with_descendants: 'true',
+      taxonomy: 'CITES',
       per_page: String(PER_PAGE),
       page: String(page)
     });
@@ -57,7 +56,8 @@ async function main() {
     });
 
     if (!res.ok) {
-      throw new Error(`Species+ API HTTP ${res.status} tai trang ${page}`);
+      const errBody = await res.text().catch(() => '');
+      throw new Error(`Species+ API HTTP ${res.status} tai trang ${page}: ${errBody}`);
     }
 
     const payload = await res.json();
@@ -71,7 +71,7 @@ async function main() {
     totalScanned += concepts.length;
 
     for (const tc of concepts) {
-      if (tc?.active === false) continue;
+      if (tc?.active !== true) continue;
       const kingdom = String(tc?.higher_taxa?.kingdom || '').trim().toLowerCase();
       if (kingdom !== 'animalia') continue;
 
