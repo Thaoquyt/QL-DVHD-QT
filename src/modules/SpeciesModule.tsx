@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import {
   Search,
@@ -41,12 +41,15 @@ import {
   classifySpeciesThreeLayers,
   downloadPreCitesAuditBackupJson,
   ensureCitesIndexCached,
+  loadActiveVnCatalogJson,
   normalizeSciKey,
+  normalizeVnKey,
   saveCustomSpeciesOverride,
   scanExistingSpeciesAgainstCitesIndex,
   UNVERIFIED_CLASSIFICATION_LABEL,
   type CitesIndexAuditProposal,
-  type ThreeLayerMatchContext
+  type ThreeLayerMatchContext,
+  type VnCatalogEntry
 } from '../engines/citesIndexEngine';
 import { StatusBadge } from '../types/navigation';
 
@@ -122,6 +125,7 @@ export const SpeciesModule: React.FC<Props> = ({ onOpenLegalUpdates, showToast }
     proposals: CitesIndexAuditProposal[];
   } | null>(null);
   const [citesAuditApplying, setCitesAuditApplying] = useState(false);
+  const [activeVnCatalog, setActiveVnCatalog] = useState<VnCatalogEntry[]>([]);
 
   const data = useLiveQuery(async () => {
     const [
@@ -195,12 +199,21 @@ export const SpeciesModule: React.FC<Props> = ({ onOpenLegalUpdates, showToast }
     }
     return {
       classificationRefs: data.refs,
+      activeVnCatalog,
+      vnGenusRules: data.vnGenusRules?.rules || [],
       activeVnDocCode: activeVnCode,
       approvedCitesMap,
       citesCompactIndex: data.citesCache?.index || {},
       customOverrides: data.customOverrides
     };
-  }, [data]);
+  }, [data, activeVnCatalog]);
+
+  useEffect(() => {
+    const activeVnCode =
+      [...(data?.activeVnDocs || [])].sort((a, b) => (b.effective_date || '').localeCompare(a.effective_date || ''))[0]?.code ||
+      '85/2025/TT-BNNMT';
+    void loadActiveVnCatalogJson(activeVnCode).then(setActiveVnCatalog);
+  }, [data?.activeVnDocs]);
 
   const liveThreeLayerHit = useMemo(() => {
     if (!threeLayerCtx) return null;
@@ -350,20 +363,23 @@ export const SpeciesModule: React.FC<Props> = ({ onOpenLegalUpdates, showToast }
 
   const matchingRefs = useMemo(() => {
     if (!data || !refQuery.trim()) return [];
-    const q = refQuery.toLowerCase();
+    const qRaw = refQuery.trim().toLowerCase();
+    const qVn = normalizeVnKey(refQuery);
+    const qSci = normalizeSciKey(refQuery);
     return data.refs
       .filter((r) => {
         if (!showGenusRules && (r.taxon_rank === 'genus' || /\bspp?\.?$/i.test(r.scientific_name || ''))) {
           return false;
         }
         return (
-          r.vietnamese_name.toLowerCase().includes(q) ||
-          r.scientific_name.toLowerCase().includes(q) ||
-          (r.other_names || []).some((o) => o.toLowerCase().includes(q)) ||
-          (r.old_scientific_names || []).some((o) => o.toLowerCase().includes(q))
+          r.vietnamese_name.toLowerCase().includes(qRaw) ||
+          normalizeVnKey(r.vietnamese_name).includes(qVn) ||
+          normalizeSciKey(r.scientific_name).includes(qSci) ||
+          (r.other_names || []).some((o) => o.toLowerCase().includes(qRaw) || normalizeVnKey(o).includes(qVn)) ||
+          (r.old_scientific_names || []).some((o) => normalizeSciKey(o).includes(qSci))
         );
       })
-      .slice(0, 12);
+      .slice(0, 15);
   }, [data, refQuery, showGenusRules]);
 
   const openAddSpeciesModal = () => {
@@ -407,14 +423,32 @@ export const SpeciesModule: React.FC<Props> = ({ onOpenLegalUpdates, showToast }
   };
 
   const pickRef = (ref: ClassificationRef) => {
+    // Run the EXACT same unified 2-branch classifier so manual typing & quick-pick ALWAYS produce identical VN + CITES results!
+    const unified = threeLayerCtx
+      ? classifySpeciesThreeLayers(
+          { scientific_name: ref.scientific_name, vietnamese_name: ref.vietnamese_name },
+          threeLayerCtx
+        )
+      : null;
+
     setForm((prev) => ({
       ...prev,
-      vietnamese_name: ref.vietnamese_name,
+      vietnamese_name: ref.vietnamese_name || unified?.suggested_vietnamese_name || '',
       scientific_name: ref.scientific_name,
       other_names: [...(ref.other_names || [])],
       old_scientific_names: [...(ref.old_scientific_names || [])],
-      vn_classification: ref.vn_group || 'Thông thường',
-      cites_appendix: ref.cites_appendix || 'Không',
+      vn_classification: unified
+        ? unified.vn_matched
+          ? unified.vn_classification
+          : unified.is_unverified
+            ? UNVERIFIED_CLASSIFICATION_LABEL
+            : ''
+        : ref.vn_group || '',
+      cites_appendix: unified
+        ? unified.cites_matched
+          ? unified.cites_appendix
+          : 'Không'
+        : ref.cites_appendix || 'Không',
       legal_source:
         ref.vn_document_ref && !String(ref.vn_document_ref).toUpperCase().startsWith('CITES')
           ? ref.vn_document_ref
@@ -1334,7 +1368,7 @@ export const SpeciesModule: React.FC<Props> = ({ onOpenLegalUpdates, showToast }
                 );
               })()}
 
-              {/* 3-Layer CITES / VN Lookup Result + Block False Fallback to "Thông thường" */}
+              {/* Unified 2-Branch Parallel Lookup Card (VN Branch + CITES Branch) + Block False Fallback */}
               {liveThreeLayerHit && form.scientific_name.trim().length >= 3 && (
                 liveThreeLayerHit.is_unverified ? (
                   <div className="p-3 rounded-lg bg-amber-50 border border-amber-300 text-amber-950 space-y-2">
@@ -1343,7 +1377,7 @@ export const SpeciesModule: React.FC<Props> = ({ onOpenLegalUpdates, showToast }
                       {UNVERIFIED_CLASSIFICATION_LABEL}
                     </div>
                     <p className="text-[11px] leading-relaxed">
-                      Loài <i>{form.scientific_name}</i> chưa khớp ở cả 3 lớp (Danh mục VN, Biến động CITES đã duyệt, Chỉ mục nền CITES). Hệ thống <b>không tự gán về Thông thường</b> — vui lòng đối chiếu Species+ hoặc tự chọn phân loại và lưu vào danh sách ngoại lệ riêng.
+                      Loài <i>{form.scientific_name}</i> chưa khớp ở cả 2 nhánh (Danh mục VN &amp; Biến động/Chỉ mục nền CITES). Hệ thống <b>không tự gán về Thông thường</b> — vui lòng đối chiếu Species+ hoặc tự chọn phân loại và lưu vào danh sách ngoại lệ riêng.
                     </p>
                     <div className="flex flex-wrap items-center gap-2">
                       <a
@@ -1371,48 +1405,79 @@ export const SpeciesModule: React.FC<Props> = ({ onOpenLegalUpdates, showToast }
                       </button>
                     </div>
                   </div>
-                ) : liveThreeLayerHit.cites_matched &&
-                  (liveThreeLayerHit.cites_source_layer === 'layer2_approved_delta' ||
-                    liveThreeLayerHit.cites_source_layer === 'layer3_compact_index' ||
-                    liveThreeLayerHit.cites_source_layer === 'override') ? (
-                  <div className="p-2.5 rounded-lg bg-sky-50 border border-sky-300 text-sky-950 flex flex-wrap items-center justify-between gap-2">
-                    <div className="space-y-0.5">
-                      <div className="font-semibold flex items-center gap-1.5">
+                ) : (
+                  <div className="p-2.5 rounded-lg bg-sky-50 border border-sky-300 text-sky-950 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="font-semibold flex items-center gap-1.5 text-sky-950">
                         <Globe className="w-3.5 h-3.5 text-sky-700" />
-                        Nhận diện 3 lớp: {liveThreeLayerHit.cites_source_label}
+                        Kết quả đối chiếu song song 2 nhánh (VN &amp; CITES):
                       </div>
-                      <div className="text-[11px]">
-                        Phụ lục CITES: <b>{liveThreeLayerHit.cites_appendix}</b>
-                        {liveThreeLayerHit.cites_country_code ? ` (Quốc gia: ${liveThreeLayerHit.cites_country_code})` : ''}
-                        {!liveThreeLayerHit.vn_matched && ' · Không thuộc Danh mục VN (giữ tách bạch nhánh VN)'}
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setForm((prev) => ({
+                              ...prev,
+                              vietnamese_name: prev.vietnamese_name.trim()
+                                ? prev.vietnamese_name
+                                : liveThreeLayerHit.suggested_vietnamese_name || prev.vietnamese_name,
+                              vn_classification: liveThreeLayerHit.vn_matched
+                                ? liveThreeLayerHit.vn_classification
+                                : '',
+                              cites_appendix: liveThreeLayerHit.cites_matched
+                                ? liveThreeLayerHit.cites_appendix
+                                : 'Không'
+                            }))
+                          }
+                          className="h-7 px-2.5 rounded bg-sky-700 hover:bg-sky-800 text-white font-semibold"
+                        >
+                          Áp dụng cả 2 nhánh
+                        </button>
+                        <a
+                          href={liveThreeLayerHit.species_plus_url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="h-7 px-2 rounded border border-sky-300 bg-white text-sky-800 inline-flex items-center gap-1"
+                          title="Mở Species+ kiểm chứng"
+                        >
+                          <ExternalLink className="w-3 h-3" /> Species+
+                        </a>
                       </div>
                     </div>
-                    <div className="flex items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setForm((prev) => ({
-                            ...prev,
-                            cites_appendix: liveThreeLayerHit.cites_appendix,
-                            ...(liveThreeLayerHit.vn_matched ? { vn_classification: liveThreeLayerHit.vn_classification } : {})
-                          }))
-                        }
-                        className="h-7 px-2.5 rounded bg-sky-700 hover:bg-sky-800 text-white font-semibold"
-                      >
-                        Áp dụng CITES {liveThreeLayerHit.cites_appendix}
-                      </button>
-                      <a
-                        href={liveThreeLayerHit.species_plus_url}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="h-7 px-2 rounded border border-sky-300 bg-white text-sky-800 inline-flex items-center gap-1"
-                        title="Mở Species+ kiểm chứng"
-                      >
-                        <ExternalLink className="w-3 h-3" /> Species+
-                      </a>
+                    <div className="grid sm:grid-cols-2 gap-2 text-[11px]">
+                      <div className="bg-white/90 rounded border border-emerald-200 px-2.5 py-1.5">
+                        <div className="text-[10px] font-semibold uppercase text-emerald-700">Nhánh Việt Nam</div>
+                        {liveThreeLayerHit.vn_matched ? (
+                          <div>
+                            <b>{liveThreeLayerHit.vn_classification}</b>
+                            {liveThreeLayerHit.vn_priority && (
+                              <span className="ml-1 px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 font-semibold text-[10px]">
+                                Ưu tiên BV
+                              </span>
+                            )}
+                            <div className="text-[10px] text-slate-500 mt-0.5">{liveThreeLayerHit.vn_source_label}</div>
+                          </div>
+                        ) : (
+                          <div className="text-slate-500 italic">Không thuộc Danh mục VN</div>
+                        )}
+                      </div>
+                      <div className="bg-white/90 rounded border border-sky-200 px-2.5 py-1.5">
+                        <div className="text-[10px] font-semibold uppercase text-sky-700">Nhánh CITES</div>
+                        {liveThreeLayerHit.cites_matched ? (
+                          <div>
+                            <b>
+                              Phụ lục {liveThreeLayerHit.cites_appendix}
+                              {liveThreeLayerHit.cites_country_code ? ` (${liveThreeLayerHit.cites_country_code})` : ''}
+                            </b>
+                            <div className="text-[10px] text-slate-500 mt-0.5">{liveThreeLayerHit.cites_source_label}</div>
+                          </div>
+                        ) : (
+                          <div className="text-slate-500 italic">Không thuộc Phụ lục CITES</div>
+                        )}
+                      </div>
                     </div>
                   </div>
-                ) : null
+                )
               )}
 
               {/* Import exception lightweight note for Ophiophagus hannah / Pavo muticus */}

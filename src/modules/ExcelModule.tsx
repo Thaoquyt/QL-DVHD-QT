@@ -858,18 +858,20 @@ export const ExcelModule: React.FC<Props> = ({ showToast }) => {
               speciesStatus = 'auto_filled';
             }
           } else {
-            // Check 3-layer engine (Layer 2 Approved CITES Delta > Layer 3 cites_index_compact.json > Custom Overrides)
+            // Check unified 2-branch parallel engine (VN + CITES Layer 2 > Layer 3 > Overrides)
             const hit3 = classifySpeciesThreeLayers(
               { scientific_name: rawSci, vietnamese_name: rawVn },
               threeLayerCtx
             );
-            if (hit3.cites_matched) {
-              if (!rawCites) r.cites_classification = hit3.cites_appendix;
+            if (hit3.matched_any) {
               if (hit3.vn_matched && !rawVnCls) r.vn_classification = hit3.vn_classification;
-              const citesDiff = rawCites && normKey(rawCites) !== normKey(hit3.cites_appendix);
-              if (citesDiff) {
+              if (hit3.cites_matched && !rawCites) r.cites_classification = hit3.cites_appendix;
+              const vnDiff = hit3.vn_matched && rawVnCls && normKey(rawVnCls) !== normKey(hit3.vn_classification);
+              const citesDiff = hit3.cites_matched && rawCites && normKey(rawCites) !== normKey(hit3.cites_appendix);
+              if (vnDiff || citesDiff) {
                 speciesStatus = 'class_mismatch';
-                issues.push(`Phụ lục CITES khác chuẩn (${hit3.cites_source_label}: "${hit3.cites_appendix}" · Excel: "${rawCites}")`);
+                if (vnDiff) issues.push(`Phân loại VN khác chuẩn (${hit3.vn_source_label}: "${hit3.vn_classification}" · Excel: "${rawVnCls}")`);
+                if (citesDiff) issues.push(`Phụ lục CITES khác chuẩn (${hit3.cites_source_label}: "${hit3.cites_appendix}" · Excel: "${rawCites}")`);
               } else {
                 speciesStatus = 'auto_filled';
               }
@@ -877,7 +879,7 @@ export const ExcelModule: React.FC<Props> = ({ showToast }) => {
               speciesStatus = 'unmatched';
               if (!rawVnCls) r.vn_classification = UNVERIFIED_CLASSIFICATION_LABEL;
               issues.push(
-                `${UNVERIFIED_CLASSIFICATION_LABEL} — Chưa khớp ở cả 3 lớp (VN, CITES biến động, Chỉ mục nền CITES). Không tự gán Thông thường.`
+                `${UNVERIFIED_CLASSIFICATION_LABEL} — Chưa khớp ở cả 2 nhánh (VN & CITES). Không tự gán Thông thường.`
               );
               const firstVn = nVn.split(' ').slice(0, 2).join(' ');
               const firstSci = nSci.split(' ')[0];
