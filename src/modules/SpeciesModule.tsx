@@ -24,6 +24,15 @@ import { runDataAudit } from '../db/seed';
 import { formatDateVN } from '../utils/formatters';
 import { DateInputVN } from '../components/DateInputVN';
 import { useCoreData } from '../hooks/useCoreData';
+import {
+  computeVnPriorityForDoc,
+  getSavedVnGenusRules,
+  IMPORT_EXCEPTION_LABEL,
+  isImportExceptionSpecies,
+  isSpeciesPriorityForDoc,
+  matchVnGenusRule,
+  usesSeparatePriorityField
+} from '../engines/legalUpdateEngine';
 import { StatusBadge } from '../types/navigation';
 
 interface SpeciesAuditIssue {
@@ -48,6 +57,7 @@ export const SpeciesModule: React.FC<Props> = ({ onOpenLegalUpdates, showToast }
   const [search, setSearch] = useState('');
   const [groupFilter, setGroupFilter] = useState('');
   const [citesFilter, setCitesFilter] = useState('');
+  const [showGenusRules, setShowGenusRules] = useState(true);
 
   // Add / Edit Species Modal (with multi-tag inputs for Tên khác & Tên khoa học cũ)
   const [modalOpen, setModalOpen] = useState(false);
@@ -92,32 +102,62 @@ export const SpeciesModule: React.FC<Props> = ({ onOpenLegalUpdates, showToast }
   const [auditIssues, setAuditIssues] = useState<SpeciesAuditIssue[]>([]);
 
   const data = useLiveQuery(async () => {
-    const [species, refs, facilities, facilitySpecies, inventories, transactions, documents, legalBatches] =
+    const [species, refs, facilities, facilitySpecies, inventories, transactions, documents, legalBatches, activeVnDocs, vnGenusRules] =
       await Promise.all([
         db.species.filter((s) => !s.is_deleted).toArray(),
-        db.classification_refs.toArray(),
+        db.classification_refs.filter((r) => !r.is_deleted).toArray(),
         db.facilities.filter((f) => !f.is_deleted).toArray(),
         db.facility_species.filter((fs) => !fs.is_deleted).toArray(),
         db.inventory.filter((i) => !i.is_deleted).toArray(),
         db.transactions.filter((t) => !t.is_deleted).toArray(),
         db.documents.filter((d) => !d.is_deleted).toArray(),
-        db.legal_update_batches.filter((b) => !b.is_deleted).toArray()
+        db.legal_update_batches.filter((b) => !b.is_deleted).toArray(),
+        db.legal_documents.filter((d) => !d.is_deleted && d.domain === 'VN_APPENDIX' && d.status === 'ACTIVE').toArray(),
+        getSavedVnGenusRules()
       ]);
-    return { species, refs, facilities, facilitySpecies, inventories, transactions, documents, legalBatches };
+    return { species, refs, facilities, facilitySpecies, inventories, transactions, documents, legalBatches, activeVnDocs, vnGenusRules };
   }, []);
 
-  // Automatically determine active VN Circular reference (Requirement #2)
-  const activeCircularLabel = useMemo(() => {
-    if (!data) return 'TT 85/2025/TT-BNNMT';
+  // Automatically determine active VN Circular reference (STRICTLY VN branch — NEVER CITES* codes!)
+  const { activeCircularLabel, activeCircularEffectiveDate } = useMemo(() => {
+    if (!data) return { activeCircularLabel: '85/2025/TT-BNNMT', activeCircularEffectiveDate: '2026-01-01' };
+    const latestVnDoc = [...(data.activeVnDocs || [])].sort((a, b) =>
+      (b.effective_date || '').localeCompare(a.effective_date || '')
+    )[0];
+    if (latestVnDoc?.code) {
+      return {
+        activeCircularLabel: latestVnDoc.code,
+        activeCircularEffectiveDate: latestVnDoc.effective_date || '2026-01-01'
+      };
+    }
+
     const today = new Date().toISOString().slice(0, 10);
     const activeBatch = [...data.legalBatches]
-      .filter((b) => b.scope === 'VN' && b.status === 'completed' && b.effective_date <= today)
+      .filter(
+        (b) =>
+          b.scope === 'VN' &&
+          b.status === 'completed' &&
+          b.effective_date <= today &&
+          !String(b.document_name || '').toUpperCase().startsWith('CITES')
+      )
       .sort((a, b) => b.effective_date.localeCompare(a.effective_date))[0];
-    if (activeBatch?.document_name) return activeBatch.document_name;
+    if (activeBatch?.document_name) {
+      return {
+        activeCircularLabel: activeBatch.document_name,
+        activeCircularEffectiveDate: activeBatch.effective_date || '2026-01-01'
+      };
+    }
 
-    const latestRef = data.refs.find((r) => r.vn_document_ref)?.vn_document_ref;
-    return latestRef || '85/2025/TT-BNNMT';
+    const latestVnRef = data.refs.find(
+      (r) => r.vn_document_ref && !String(r.vn_document_ref).toUpperCase().startsWith('CITES')
+    )?.vn_document_ref;
+    return {
+      activeCircularLabel: latestVnRef || '85/2025/TT-BNNMT',
+      activeCircularEffectiveDate: '2026-01-01'
+    };
   }, [data]);
+
+  const usesSeparatePriority = usesSeparatePriorityField(activeCircularLabel);
 
   const enrichedSpecies = useMemo(() => {
     if (!data) return [];
@@ -132,7 +172,13 @@ export const SpeciesModule: React.FC<Props> = ({ onOpenLegalUpdates, showToast }
         return { ...sp, facIds, facCount: facIds.length, totalIndividuals, txList, docList };
       })
       .filter((sp) => {
-        if (groupFilter && sp.vn_classification !== groupFilter) return false;
+        if (groupFilter) {
+          if (groupFilter === 'Ưu tiên bảo vệ') {
+            if (!isSpeciesPriorityForDoc(sp, activeCircularLabel)) return false;
+          } else if (sp.vn_classification !== groupFilter) {
+            return false;
+          }
+        }
         if (citesFilter) {
           const spCites = sp.cites_appendix || 'Không';
           if (spCites !== citesFilter) return false;
@@ -150,19 +196,34 @@ export const SpeciesModule: React.FC<Props> = ({ onOpenLegalUpdates, showToast }
       });
   }, [data, search, groupFilter, citesFilter]);
 
+  const { singleSpeciesRefsCount, genusRulesRefsCount } = useMemo(() => {
+    const refs = data?.refs || [];
+    let single = 0;
+    let genus = 0;
+    for (const r of refs) {
+      if (r.taxon_rank === 'genus' || /\bspp?\.?$/i.test(r.scientific_name || '')) genus++;
+      else single++;
+    }
+    return { singleSpeciesRefsCount: single, genusRulesRefsCount: genus };
+  }, [data?.refs]);
+
   const matchingRefs = useMemo(() => {
     if (!data || !refQuery.trim()) return [];
     const q = refQuery.toLowerCase();
     return data.refs
-      .filter(
-        (r) =>
+      .filter((r) => {
+        if (!showGenusRules && (r.taxon_rank === 'genus' || /\bspp?\.?$/i.test(r.scientific_name || ''))) {
+          return false;
+        }
+        return (
           r.vietnamese_name.toLowerCase().includes(q) ||
           r.scientific_name.toLowerCase().includes(q) ||
-          r.other_names.some((o) => o.toLowerCase().includes(q)) ||
-          r.old_scientific_names.some((o) => o.toLowerCase().includes(q))
-      )
-      .slice(0, 8);
-  }, [data, refQuery]);
+          (r.other_names || []).some((o) => o.toLowerCase().includes(q)) ||
+          (r.old_scientific_names || []).some((o) => o.toLowerCase().includes(q))
+        );
+      })
+      .slice(0, 12);
+  }, [data, refQuery, showGenusRules]);
 
   const openAddSpeciesModal = () => {
     setEditingId(null);
@@ -178,7 +239,7 @@ export const SpeciesModule: React.FC<Props> = ({ onOpenLegalUpdates, showToast }
       vn_classification: 'IIB',
       cites_appendix: 'II',
       legal_source: activeCircularLabel,
-      effective_date: new Date().toISOString().slice(0, 10),
+      effective_date: activeCircularEffectiveDate,
       status: 'Đang áp dụng'
     });
     setModalOpen(true);
@@ -213,7 +274,10 @@ export const SpeciesModule: React.FC<Props> = ({ onOpenLegalUpdates, showToast }
       old_scientific_names: [...(ref.old_scientific_names || [])],
       vn_classification: ref.vn_group || 'Thông thường',
       cites_appendix: ref.cites_appendix || 'Không',
-      legal_source: ref.vn_document_ref || activeCircularLabel
+      legal_source:
+        ref.vn_document_ref && !String(ref.vn_document_ref).toUpperCase().startsWith('CITES')
+          ? ref.vn_document_ref
+          : activeCircularLabel
     }));
     setRefQuery('');
   };
@@ -242,6 +306,7 @@ export const SpeciesModule: React.FC<Props> = ({ onOpenLegalUpdates, showToast }
           other_names: finalOthers,
           old_scientific_names: finalOldSci,
           vn_classification: form.vn_classification,
+          vn_priority: computeVnPriorityForDoc(form.vn_classification, activeCircularLabel, existing.vn_priority),
           cites_appendix: form.cites_appendix,
           legal_source: form.legal_source.trim() || activeCircularLabel,
           effective_date: form.effective_date,
@@ -283,6 +348,9 @@ export const SpeciesModule: React.FC<Props> = ({ onOpenLegalUpdates, showToast }
       }
     }
 
+    const matchedRefForCreate = data?.refs.find(
+      (r) => r.scientific_name.trim().toLowerCase() === form.scientific_name.trim().toLowerCase()
+    );
     const nextNum = (data?.species.length || 0) + 1;
     const record: Species = {
       ...createBaseMeta(),
@@ -292,7 +360,11 @@ export const SpeciesModule: React.FC<Props> = ({ onOpenLegalUpdates, showToast }
       other_names: finalOthers,
       old_scientific_names: finalOldSci,
       vn_classification: form.vn_classification,
-      vn_priority: false,
+      vn_priority: computeVnPriorityForDoc(
+        form.vn_classification,
+        activeCircularLabel,
+        matchedRefForCreate?.vn_priority
+      ),
       cites_appendix: form.cites_appendix,
       legal_source: form.legal_source.trim() || activeCircularLabel,
       effective_date: form.effective_date,
@@ -439,6 +511,11 @@ export const SpeciesModule: React.FC<Props> = ({ onOpenLegalUpdates, showToast }
         patch.scientific_name = issue.refMatch.scientific_name;
       }
       patch.vn_classification = issue.refMatch.vn_group;
+      patch.vn_priority = computeVnPriorityForDoc(
+        issue.refMatch.vn_group,
+        activeCircularLabel,
+        issue.refMatch.vn_priority
+      );
       patch.cites_appendix = issue.refMatch.cites_appendix;
       patch.legal_source = issue.refMatch.vn_document_ref || activeCircularLabel;
     }
@@ -468,6 +545,7 @@ export const SpeciesModule: React.FC<Props> = ({ onOpenLegalUpdates, showToast }
       });
       return;
     }
+    if (!window.confirm(`Xác nhận xóa mềm loài "${issue.species.vietnamese_name}" khỏi danh mục?`)) return;
     await db.species.update(issue.species.id, {
       is_deleted: true,
       updated_at: new Date().toISOString(),
@@ -507,6 +585,14 @@ export const SpeciesModule: React.FC<Props> = ({ onOpenLegalUpdates, showToast }
   };
 
   const handleBulkDeleteAudit = async () => {
+    const deletableCount = auditIssues.filter(
+      (issue) => issue.usedFacilities.length === 0 && issue.usedTransactions.length === 0 && issue.usedDocuments.length === 0
+    ).length;
+    if (deletableCount === 0) {
+      showToast('Không có loài chưa sử dụng nào để xóa.');
+      return;
+    }
+    if (!window.confirm(`Xác nhận xóa mềm tất cả ${deletableCount} loài không sử dụng?`)) return;
     let deleted = 0;
     let blocked = 0;
     const remaining: SpeciesAuditIssue[] = [];
@@ -538,7 +624,7 @@ export const SpeciesModule: React.FC<Props> = ({ onOpenLegalUpdates, showToast }
           <p className="text-xs text-slate-500 mt-0.5 flex items-center gap-1.5">
             <BookOpenCheck className="w-4 h-4 text-forest-600 shrink-0" />
             <span>
-              Phân loại <b>{activeCircularLabel} &amp; CITES</b> (đang lưu <b>{data.refs.length}</b> loài chuẩn — cập nhật văn bản mới tại Tab <i>Xuất/Nhập Excel → Phân loại</i>).
+              Phân loại <b>{activeCircularLabel} &amp; CITES</b> (đang lưu <b>{singleSpeciesRefsCount}</b> loài chuẩn{genusRulesRefsCount > 0 ? <> + <b>{genusRulesRefsCount}</b> quy tắc cấp Giống</> : null} — cập nhật văn bản mới tại Tab <i>Rà soát &amp; Cấu hình → Cập nhật Pháp lý</i>).
             </span>
           </p>
         </div>
@@ -617,7 +703,11 @@ export const SpeciesModule: React.FC<Props> = ({ onOpenLegalUpdates, showToast }
                 <tr key={sp.id} className="border-b border-forest-100 hover:bg-forest-50/50">
                   <td className="px-3 py-2 font-mono text-xs text-center">{sp.species_code}</td>
                   <td className="px-3 py-2">
-                    <div className="font-medium text-forest-900">{sp.vietnamese_name}</div>
+                    {sp.vietnamese_name?.trim() ? (
+                      <div className="font-medium text-forest-900">{sp.vietnamese_name}</div>
+                    ) : (
+                      <div className="italic text-slate-400 text-xs">Chưa có tên tiếng Việt</div>
+                    )}
                     {sp.other_names?.length > 0 && (
                       <div className="text-xs text-slate-500">Tên khác: {sp.other_names.join(', ')}</div>
                     )}
@@ -627,19 +717,46 @@ export const SpeciesModule: React.FC<Props> = ({ onOpenLegalUpdates, showToast }
                     {sp.old_scientific_names && sp.old_scientific_names.length > 0 && (
                       <div className="text-xs italic text-slate-400">Tên KH cũ: {sp.old_scientific_names.join(', ')}</div>
                     )}
+                    {isImportExceptionSpecies(sp.scientific_name, sp.has_import_exception) && (
+                      <div className="mt-1 inline-block text-[10px] font-medium text-amber-900 bg-amber-50 border border-amber-200 rounded px-1.5 py-0.5">
+                        ⚠️ {sp.import_exception_note || IMPORT_EXCEPTION_LABEL}
+                      </div>
+                    )}
                   </td>
                   <td className="px-3 py-2 text-center">
-                    <span className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-forest-100 text-forest-800">
-                      {sp.vn_classification}
-                    </span>
+                    {sp.vn_classification?.trim() ? (
+                      <span className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-forest-100 text-forest-800">
+                        {sp.vn_classification}
+                      </span>
+                    ) : (
+                      <span className="text-xs text-slate-400">Không thuộc nhóm VN</span>
+                    )}
+                    {usesSeparatePriority && sp.vn_priority && sp.vn_classification !== 'Ưu tiên bảo vệ' && (
+                      <div className="mt-1">
+                        <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-amber-100 text-amber-900 border border-amber-300">
+                          Ưu tiên bảo vệ
+                        </span>
+                      </div>
+                    )}
+                    {sp.genus_rule_label && (
+                      <div className="mt-0.5 text-[10px] text-slate-500 italic">{sp.genus_rule_label}</div>
+                    )}
                   </td>
                   <td className="px-3 py-2 text-center">
                     <span className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-amber-100 text-amber-800">
-                      {sp.cites_appendix}
+                      {sp.cites_appendix || 'Không'}
                     </span>
                   </td>
                   <td className="px-3 py-2 text-xs text-slate-600 text-center">
-                    <div>{sp.legal_source}</div>
+                    {sp.legal_source && !sp.legal_source.toUpperCase().startsWith('CITES-SPECIESPLUS-') && (
+                      <div>VN: {sp.legal_source}</div>
+                    )}
+                    {sp.cites_document_ref && (
+                      <div className="text-amber-800">CITES: {sp.cites_document_ref}</div>
+                    )}
+                    {!sp.cites_document_ref && sp.legal_source?.toUpperCase().startsWith('CITES-SPECIESPLUS-') && (
+                      <div className="text-amber-800">CITES: {sp.legal_source}</div>
+                    )}
                     <div className="text-[11px] text-slate-400">HL: {formatDateVN(sp.effective_date)}</div>
                   </td>
                   <td className="px-3 py-2 text-center text-xs">
@@ -840,22 +957,51 @@ export const SpeciesModule: React.FC<Props> = ({ onOpenLegalUpdates, showToast }
             <div className="p-4 space-y-3 text-xs max-h-[75vh] overflow-y-auto">
               {!editingId && (
                 <div className="relative">
-                  <label className="block font-medium text-forest-800 mb-1">Gợi ý nhanh từ {data.refs.length} loài chuẩn ({activeCircularLabel} &amp; CITES)</label>
-                  <input value={refQuery} onChange={(e) => setRefQuery(e.target.value)} placeholder="Gõ tên loài để tự điền thông tin chuẩn..." className="w-full h-9 rounded-lg border border-forest-300 bg-forest-50/50 px-3" />
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="font-medium text-forest-800">
+                      Gợi ý nhanh từ {singleSpeciesRefsCount} loài chuẩn{genusRulesRefsCount > 0 ? ` + ${genusRulesRefsCount} quy tắc Giống` : ''} ({activeCircularLabel} &amp; CITES)
+                    </label>
+                    {genusRulesRefsCount > 0 && (
+                      <label className="inline-flex items-center gap-1 text-[11px] text-amber-800 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={showGenusRules}
+                          onChange={(e) => setShowGenusRules(e.target.checked)}
+                          className="accent-amber-600"
+                        />
+                        Hiện quy tắc cấp Giống
+                      </label>
+                    )}
+                  </div>
+                  <input value={refQuery} onChange={(e) => setRefQuery(e.target.value)} placeholder="Gõ tên tiếng Việt, tên khác (VD: Công lục), tên khoa học hoặc tên KH cũ..." className="w-full h-9 rounded-lg border border-forest-300 bg-forest-50/50 px-3" />
                   {matchingRefs.length > 0 && (
                     <div className="absolute z-20 mt-1 w-full bg-white rounded-lg border border-forest-200 shadow-lg max-h-48 overflow-auto">
-                      {matchingRefs.map((r) => (
-                        <button key={r.id} type="button" onClick={() => pickRef(r)} className="w-full text-left px-3 py-2 hover:bg-forest-50 border-b border-forest-50 flex items-center justify-between">
-                          <div>
-                            <div className="font-semibold text-forest-900">{r.vietnamese_name}</div>
-                            <div className="italic text-slate-500">{r.scientific_name}</div>
-                          </div>
-                          <div className="text-right">
-                            <StatusBadge value={r.vn_group} />
-                            <div className="text-[10px] text-slate-500 mt-0.5">CITES: {r.cites_appendix}</div>
-                          </div>
-                        </button>
-                      ))}
+                      {matchingRefs.map((r) => {
+                        const isGenus = r.taxon_rank === 'genus' || /\bspp?\.?$/i.test(r.scientific_name || '');
+                        return (
+                          <button key={r.id} type="button" onClick={() => pickRef(r)} className="w-full text-left px-3 py-2 hover:bg-forest-50 border-b border-forest-50 flex items-center justify-between gap-2">
+                            <div>
+                              <div className="font-semibold text-forest-900 flex items-center gap-1.5">
+                                {r.vietnamese_name}
+                                {isGenus && (
+                                  <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-300">
+                                    Quy tắc cấp Giống
+                                  </span>
+                                )}
+                              </div>
+                              <div className="italic text-slate-500">{r.scientific_name}</div>
+                              {r.other_names?.length > 0 && (
+                                <div className="text-[10px] text-slate-400">Tên khác: {r.other_names.join(', ')}</div>
+                              )}
+                            </div>
+                            <div className="text-right shrink-0">
+                              <StatusBadge value={r.vn_group} />
+                              {r.vn_priority && <div className="text-[10px] font-semibold text-amber-700 mt-0.5">Ưu tiên BV</div>}
+                              <div className="text-[10px] text-slate-500 mt-0.5">CITES: {r.cites_appendix}</div>
+                            </div>
+                          </button>
+                        );
+                      })}
                     </div>
                   )}
                 </div>
@@ -871,6 +1017,51 @@ export const SpeciesModule: React.FC<Props> = ({ onOpenLegalUpdates, showToast }
                   <input required value={form.scientific_name} onChange={(e) => setForm({ ...form, scientific_name: e.target.value })} className="w-full h-9 rounded-lg border border-slate-300 px-2.5 italic" />
                 </div>
               </div>
+
+              {/* Auto-suggestion from saved 28 VN Genus Rules (TT 66/2026+) — only if not exact-matched in Tier 1 */}
+              {(() => {
+                const exactRefHit = data.refs.some(
+                  (r) =>
+                    r.taxon_rank !== 'genus' &&
+                    !/\bspp?\.?$/i.test(r.scientific_name || '') &&
+                    r.scientific_name.trim().toLowerCase() === form.scientific_name.trim().toLowerCase()
+                );
+                if (exactRefHit) return null;
+                const matchedGenus = matchVnGenusRule(form.scientific_name, data.vnGenusRules?.rules || []);
+                if (!matchedGenus) return null;
+                return (
+                  <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-300 text-amber-950 flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <div className="font-semibold">
+                        Khớp quy tắc cấp Giống ({matchedGenus.scientific_name} spp. · {data.vnGenusRules?.doc_code || 'TT 66/2026'}):
+                      </div>
+                      <div className="text-[11px]">
+                        {matchedGenus.vietnamese_name} → Gợi ý Nhóm VN: <b>{matchedGenus.vn_group}</b> · Ưu tiên bảo vệ: <b>{matchedGenus.vn_priority ? 'Có' : 'Không'}</b>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setForm((prev) => ({
+                          ...prev,
+                          vn_classification: matchedGenus.vn_group,
+                          legal_source: data.vnGenusRules?.doc_code || prev.legal_source
+                        }))
+                      }
+                      className="h-7 px-2.5 rounded bg-amber-600 hover:bg-amber-700 text-white font-semibold"
+                    >
+                      Áp dụng nhóm {matchedGenus.vn_group}
+                    </button>
+                  </div>
+                );
+              })()}
+
+              {/* Import exception lightweight note for Ophiophagus hannah / Pavo muticus */}
+              {isImportExceptionSpecies(form.scientific_name) && (
+                <div className="p-2 rounded-lg bg-amber-50 border border-amber-200 text-amber-900 text-[11px] font-medium">
+                  ⚠️ {IMPORT_EXCEPTION_LABEL}
+                </div>
+              )}
 
               {/* Multi-tag Tên khác */}
               <div>

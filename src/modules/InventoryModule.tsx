@@ -49,7 +49,11 @@ import {
 } from '../db/database';
 import { runDataAudit } from '../db/seed';
 import { buildFolderMetaForAttachment, createUltraLightThumbnail } from '../engines/driveSyncEngine';
-import { queueBinaryAttachment, resolveAttachmentForViewing } from '../engines/localMirrorEngine';
+import {
+  cleanupAttachmentStorageEverywhere,
+  queueBinaryAttachment,
+  resolveAttachmentForViewing
+} from '../engines/localMirrorEngine';
 import { getSessionDriveToken } from '../utils/offlineGuard';
 import { buildStyledWorksheet, writeStyledWorkbook } from '../utils/excelStyleHelper';
 import { formatDateVN, formatDateForFilename } from '../utils/formatters';
@@ -1581,7 +1585,10 @@ export const InventoryModule: React.FC<Props> = ({ showToast }) => {
                         {speciesLines.length > 1 && (
                           <button
                             type="button"
-                            onClick={() => removeSpeciesLine(line.rowId)}
+                            onClick={() => {
+                              if (!window.confirm('Xác nhận xóa dòng loài này khỏi giao dịch?')) return;
+                              removeSpeciesLine(line.rowId);
+                            }}
                             className="h-8 w-8 grid place-items-center rounded-lg border border-red-200 text-red-600 hover:bg-red-50"
                             title="Xóa dòng loài này"
                           >
@@ -1626,7 +1633,7 @@ export const InventoryModule: React.FC<Props> = ({ showToast }) => {
                   <label className="block font-medium text-slate-700 mb-1">Đính kèm ảnh/PDF chứng từ (Google Drive)</label>
                   <div className="flex items-center gap-1.5">
                     <label className="h-9 px-3 rounded-lg border border-forest-300 bg-forest-50 hover:bg-forest-100 text-forest-800 font-medium inline-flex items-center gap-1 cursor-pointer">
-                      <Upload className="w-3.5 h-3.5" /> Tải ảnh/file
+                      <Upload className="w-3.5 h-3.5" /> {txAttachment ? 'Thay ảnh/file' : 'Tải ảnh/file'}
                       <input
                         type="file"
                         accept="image/*,.pdf"
@@ -1634,6 +1641,13 @@ export const InventoryModule: React.FC<Props> = ({ showToast }) => {
                         onChange={async (e) => {
                           const file = e.target.files?.[0];
                           if (!file) return;
+                          if (txAttachment) {
+                            await cleanupAttachmentStorageEverywhere({
+                              oldDriveFileId: txAttachment.drive_file_id,
+                              oldLocalRelPath: txAttachment.local_rel_path,
+                              entityId: editingTx?.id
+                            });
+                          }
                           const targetFacId = incFacId || decFacId || editingTx?.facility_id || '';
                           const targetFac = data?.facilities.find((f) => f.id === targetFacId);
                           const folderMeta = buildFolderMetaForAttachment({
@@ -1667,13 +1681,31 @@ export const InventoryModule: React.FC<Props> = ({ showToast }) => {
                       />
                     </label>
                     {txAttachment && (
-                      <button
-                        type="button"
-                        onClick={() => setDocViewer({ title: `Chứng từ ${txDocRef || txAttachment.file_name}`, doc: txAttachment })}
-                        className="h-9 px-2.5 rounded-lg bg-forest-600 text-white font-medium inline-flex items-center gap-1"
-                      >
-                        <Eye className="w-3.5 h-3.5" /> Xem
-                      </button>
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => setDocViewer({ title: `Chứng từ ${txDocRef || txAttachment.file_name}`, doc: txAttachment })}
+                          className="h-9 px-2.5 rounded-lg bg-forest-600 text-white font-medium inline-flex items-center gap-1"
+                        >
+                          <Eye className="w-3.5 h-3.5" /> Xem
+                        </button>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            if (!window.confirm('Xóa ảnh/file chứng từ đang đính kèm?')) return;
+                            await cleanupAttachmentStorageEverywhere({
+                              oldDriveFileId: txAttachment.drive_file_id,
+                              oldLocalRelPath: txAttachment.local_rel_path,
+                              entityId: editingTx?.id
+                            });
+                            setTxAttachment(undefined);
+                            showToast('Đã xóa ảnh/file đính kèm khỏi giao dịch!');
+                          }}
+                          className="h-9 px-2.5 rounded-lg border border-red-300 bg-red-50 hover:bg-red-100 text-red-700 font-medium inline-flex items-center gap-1"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" /> Xóa
+                        </button>
+                      </>
                     )}
                   </div>
                   {txAttachment && <div className="text-[11px] text-forest-700 mt-1 truncate">Đã gắn: {txAttachment.file_name}</div>}

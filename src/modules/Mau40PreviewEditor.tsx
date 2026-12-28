@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Check, Download, Plus, RotateCcw, Trash2, ShieldCheck, Undo2 } from 'lucide-react';
+import { Check, Download, FileText, Plus, RotateCcw, Trash2, ShieldCheck, Undo2 } from 'lucide-react';
 import type { ManagementUnitRecord } from '../db/database';
 import { logAudit } from '../db/database';
 import {
@@ -10,6 +10,7 @@ import {
   createEmptyMau40Section3Row,
   formatReportDateLine,
   getDocSuffixForUnit,
+  getMau40UnitProfile,
   type Mau40DraftState,
   type Mau40Section2Row,
   type Mau40Section3Row,
@@ -17,8 +18,10 @@ import {
   type SignerRole
 } from '../engines/reportDataEngine';
 import { exportMau40ReportExcel } from '../utils/excelStyleHelper';
+import { exportMau40Word } from '../utils/mau40WordHelper';
 import { formatDateForFilename } from '../utils/formatters';
 import { DateInputVN } from '../components/DateInputVN';
+import { getBuiltinReportDueDates, setBuiltinReportDueDate } from '../utils/offlineGuard';
 
 interface Props {
   units: ManagementUnitRecord[];
@@ -28,16 +31,34 @@ interface Props {
 export const Mau40PreviewEditor: React.FC<Props> = ({ units, showToast }) => {
   const [unitId, setUnitId] = useState<string>('__ALL__');
   const [reportDate, setReportDate] = useState<string>(() => new Date().toISOString().slice(0, 10));
+  const [dueDate, setDueDate] = useState<string>(() => {
+    const saved = getBuiltinReportDueDates().mau40 || '';
+    const m = saved.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    return m ? `${m[3]}/${m[2]}` : saved;
+  });
   const [signerRole, setSignerRole] = useState<SignerRole>('head');
   const [draft, setDraft] = useState<Mau40DraftState | null>(null);
+  const selectedUnitObj = useMemo(() => units.find((u) => u.id === unitId), [units, unitId]);
+  const unitProfile = useMemo(
+    () => getMau40UnitProfile(unitId, selectedUnitObj?.name),
+    [unitId, selectedUnitObj?.name]
+  );
   const [loading, setLoading] = useState<boolean>(true);
   const [exporting, setExporting] = useState<boolean>(false);
+  const [exportingWord, setExportingWord] = useState<boolean>(false);
   const [isDirty, setIsDirty] = useState<boolean>(false);
   const [patchStatus, setPatchStatus] = useState<'pending' | 'approved' | 'reverted'>(() => {
     const saved = localStorage.getItem('mau40_patch_v2_status');
     if (saved === 'approved' || saved === 'reverted') return saved;
     return 'pending';
   });
+  // *Test Mẫu 40 Word: cỡ chữ 13 ngoài bảng & Nơi nhận + Biểu 1.2 Ghi chú Tổng 1 dòng (bỏ chữ "có", giảm giãn cách)
+  const [testWord13Status, setTestWord13Status] = useState<'pending' | 'accepted' | 'reverted'>(() => {
+    const saved = localStorage.getItem('mau40_test_word13_status');
+    if (saved === 'accepted' || saved === 'reverted') return saved;
+    return 'pending';
+  });
+  const testWord13Active = testWord13Status !== 'reverted';
 
   const loadFromDb = async (
     targetUnitId = unitId,
@@ -83,10 +104,11 @@ export const Mau40PreviewEditor: React.FC<Props> = ({ units, showToast }) => {
     });
   };
 
-  // Live update signer role & auto-fill name from unit without wiping table edits
+  // Live update signer role, title & auto-fill name from unit without wiping table edits
   const handleSignerRoleChange = (nextRole: SignerRole) => {
     setSignerRole(nextRole);
     const selectedUnit = units.find((u) => u.id === unitId);
+    const prof = getMau40UnitProfile(unitId, selectedUnit?.name);
     const autoName = selectedUnit
       ? nextRole === 'head'
         ? selectedUnit.head_name || ''
@@ -97,6 +119,7 @@ export const Mau40PreviewEditor: React.FC<Props> = ({ units, showToast }) => {
         ? {
             ...prev,
             signer_role: nextRole,
+            signer_title_text: prof.getSignerTitleText(nextRole),
             signer_name: autoName || prev.signer_name
           }
         : prev
@@ -150,6 +173,7 @@ export const Mau40PreviewEditor: React.FC<Props> = ({ units, showToast }) => {
   };
 
   const removeTable11Row = (rowId: string) => {
+    if (!window.confirm('Xác nhận xóa dòng này khỏi bản nháp Bảng 1.1?')) return;
     setDraft((prev) => {
       if (!prev) return prev;
       return { ...prev, table11_rows: prev.table11_rows.filter((r) => r.id !== rowId) };
@@ -216,6 +240,33 @@ export const Mau40PreviewEditor: React.FC<Props> = ({ units, showToast }) => {
     }
   };
 
+  const handleExportWord = async () => {
+    if (!draft) return;
+    setExportingWord(true);
+    try {
+      const unitSlug = (draft.unit_name || 'Toan_Chi_Cuc')
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/đ/g, 'd')
+        .replace(/Đ/g, 'D')
+        .replace(/[^a-zA-Z0-9]+/g, '_')
+        .slice(0, 35);
+      const fname = `Bao_cao_Mau_40_${unitSlug}_${formatDateForFilename()}.docx`;
+      await exportMau40Word(draft, fname, { testWord13AndT12: testWord13Active });
+      await logAudit(
+        'EXPORT_MAU_40_WORD',
+        'reports',
+        unitId,
+        `Xuất Báo cáo Mẫu số 40 (.docx) cho ${draft.unit_name} (${draft.table11_rows.length} dòng loài)`
+      );
+      showToast(`Đã xuất Báo cáo Mẫu số 40 (.docx) khớp 100% bản xem trước!`);
+    } catch (err: any) {
+      showToast(`Lỗi xuất Word Báo cáo Mẫu số 40: ${err?.message || 'Thử lại sau'}`);
+    } finally {
+      setExportingWord(false);
+    }
+  };
+
   if (loading || !draft) {
     return (
       <div className="bg-white rounded-xl border border-forest-200 p-6 text-sm text-slate-500">
@@ -260,10 +311,19 @@ export const Mau40PreviewEditor: React.FC<Props> = ({ units, showToast }) => {
               <Download className="w-4 h-4" />
               {exporting ? 'Đang tạo file Excel...' : 'Xuất Báo cáo Mẫu số 40 (.xlsx)'}
             </button>
+            <button
+              type="button"
+              disabled={exportingWord}
+              onClick={handleExportWord}
+              className="h-9 px-4 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:bg-slate-400 text-white text-xs font-semibold inline-flex items-center gap-1.5 shadow-sm"
+            >
+              <FileText className="w-4 h-4" />
+              {exportingWord ? 'Đang tạo file Word...' : 'Xuất Word (.docx)'}
+            </button>
           </div>
         </div>
 
-        <div className="grid sm:grid-cols-3 gap-3 text-xs">
+        <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
           <div>
             <label className="block font-medium text-slate-700 mb-1">Đơn vị quản lý báo cáo</label>
             <select
@@ -281,7 +341,7 @@ export const Mau40PreviewEditor: React.FC<Props> = ({ units, showToast }) => {
           </div>
 
           <div>
-            <label className="block font-medium text-slate-700 mb-1">Ngày báo cáo (dd/mm/yyyy · để trống nếu chưa ký)</label>
+            <label className="block font-medium text-slate-700 mb-1">Ngày báo cáo (dd/mm/yyyy)</label>
             <DateInputVN
               value={reportDate}
               onChange={handleDateChange}
@@ -297,9 +357,28 @@ export const Mau40PreviewEditor: React.FC<Props> = ({ units, showToast }) => {
               onChange={(e) => handleSignerRoleChange(e.target.value as SignerRole)}
               className="w-full h-9 rounded-lg border border-emerald-300 bg-white px-2.5"
             >
-              <option value="head">Hạt trưởng (không có dòng KT.)</option>
-              <option value="deputy">Phó Hạt trưởng (KT. HẠT TRƯỞNG)</option>
+              <option value="head">{unitProfile.headLabel}</option>
+              <option value="deputy">{unitProfile.deputyLabel}</option>
             </select>
+          </div>
+
+          <div>
+            <label className="block font-medium text-slate-700 mb-1">Ngày nộp hàng năm (dd/mm · nhắc trước 2 ngày)</label>
+            <input
+              value={dueDate}
+              onChange={(e) => {
+                const val = e.target.value;
+                setDueDate(val);
+                setBuiltinReportDueDate('mau40', val);
+              }}
+              onBlur={() => {
+                if (dueDate.trim()) {
+                  showToast(`Đã lưu lịch nộp Báo cáo Mẫu 40 hàng năm (${dueDate.trim()}) — tự nhắc trước 2 ngày!`);
+                }
+              }}
+              placeholder="VD: 15/12 hoặc 15/06, 15/12"
+              className="w-full h-9 rounded-lg border border-emerald-300 bg-white px-2.5 text-xs"
+            />
           </div>
         </div>
 
@@ -354,6 +433,38 @@ export const Mau40PreviewEditor: React.FC<Props> = ({ units, showToast }) => {
             </button>
           </div>
         )}
+        {/* *Test Mẫu 40 Word Banner: Chấp nhận / Không */}
+        {testWord13Status === 'pending' && (
+          <div className="pt-2.5 border-t border-emerald-200/80 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="text-amber-950 bg-amber-50 border border-amber-300 rounded-lg px-2.5 py-1.5 flex-1 min-w-[260px]">
+              <b>*Test (đang bật trên bản xuất Word Mẫu 40):</b> Toàn bộ chữ ngoài bảng biểu &amp; ngoài <i>Nơi nhận</i> dùng <b>cỡ chữ 13</b>; Biểu 1.2 căn chỉnh dòng Ghi chú của Tổng gọn trên <b>1 hàng</b> (bỏ chữ <i>&ldquo;có&rdquo;</i>, giảm giãn cách ký tự).
+            </div>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setTestWord13Status('accepted');
+                  localStorage.setItem('mau40_test_word13_status', 'accepted');
+                  showToast('Đã Chấp nhận áp dụng chính thức bản *Test xuất Word Mẫu 40!');
+                }}
+                className="h-8 px-3 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white font-semibold inline-flex items-center gap-1"
+              >
+                <Check className="w-3.5 h-3.5" /> Chấp nhận
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setTestWord13Status('reverted');
+                  localStorage.setItem('mau40_test_word13_status', 'reverted');
+                  showToast('Đã chọn Không — quay lại định dạng Word Mẫu 40 trước khi *Test!');
+                }}
+                className="h-8 px-3 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 font-semibold inline-flex items-center gap-1"
+              >
+                <Undo2 className="w-3.5 h-3.5" /> Không
+              </button>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* WYSIWYG Document Sheet */}
@@ -376,7 +487,7 @@ export const Mau40PreviewEditor: React.FC<Props> = ({ units, showToast }) => {
               }
               className="w-full text-center text-xs font-bold uppercase text-slate-950 bg-transparent border border-transparent hover:border-forest-200 focus:border-forest-400 focus:bg-forest-50/30 rounded px-2 py-0.5 outline-none"
             />
-            <div className="text-xs text-slate-700 tracking-tight select-none">-------------------</div>
+            <div className="w-36 mx-auto border-b border-black pt-0.5" />
             <div className="flex items-center justify-center gap-1.5 pt-0.5">
               <label className="inline-flex items-center gap-1 text-[11px] text-slate-600 cursor-pointer select-none">
                 <input
@@ -411,8 +522,11 @@ export const Mau40PreviewEditor: React.FC<Props> = ({ units, showToast }) => {
 
           <div className="text-center space-y-1">
             <div className="text-xs font-bold text-slate-900">CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM</div>
-            <div className="text-xs font-bold text-slate-900">Độc lập - Tự do - Hạnh phúc</div>
-            <div className="text-xs text-slate-700 tracking-tight select-none">---------------</div>
+            <div>
+              <span className="inline-block text-xs font-bold text-slate-900 border-b border-black pb-0.5">
+                Độc lập - Tự do - Hạnh phúc
+              </span>
+            </div>
             <input
               value={draft.date_line}
               onChange={(e) => updateDraft({ date_line: e.target.value })}
@@ -434,11 +548,12 @@ export const Mau40PreviewEditor: React.FC<Props> = ({ units, showToast }) => {
             onChange={(e) => updateDraft({ report_subtitle: e.target.value })}
             className="w-full text-center text-xs font-bold text-slate-900 bg-transparent border border-transparent hover:border-forest-200 focus:border-forest-400 rounded px-2 py-1 outline-none resize-y leading-snug"
           />
-          <div className="text-xs text-slate-700 tracking-tight select-none">-----------------</div>
-          <input
+          <div className="w-40 mx-auto border-b border-black pt-0.5" />
+          <textarea
+            rows={draft.recipient.includes('\n') ? 2 : 1}
             value={draft.recipient}
             onChange={(e) => updateDraft({ recipient: e.target.value })}
-            className="w-full text-center text-xs font-semibold text-slate-900 bg-transparent border border-transparent hover:border-forest-200 focus:border-forest-400 rounded px-2 py-0.5 outline-none"
+            className="w-full mt-2 text-center text-xs font-semibold text-slate-900 bg-transparent border border-transparent hover:border-forest-200 focus:border-forest-400 rounded px-2 py-0.5 outline-none resize-y leading-snug whitespace-pre"
           />
         </div>
 
@@ -802,9 +917,10 @@ export const Mau40PreviewEditor: React.FC<Props> = ({ units, showToast }) => {
                     <td className="border border-slate-300 p-1 text-center">
                       <button
                         type="button"
-                        onClick={() =>
-                          updateDraft({ section2_rows: draft.section2_rows.filter((x) => x.id !== r.id) })
-                        }
+                        onClick={() => {
+                          if (!window.confirm('Xác nhận xóa dòng này khỏi Mục II?')) return;
+                          updateDraft({ section2_rows: draft.section2_rows.filter((x) => x.id !== r.id) });
+                        }}
                         className="text-red-500 hover:text-red-700"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
@@ -887,9 +1003,10 @@ export const Mau40PreviewEditor: React.FC<Props> = ({ units, showToast }) => {
                     <td className="border border-slate-300 p-1 text-center">
                       <button
                         type="button"
-                        onClick={() =>
-                          updateDraft({ section3_rows: draft.section3_rows.filter((x) => x.id !== r.id) })
-                        }
+                        onClick={() => {
+                          if (!window.confirm('Xác nhận xóa dòng này khỏi Mục III?')) return;
+                          updateDraft({ section3_rows: draft.section3_rows.filter((x) => x.id !== r.id) });
+                        }}
                         className="text-red-500 hover:text-red-700"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
@@ -921,14 +1038,13 @@ export const Mau40PreviewEditor: React.FC<Props> = ({ units, showToast }) => {
             />
           </div>
           <div className="text-center space-y-1">
-            {draft.signer_role === 'head' ? (
-              <div className="text-xs font-bold uppercase text-slate-900">HẠT TRƯỞNG</div>
-            ) : (
-              <>
-                <div className="text-xs font-bold uppercase text-slate-900">KT. HẠT TRƯỞNG</div>
-                <div className="text-xs font-bold uppercase text-slate-900">PHÓ HẠT TRƯỞNG</div>
-              </>
-            )}
+            <textarea
+              rows={2}
+              value={draft.signer_title_text}
+              onChange={(e) => updateDraft({ signer_title_text: e.target.value })}
+              placeholder="HẠT TRƯỞNG / ĐỘI TRƯỞNG / CHI CỤC TRƯỞNG..."
+              className="w-full max-w-xs mx-auto block text-center text-xs font-bold uppercase text-slate-900 bg-transparent border border-dashed border-slate-300 hover:border-forest-400 focus:border-forest-500 rounded px-2 py-1 outline-none resize-none leading-snug"
+            />
             <div className="h-14 flex items-center justify-center text-[11px] text-slate-400 italic select-none">
               (Khoảng trống ký &amp; đóng dấu — không in dòng ghi chú ký tên)
             </div>

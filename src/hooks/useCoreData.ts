@@ -1,5 +1,6 @@
 import { useLiveQuery } from 'dexie-react-hooks';
 import { db } from '../db/database';
+import { usesSeparatePriorityField } from '../engines/legalUpdateEngine';
 
 /**
  * Single Source of Truth hook backed reactively by IndexedDB (useLiveQuery).
@@ -7,13 +8,22 @@ import { db } from '../db/database';
  */
 export function useCoreData() {
   return useLiveQuery(async () => {
-    const [registry, purposes, units, locations, refs] = await Promise.all([
+    const [registry, purposes, units, locations, refs, activeVnDocs] = await Promise.all([
       db.field_registry.filter((r) => !r.is_deleted).toArray(),
       db.breeding_purposes.filter((p) => !p.is_deleted).toArray(),
       db.management_units.filter((u) => !u.is_deleted).toArray(),
       db.locations.filter((l) => !l.is_deleted).toArray(),
-      db.classification_refs.filter((c) => !c.is_deleted).toArray()
+      db.classification_refs.filter((c) => !c.is_deleted).toArray(),
+      db.legal_documents
+        .filter((d) => !d.is_deleted && d.domain === 'VN_APPENDIX' && d.status === 'ACTIVE')
+        .toArray()
     ]);
+
+    const latestVnDoc = [...activeVnDocs].sort((a, b) =>
+      (b.effective_date || '').localeCompare(a.effective_date || '')
+    )[0];
+    const activeVnDocCode = latestVnDoc?.code || '85/2025/TT-BNNMT';
+    const usesSeparatePriority = usesSeparatePriorityField(activeVnDocCode);
 
     const sortedRegistry = [...registry].sort((a, b) => (a.order || 0) - (b.order || 0));
     const sortedUnits = [...units].sort(
@@ -79,7 +89,9 @@ export function useCoreData() {
       codeStatuses: codeStatuses.length ? codeStatuses : ['Hiện hành', 'Đã thu hồi'],
       docCategories: docCategories.length
         ? docCategories
-        : ['CITES', 'Vận chuyển', 'Nguồn gốc', 'Giấy phép nuôi', 'Khác']
+        : ['CITES', 'Vận chuyển', 'Nguồn gốc', 'Giấy phép nuôi', 'Khác'],
+      activeVnDocCode,
+      usesSeparatePriority
     };
   }, []);
 }

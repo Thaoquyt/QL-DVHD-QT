@@ -7,7 +7,8 @@ import {
   FileSpreadsheet,
   TableProperties,
   ShieldAlert,
-  CloudCog
+  CloudCog,
+  Info
 } from 'lucide-react';
 
 export type ModuleId =
@@ -18,7 +19,8 @@ export type ModuleId =
   | 'reports'
   | 'excel'
   | 'audit'
-  | 'sync';
+  | 'sync'
+  | 'info';
 
 export interface NavModuleItem {
   id: ModuleId;
@@ -84,6 +86,13 @@ export const MODULES: NavModuleItem[] = [
     label: '8. Đồng bộ & Sao lưu',
     subtitle: 'Google Drive, JSON & Dữ liệu mẫu',
     icon: CloudCog
+  },
+  {
+    id: 'info',
+    shortLabel: 'Thông tin',
+    label: '9. Thông tin',
+    subtitle: 'Giới thiệu và Phiên bản',
+    icon: Info
   }
 ];
 

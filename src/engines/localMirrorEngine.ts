@@ -19,6 +19,7 @@ import {
   ensureQlDvhdTree,
   ensureValidDriveToken,
   moveOrRenameFacilityFolderOnDrive,
+  renameOrMoveDocumentLeafFolderOnDrive,
   sanitizeFolderName,
   SYNC_TABLES,
   syncDeviceFileWithDrive,
@@ -31,6 +32,8 @@ import {
 import {
   getDeviceProfile,
   getOfflinePreviewCacheEnabled,
+  getSessionDriveToken,
+  getStoredDriveFolderId,
   getWindowsAutoMirrorEnabled,
   isWindowsDesktop
 } from '../utils/offlineGuard';
@@ -721,6 +724,253 @@ export async function queueBinaryAttachment(params: {
     fileSize: processedBlob.size,
     localRelPath,
     thumbnailDataUrl
+  };
+}
+
+/**
+ * Safely deletes a single local file from the Windows local mirror if it exists.
+ */
+export async function deleteLocalFileIfExists(rootHandle: any, relPath: string): Promise<boolean> {
+  try {
+    const parts = relPath
+      .replace(/\\/g, '/')
+      .replace(/^QL_DVHD\//i, '')
+      .split('/')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (parts.length === 0) return false;
+    let dir = rootHandle;
+    for (let i = 0; i < parts.length - 1; i++) {
+      dir = await dir.getDirectoryHandle(parts[i], { create: false });
+    }
+    await dir.removeEntry(parts[parts.length - 1], { recursive: false });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Cleans up an old attachment file everywhere (offline preview cache, pending upload queue,
+ * Windows local mirror, and Google Drive trash) when a document image/PDF is replaced or deleted.
+ */
+export async function cleanupAttachmentStorageEverywhere(params: {
+  oldDriveFileId?: string;
+  oldLocalRelPath?: string;
+  entityId?: string;
+  attachmentKey?: string;
+  accessToken?: string;
+}): Promise<{ driveTrashed: boolean; windowsDeleted: boolean }> {
+  let driveTrashed = false;
+  let windowsDeleted = false;
+
+  // 1. Remove old offline preview cache entry
+  if (params.oldDriveFileId) {
+    try {
+      await db.offline_preview_cache.delete(params.oldDriveFileId);
+    } catch {
+      // ignore
+    }
+  }
+
+  // 2. Remove stale pending_uploads for this entity / attachment key
+  if (params.oldDriveFileId?.startsWith('pending:')) {
+    const pendingId = params.oldDriveFileId.slice('pending:'.length);
+    try {
+      await db.pending_uploads.delete(pendingId);
+    } catch {
+      // ignore
+    }
+  } else if (params.entityId) {
+    try {
+      const stale = await db.pending_uploads
+        .filter(
+          (p) =>
+            p.entity_id === params.entityId &&
+            (!params.attachmentKey || p.attachment_key === params.attachmentKey)
+        )
+        .toArray();
+      if (stale.length) {
+        await db.pending_uploads.bulkDelete(stale.map((x) => x.id));
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  // 3. Remove old file from Windows local mirror
+  if (params.oldLocalRelPath && isWindowsDesktop()) {
+    try {
+      const win = await getSavedWindowsMirrorHandle();
+      if (win.handle && win.permissionState === 'granted') {
+        windowsDeleted = await deleteLocalFileIfExists(win.handle, params.oldLocalRelPath);
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  // 4. Trash old file on Google Drive if online & token available
+  const token = (params.accessToken || getSessionDriveToken() || '').trim();
+  if (token && navigator.onLine && params.oldDriveFileId && !params.oldDriveFileId.startsWith('pending:')) {
+    try {
+      await trashDriveFileOrFolder(token, params.oldDriveFileId);
+      driveTrashed = true;
+    } catch {
+      // non-fatal
+    }
+  }
+
+  return { driveTrashed, windowsDeleted };
+}
+
+/**
+ * Safely renames/moves a document's leaf folder in-place on Google Drive & Windows local mirror
+ * when document metadata (e.g. CCCD number, doc number, doc category, photo title) changes.
+ */
+export async function syncDocumentFolderRenameEverywhere(params: {
+  facilityFolderId?: string;
+  oldFolderMeta: PendingUploadFolderMeta;
+  newFolderMeta: PendingUploadFolderMeta;
+  existingDriveFolderId?: string;
+  existingFileName?: string;
+  accessToken?: string;
+}): Promise<{
+  driveFolderId?: string;
+  driveFolderUrl?: string;
+  facilityFolderId?: string;
+  unitFolderId?: string;
+  facilityFolderUrl?: string;
+  newLocalRelPath?: string;
+  driveRenamed: boolean;
+  windowsMoved: boolean;
+}> {
+  const oldDir = `QL_DVHD/HoSo/${params.oldFolderMeta.management_unit}/${params.oldFolderMeta.facility_folder}/${params.oldFolderMeta.doc_category_folder}/${params.oldFolderMeta.doc_item_folder}`;
+  const newDir = `QL_DVHD/HoSo/${params.newFolderMeta.management_unit}/${params.newFolderMeta.facility_folder}/${params.newFolderMeta.doc_category_folder}/${params.newFolderMeta.doc_item_folder}`;
+  const newLocalRelPath = params.existingFileName ? `${newDir}/${params.existingFileName}` : undefined;
+
+  if (oldDir === newDir) {
+    return {
+      driveFolderId: params.existingDriveFolderId,
+      newLocalRelPath,
+      driveRenamed: false,
+      windowsMoved: false
+    };
+  }
+
+  let windowsMoved = false;
+  if (isWindowsDesktop()) {
+    try {
+      const win = await getSavedWindowsMirrorHandle();
+      if (win.handle && win.permissionState === 'granted') {
+        windowsMoved = await moveLocalFacilityFolder(win.handle, oldDir, newDir);
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  let driveRenamed = false;
+  let driveFolderId = params.existingDriveFolderId;
+  let driveFolderUrl: string | undefined;
+  let facilityFolderId = params.facilityFolderId;
+  let unitFolderId: string | undefined;
+  let facilityFolderUrl: string | undefined;
+
+  const token = (params.accessToken || getSessionDriveToken() || '').trim();
+  if (token && navigator.onLine && params.existingDriveFolderId) {
+    try {
+      const tree = await ensureQlDvhdTree(token, getStoredDriveFolderId());
+      const res = await renameOrMoveDocumentLeafFolderOnDrive(
+        token,
+        tree.hoSoFolderId,
+        params.existingDriveFolderId,
+        params.newFolderMeta,
+        params.facilityFolderId
+      );
+      driveFolderId = res.leafFolderId;
+      driveFolderUrl = res.leafFolderUrl;
+      facilityFolderId = res.facilityFolderId;
+      unitFolderId = res.unitFolderId;
+      facilityFolderUrl = res.facilityFolderUrl;
+      driveRenamed = true;
+    } catch {
+      // non-fatal; will reconcile on next Drive sync
+    }
+  }
+
+  return {
+    driveFolderId,
+    driveFolderUrl,
+    facilityFolderId,
+    unitFolderId,
+    facilityFolderUrl,
+    newLocalRelPath,
+    driveRenamed,
+    windowsMoved
+  };
+}
+
+/**
+ * Permanently empties ALL soft-deleted items in Trash (facilities & species) from IndexedDB,
+ * removes corresponding Drive folders & Windows mirror folders, and syncs Drive if connected.
+ */
+export async function emptySoftDeleteTrashEverywhere(accessToken?: string): Promise<{
+  deletedFacilitiesCount: number;
+  deletedSpeciesCount: number;
+  driveTrashedCount: number;
+  windowsDeletedCount: number;
+  syncedDrive: boolean;
+}> {
+  const [deletedFacilities, deletedSpecies] = await Promise.all([
+    db.facilities.filter((f) => f.is_deleted).toArray(),
+    db.species.filter((s) => s.is_deleted).toArray()
+  ]);
+
+  let driveTrashedCount = 0;
+  let windowsDeletedCount = 0;
+  const token = (accessToken || getSessionDriveToken() || '').trim() || undefined;
+
+  for (const f of deletedFacilities) {
+    const res = await permanentlyDeleteFacilityEverywhere(f.id, token);
+    if (res.driveTrashed) driveTrashedCount++;
+    if (res.windowsDeleted) windowsDeletedCount++;
+  }
+
+  for (const s of deletedSpecies) {
+    await db.species.delete(s.id);
+    await logAudit('PERMANENT_DELETE_SPECIES', 'species', s.id, `Xóa vĩnh viễn loài "${s.vietnamese_name}" (dọn sạch thùng rác)`);
+  }
+
+  const totalDeleted = deletedFacilities.length + deletedSpecies.length;
+  if (totalDeleted > 0) {
+    await logAudit(
+      'EMPTY_TRASH',
+      'system',
+      'trash',
+      `Xóa vĩnh viễn toàn bộ thùng rác: ${deletedFacilities.length} cơ sở, ${deletedSpecies.length} loài`
+    );
+  }
+
+  let syncedDrive = false;
+  if (token && navigator.onLine && totalDeleted > 0) {
+    try {
+      await runFullSyncCycle({
+        accessToken: token,
+        configuredFolderId: getStoredDriveFolderId() || undefined
+      });
+      syncedDrive = true;
+    } catch {
+      // non-fatal
+    }
+  }
+
+  return {
+    deletedFacilitiesCount: deletedFacilities.length,
+    deletedSpeciesCount: deletedSpecies.length,
+    driveTrashedCount,
+    windowsDeletedCount,
+    syncedDrive
   };
 }
 

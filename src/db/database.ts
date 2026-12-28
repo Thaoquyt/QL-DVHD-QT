@@ -33,6 +33,14 @@ export interface DocAttachmentRef {
   preview_data_url?: string;   // legacy base64 (stripped from Drive JSON sync)
 }
 
+export interface BusinessRegHistoryItem {
+  id: string;
+  business_reg_number: string;
+  business_reg_issue_date: string;
+  issuer?: string;
+  note?: string;
+}
+
 export interface Facility extends BaseEntity {
   facility_code: string;
   code_status: string;
@@ -41,6 +49,9 @@ export interface Facility extends BaseEntity {
   cites_code?: string;
   cites_code_status?: string;
   cites_code_issue_date?: string;
+  cites_secretariat_code?: string;
+  cites_secretariat_issue_date?: string;
+  farming_forms?: string[]; // ['Nuôi sinh sản', 'Nuôi sinh trưởng', 'Trồng cấy nhân tạo', 'Cơ sở BTĐDSH']
   facility_name: string;
   activity_status: string;
   owner_name: string;
@@ -48,6 +59,7 @@ export interface Facility extends BaseEntity {
   owner_phone: string;
   owner_cccd: string;
   owner_cccd_issue_date?: string;
+  owner_cccd_place?: string;
   owner_province?: string;
   owner_commune?: string;
   owner_village?: string;
@@ -55,6 +67,7 @@ export interface Facility extends BaseEntity {
   owner_address?: string;
   business_reg_number?: string;
   business_reg_issue_date?: string;
+  business_reg_history?: BusinessRegHistoryItem[];
   owner_tax_code?: string;
   tax_code_issue_date?: string;
   owner_is_manager: boolean;
@@ -62,6 +75,7 @@ export interface Facility extends BaseEntity {
   manager_phone?: string;
   manager_cccd?: string;
   manager_cccd_issue_date?: string;
+  manager_cccd_place?: string;
   manager_province?: string;
   manager_commune?: string;
   manager_village?: string;
@@ -126,7 +140,13 @@ export interface Species extends BaseEntity {
   cites_appendix: string;
   origin_type?: string;
   legal_source: string;
+  cites_document_ref?: string;
   last_legal_doc_code?: string;
+  has_import_exception?: boolean;
+  import_exception_note?: string;
+  taxon_rank?: 'species' | 'genus';
+  excluded_taxa?: string[];
+  genus_rule_label?: string;
   effective_date: string;
   status: string;
   notes?: string;
@@ -144,6 +164,12 @@ export interface ClassificationRef extends BaseEntity {
   vn_priority: boolean;
   cites_appendix: string;
   vn_document_ref: string;
+  cites_document_ref?: string;
+  has_import_exception?: boolean;
+  import_exception_note?: string;
+  taxon_rank?: 'species' | 'genus';
+  excluded_taxa?: string[];
+  genus_rule_label?: string;
   [extraKey: string]: any;
 }
 
@@ -151,6 +177,7 @@ export interface FacilitySpecies extends BaseEntity {
   facility_id: string;
   species_id: string;
   purpose: string;
+  farming_form?: string; // 'Nuôi sinh sản' | 'Nuôi sinh trưởng' | 'Trồng cấy nhân tạo' | 'Cơ sở BTĐDSH'
 }
 
 export interface Inventory extends BaseEntity {
@@ -405,6 +432,10 @@ export interface LegalUpdateProposalRecord extends BaseEntity {
   relation_type?: LegalRelationType;
   target_doc_code?: string;
   policy_changes?: string;
+  genus_rules_json?: string; // Serialized VnAppendixRuleEntry[] (genus-rank rules with excluded_taxa)
+  exact_unchanged_count?: number; // Verification counter for exact-matched unchanged species
+  total_scanned_count?: number; // Total unified local catalog species scanned
+  matcher_version?: number; // Auto-recomputes stale PENDING_REVIEW cache when matcher logic upgrades
   diff_summary: string;
   changes_json: string; // Serialized LegalDiffEntry[]
   affected_facilities_count: number;

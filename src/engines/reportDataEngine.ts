@@ -1,4 +1,5 @@
 import { db } from '../db/database';
+import { getActiveVnDocCodeFromDb, isHighestVnProtectionSpecies } from './legalUpdateEngine';
 import {
   formatDateVN,
   normalizeDateIfISO,
@@ -98,9 +99,68 @@ export interface Mau40DraftState {
   // Footer & Signature (NO "(Ký, ghi rõ họ tên và đóng dấu)" line!)
   recipients_lines: string[];
   signer_role: SignerRole;
+  signer_title_text: string;
   signer_name: string;
   // Pending formatting patch control (true = preview/export with pending patch; false = revert to previous approved baseline)
   pending_patch_enabled?: boolean;
+  // *Thử nghiệm: dùng canvas.measureText() căn sát độ rộng & chiều cao ô khi xuất Excel
+  canvas_measure_enabled?: boolean;
+}
+
+export interface Mau40UnitProfile {
+  kind: 'chicuc' | 'doi' | 'hat';
+  governing_agency: string;
+  unit_name: string;
+  recipient: string;
+  headLabel: string;
+  deputyLabel: string;
+  getSignerTitleText: (role: SignerRole) => string;
+}
+
+export function getMau40UnitProfile(unitId: string, unitName?: string): Mau40UnitProfile {
+  const norm = (unitName || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd');
+
+  if (unitId === '__ALL__' || norm.includes('chi cuc') || norm.includes('toan chi cuc')) {
+    return {
+      kind: 'chicuc',
+      governing_agency: 'SỞ NÔNG NGHIỆP VÀ MÔI TRƯỜNG THÀNH PHỐ HẢI PHÒNG',
+      unit_name: 'CHI CỤC KIỂM LÂM',
+      recipient:
+        'Kính gửi:  - Cục Lâm nghiệp và Kiểm lâm;\n           - Sở Nông nghiệp và Môi trường thành phố Hải Phòng.',
+      headLabel: 'Chi cục trưởng',
+      deputyLabel: 'Phó Chi cục trưởng',
+      getSignerTitleText: (role) =>
+        role === 'head' ? 'CHI CỤC TRƯỞNG' : 'KT. CHI CỤC TRƯỞNG\nPHÓ CHI CỤC TRƯỞNG'
+    };
+  }
+
+  if (norm.includes('doi kiem lam') || norm.includes('co dong') || norm.includes('pcccr')) {
+    return {
+      kind: 'doi',
+      governing_agency: 'CHI CỤC KIỂM LÂM THÀNH PHỐ HẢI PHÒNG',
+      unit_name: (unitName || 'ĐỘI KIỂM LÂM CƠ ĐỘNG & PCCCR').toUpperCase(),
+      recipient: 'Kính gửi: Chi cục Kiểm lâm thành phố Hải Phòng',
+      headLabel: 'Đội trưởng',
+      deputyLabel: 'Phó Đội trưởng',
+      getSignerTitleText: (role) =>
+        role === 'head' ? 'ĐỘI TRƯỞNG' : 'KT. ĐỘI TRƯỞNG\nPHÓ ĐỘI TRƯỞNG'
+    };
+  }
+
+  return {
+    kind: 'hat',
+    governing_agency: 'CHI CỤC KIỂM LÂM THÀNH PHỐ HẢI PHÒNG',
+    unit_name: (unitName || 'HẠT KIỂM LÂM').toUpperCase(),
+    recipient: 'Kính gửi: Chi cục Kiểm lâm thành phố Hải Phòng',
+    headLabel: 'Hạt trưởng',
+    deputyLabel: 'Phó Hạt trưởng',
+    getSignerTitleText: (role) =>
+      role === 'head' ? 'HẠT TRƯỞNG' : 'KT. HẠT TRƯỞNG\nPHÓ HẠT TRƯỞNG'
+  };
 }
 
 export interface PeriodicNarrativeStats {
@@ -462,7 +522,12 @@ export async function buildMau40DraftFromDb(params: {
           facility_code: activeFacCode,
           cites_code: activeCitesCode,
           issue_date: activeIssueDate,
-          purpose_symbol: mapPurposeToMau40Symbol(fsMap.get(`${f.id}::${inv.species_id}`) || ''),
+          purpose_symbol: (() => {
+            const facList = Array.isArray(f.breeding_purposes) && f.breeding_purposes.length > 0
+              ? f.breeding_purposes
+              : (fsMap.get(`${f.id}::${inv.species_id}`) || '').split(/[,;/]+/);
+            return [...new Set(facList.map((x) => mapPurposeToMau40Symbol(String(x || ''))).filter(Boolean))].join(', ');
+          })(),
           note: ''
         });
       }
@@ -470,17 +535,18 @@ export async function buildMau40DraftFromDb(params: {
   }
 
   const { dateLine, yearText } = formatReportDateLine(params.reportDate);
+  const unitProfile = getMau40UnitProfile(params.unitId, selectedUnit?.name);
 
   return {
-    governing_agency: 'CHI CỤC KIỂM LÂM THÀNH PHỐ HẢI PHÒNG',
-    unit_name: unitDisplay.toUpperCase(),
+    governing_agency: unitProfile.governing_agency,
+    unit_name: unitProfile.unit_name,
     include_doc_number: false,
     doc_number: '',
     doc_suffix: getDocSuffixForUnit(unitDisplay),
     date_line: dateLine,
     report_title: 'BÁO CÁO',
-    report_subtitle: `Hoạt động nuôi, trồng và khai thác động vật, thực vật thuộc Danh mục loài nguy cấp, quý, hiếm,\nloài thuộc Phụ lục CITES, động vật rừng thông thường, năm ${yearText}`,
-    recipient: 'Kính gửi: Chi cục Kiểm lâm thành phố Hải Phòng',
+    report_subtitle: `Hoạt động nuôi, trồng và khai thác động vật, thực vật thuộc Danh mục loài nguy cấp, quý, hiếm, loài thuộc Phụ lục CITES,\nđộng vật rừng thông thường, năm ${yearText}`,
+    recipient: unitProfile.recipient,
     section1_title:
       'I. NUÔI ĐỘNG VẬT THUỘC DANH MỤC LOÀI NGUY CẤP, QUÝ, HIẾM; ĐỘNG VẬT THUỘC PHỤ LỤC CITES VÀ ĐỘNG VẬT RỪNG THÔNG THƯỜNG',
     table11_title:
@@ -494,8 +560,9 @@ export async function buildMau40DraftFromDb(params: {
     section3_title:
       'III. KHAI THÁC TỪ TỰ NHIÊN ĐỘNG VẬT, THỰC VẬT THUỘC DANH MỤC LOÀI NGUY CẤP, QUÝ, HIẾM, THUỘC PHỤ LỤC CITES VÀ ĐỘNG VẬT RỪNG THÔNG THƯỜNG',
     section3_rows: [createEmptyMau40Section3Row(), createEmptyMau40Section3Row(), createEmptyMau40Section3Row()],
-    recipients_lines: ['Nơi nhận:', '- Chi cục Kiểm lâm;', '- Lưu: VT'],
+    recipients_lines: ['Nơi nhận:', '- Như trên;', '- Lưu: VT.'],
     signer_role: params.signerRole,
+    signer_title_text: unitProfile.getSignerTitleText(params.signerRole),
     signer_name: signerName,
     pending_patch_enabled: true
   };
@@ -513,13 +580,14 @@ export async function buildPeriodicFactualDraftFromDb(params: {
   toDate?: string;
   signerRole: SignerRole;
 }): Promise<{ stats: PeriodicNarrativeStats; draft: PeriodicDraftHeaderFooter }> {
-  const [facilities, species, inventories, transactions, violations, units] = await Promise.all([
+  const [facilities, species, inventories, transactions, violations, units, activeVnDocCode] = await Promise.all([
     db.facilities.filter((f) => !f.is_deleted).toArray(),
     db.species.filter((s) => !s.is_deleted).toArray(),
     db.inventory.filter((i) => !i.is_deleted).toArray(),
     db.transactions.filter((t) => !t.is_deleted && t.status !== 'cancelled').toArray(),
     db.violations.filter((v) => !v.is_deleted).toArray(),
-    db.management_units.filter((u) => !u.is_deleted).toArray()
+    db.management_units.filter((u) => !u.is_deleted).toArray(),
+    getActiveVnDocCodeFromDb()
   ]);
 
   const scopedFacs = params.unitName
@@ -543,7 +611,7 @@ export async function buildPeriodicFactualDraftFromDb(params: {
     const sp = spMap.get(inv.species_id);
     const vn = (sp?.vn_classification || 'Thông thường').trim();
     const cites = (sp?.cites_appendix || 'Không').trim();
-    if (vn === 'IB' || sp?.vn_priority) ibInd += qty;
+    if (isHighestVnProtectionSpecies(sp, activeVnDocCode)) ibInd += qty;
     else if (vn === 'IIB') iibInd += qty;
     else commonInd += qty;
     if (cites && cites !== 'Không') citesInd += qty;
@@ -620,9 +688,348 @@ export async function buildPeriodicFactualDraftFromDb(params: {
       narrative_factual: narrativeFactual,
       difficulties_notes: '',
       recommendations_notes: '',
-      recipients_lines: ['Nơi nhận:', '- Chi cục Kiểm lâm;', '- Lưu: VT'],
+      recipients_lines: ['Nơi nhận:', '- Chi cục Kiểm lâm;', '- Lưu: VT.'],
       signer_role: params.signerRole,
       signer_name: signerName
     }
+  };
+}
+
+// ============================================================================
+// BÁO CÁO MẪU SỐ 41 (THÔNG TƯ 65/2026/TT-BNNMT)
+// Báo cáo hoạt động nuôi, trồng động vật, thực vật của từng Cơ sở nuôi
+// ============================================================================
+
+export interface Mau41AnimalRow {
+  id: string;
+  species_id: string;
+  vietnamese_name: string;
+  scientific_name: string;
+  bm_duc: string;
+  bm_cai: string;
+  k_duc: string;
+  k_cai: string;
+  k_cxd: string;
+  purpose: string;
+  note: string;
+}
+
+export interface Mau41PlantRow {
+  id: string;
+  common_name: string;
+  scientific_name: string;
+  quantity: string;
+  unit: string;
+  area_ha: string;
+  planting_year: string;
+  purpose: string;
+  note: string;
+}
+
+export interface Mau41FacilityReportDraft {
+  facility_id: string;
+  facility_name: string;
+  facility_code: string;
+  management_unit: string;
+  location_date_line: string;
+  report_year: string;
+  report_subtitle: string;
+  kinh_gui: string;
+  org_or_person_name: string;
+  id_or_tax_number: string;
+  owner_permanent_address: string;
+  facility_address: string;
+  form_nuoi_sinh_san: boolean;
+  form_nuoi_sinh_truong: boolean;
+  form_trong_cay_nhan_tao: boolean;
+  form_co_so_btddsh: boolean;
+  facility_code_info: string;
+  btddsh_cert_info: string;
+  cites_secretariat_code_info: string;
+  animals: Mau41AnimalRow[];
+  plants: Mau41PlantRow[];
+  recipients: string[];
+  signer_title: string;
+  signer_subtitle: string;
+  signer_name: string;
+}
+
+export function formatMau41DateLine(isoDate?: string, locationName = 'Hải Phòng'): {
+  dateLine: string;
+  year: string;
+} {
+  const loc = (locationName || '').trim() || '... (địa danh)';
+  if (!isoDate || !isoDate.trim()) {
+    return {
+      dateLine: `${loc}, ngày ... tháng ... năm ....`,
+      year: '...'
+    };
+  }
+  const vn = formatDateVN(isoDate);
+  const m = vn.match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
+  if (!m) {
+    return {
+      dateLine: `${loc}, ngày ... tháng ... năm ....`,
+      year: '...'
+    };
+  }
+  return {
+    dateLine: `${loc}, ngày ${m[1]} tháng ${m[2]} năm ${m[3]}`,
+    year: m[3]
+  };
+}
+
+function joinCleanAddressParts(parts: Array<string | undefined | null>): string {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of parts) {
+    for (const seg of String(raw || '').split(',')) {
+      const t = seg.trim();
+      if (!t) continue;
+      const key = t.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(t);
+    }
+  }
+  return out.join(', ');
+}
+
+/**
+ * Builds truthful Báo cáo Mẫu số 41 drafts directly from IndexedDB:
+ * - mode === 'unit': generates 1 report per facility managed by the selected unit (or all units if unitId === '__ALL__').
+ * - mode === 'facility': generates 1 report for the selected facility and auto-detects its management unit.
+ */
+export async function buildMau41ReportsFromDb(params: {
+  mode: 'unit' | 'facility';
+  unitId?: string;
+  facilityId?: string;
+  reportDateISO?: string;
+  reportYear?: string;
+  locationName?: string;
+}): Promise<{
+  reports: Mau41FacilityReportDraft[];
+  skippedFacilities: Array<{ id: string; code: string; name: string; reasons: string[] }>;
+  resolvedUnitName: string;
+}> {
+  const [facilities, species, facilitySpecies, inventories, units, purposes] = await Promise.all([
+    db.facilities.filter((f) => !f.is_deleted).toArray(),
+    db.species.filter((s) => !s.is_deleted).toArray(),
+    db.facility_species.filter((fs) => !fs.is_deleted).toArray(),
+    db.inventory.filter((i) => !i.is_deleted).toArray(),
+    db.management_units.filter((u) => !u.is_deleted).toArray(),
+    db.breeding_purposes.filter((p) => !p.is_deleted).toArray()
+  ]);
+
+  const spMap = new Map(species.map((s) => [s.id, s]));
+  const purposeByCode = new Map(purposes.map((p) => [p.code.trim().toUpperCase(), p.name]));
+
+  let targetFacs = [...facilities];
+  let resolvedUnitName = 'Chi cục Kiểm lâm thành phố Hải Phòng';
+
+  if (params.mode === 'facility') {
+    const matched = facilities.find((f) => f.id === params.facilityId);
+    targetFacs = matched ? [matched] : [];
+    if (matched?.management_unit?.trim()) {
+      resolvedUnitName = matched.management_unit.trim();
+    }
+  } else {
+    const selectedUnit =
+      params.unitId && params.unitId !== '__ALL__'
+        ? units.find((u) => u.id === params.unitId)
+        : undefined;
+    if (selectedUnit) {
+      resolvedUnitName = selectedUnit.name;
+      const targetNorm = selectedUnit.name.trim().toLowerCase();
+      targetFacs = facilities.filter((f) => (f.management_unit || '').trim().toLowerCase() === targetNorm);
+    } else {
+      resolvedUnitName = 'Toàn chi cục (Chi cục Kiểm lâm thành phố Hải Phòng)';
+    }
+  }
+
+  targetFacs.sort(
+    (a, b) =>
+      (a.management_unit || '').localeCompare(b.management_unit || '', 'vi') ||
+      (a.commune || '').localeCompare(b.commune || '', 'vi') ||
+      (a.facility_name || '').localeCompare(b.facility_name || '', 'vi')
+  );
+
+  const { dateLine, year: parsedYear } = formatMau41DateLine(
+    params.reportDateISO,
+    params.locationName ?? 'Hải Phòng'
+  );
+  const reportYear = (params.reportYear || '').trim() || (parsedYear !== '...' ? parsedYear : String(new Date().getFullYear()));
+
+  const reports: Mau41FacilityReportDraft[] = [];
+  const skippedFacilities: Array<{ id: string; code: string; name: string; reasons: string[] }> = [];
+
+  for (const f of targetFacs) {
+    const reasons: string[] = [];
+    if (!f.facility_name?.trim()) reasons.push('Thiếu Tên cơ sở');
+    if (!f.owner_name?.trim() && !f.manager_name?.trim()) reasons.push('Thiếu Tên chủ cơ sở / người quản lý');
+    if (reasons.length > 0) {
+      skippedFacilities.push({
+        id: f.id,
+        code: getEffectiveFacilityCode(f) || f.id.slice(0, 8),
+        name: f.facility_name || '(Chưa có tên cơ sở)',
+        reasons
+      });
+      continue;
+    }
+
+    const facUnit = (f.management_unit || '').trim() || 'Chi cục Kiểm lâm thành phố Hải Phòng';
+    const isOrg = ['Tổ chức', 'Doanh nghiệp'].includes((f.owner_type || '').trim());
+
+    const orgOrPersonName = isOrg
+      ? f.facility_name.trim() || f.owner_name.trim()
+      : (f.owner_name || f.manager_name || f.facility_name).trim();
+
+    const taxOrBizCode = (f.owner_tax_code || f.business_reg_number || '').trim();
+    const cccdNum = (f.owner_cccd || '').trim();
+    const idOrTaxNumber = isOrg
+      ? taxOrBizCode
+        ? `Mã số thuế: ${taxOrBizCode}`
+        : cccdNum
+          ? `Số định danh cá nhân: ${cccdNum}`
+          : ''
+      : cccdNum
+        ? `Số định danh cá nhân: ${cccdNum}`
+        : taxOrBizCode
+          ? `Mã số thuế: ${taxOrBizCode}`
+          : '';
+
+    const ownerPermanentAddress =
+      joinCleanAddressParts([
+        f.owner_address_detail,
+        f.owner_village,
+        f.owner_commune,
+        f.owner_province
+      ]) || (f.owner_address || '').trim();
+
+    const facilityAddress = joinCleanAddressParts([
+      f.address_full,
+      f.village,
+      f.commune,
+      f.province
+    ]);
+
+    // Build animal rows directly from IndexedDB inventory + facility_species
+    const facInvs = inventories.filter((i) => i.facility_id === f.id);
+    const facFsList = facilitySpecies.filter((fs) => fs.facility_id === f.id);
+    const fsBySpId = new Map(facFsList.map((fs) => [fs.species_id, fs]));
+    const spIdsSet = new Set<string>([
+      ...facInvs.map((i) => i.species_id),
+      ...facFsList.map((fs) => fs.species_id)
+    ]);
+
+    const animals: Mau41AnimalRow[] = [];
+
+    for (const spId of spIdsSet) {
+      const sp = spMap.get(spId);
+      const inv = facInvs.find((i) => i.species_id === spId);
+      const fs = fsBySpId.get(spId);
+      const bmDuc = inv?.bm_duc || 0;
+      const bmCai = inv?.bm_cai || 0;
+      const kDuc = inv?.k_duc || 0;
+      const kCai = inv?.k_cai || 0;
+      const kCxd = inv?.k_cxd || 0;
+
+      const rawTokens =
+        Array.isArray(f.breeding_purposes) && f.breeding_purposes.length > 0
+          ? f.breeding_purposes.map((x) => String(x || '').trim()).filter(Boolean)
+          : (fs?.purpose || '')
+              .split(/[,;/]+/)
+              .map((tok) => tok.trim())
+              .filter(Boolean);
+      const livePurpose = [...new Set(rawTokens.map((tok) => purposeByCode.get(tok.toUpperCase()) || tok))].join(', ');
+
+      animals.push({
+        id: inv?.id || fs?.id || `${f.id}-${spId}`,
+        species_id: spId,
+        vietnamese_name: sp?.vietnamese_name || '',
+        scientific_name: sp?.scientific_name || '',
+        bm_duc: String(bmDuc),
+        bm_cai: String(bmCai),
+        k_duc: String(kDuc),
+        k_cai: String(kCai),
+        k_cxd: String(kCxd),
+        purpose: livePurpose,
+        note: ''
+      });
+    }
+
+    animals.sort((a, b) => a.vietnamese_name.localeCompare(b.vietnamese_name, 'vi'));
+
+    // Respect revoked code rule: revoked codes do NOT count as active codes!
+    // Rule: For "(nếu có)" fields with no data, explicitly output "Không có"
+    const activeFacCode = hasActiveFacilityCode(f) ? getEffectiveFacilityCode(f) : '';
+    const activeFacCodeDate = activeFacCode && f.code_issue_date ? formatDateVN(f.code_issue_date) : '';
+    const facilityCodeInfo = activeFacCode
+      ? activeFacCodeDate
+        ? `${activeFacCode} (ngày cấp: ${activeFacCodeDate})`
+        : activeFacCode
+      : 'Không có';
+
+    const activeCitesCode = hasActiveCitesCode(f) ? getEffectiveCitesCode(f) : '';
+    const activeCitesDate = activeCitesCode && f.cites_code_issue_date ? formatDateVN(f.cites_code_issue_date) : '';
+    const btddshCertInfo = activeCitesCode
+      ? activeCitesDate
+        ? `${activeCitesCode} (ngày cấp: ${activeCitesDate})`
+        : activeCitesCode
+      : 'Không có';
+
+    const secCitesCode = (f.cites_secretariat_code || '').trim();
+    const secCitesDate = secCitesCode && f.cites_secretariat_issue_date ? formatDateVN(f.cites_secretariat_issue_date) : '';
+    const citesSecretariatInfo = secCitesCode
+      ? secCitesDate
+        ? `${secCitesCode} (ngày cấp: ${secCitesDate})`
+        : secCitesCode
+      : 'Không có';
+
+    // Derive facility farming forms directly from per-species `facility_species.farming_form`
+    const perSpeciesForms = [
+      ...new Set(facFsList.map((fs) => fs.farming_form?.trim()).filter(Boolean) as string[])
+    ];
+    const savedForms = perSpeciesForms;
+
+    const defaultPlants: Mau41PlantRow[] = [
+      { id: `${f.id}-pl-1`, common_name: '', scientific_name: '', quantity: '', unit: '', area_ha: '', planting_year: '', purpose: '', note: '' },
+      { id: `${f.id}-pl-2`, common_name: '', scientific_name: '', quantity: '', unit: '', area_ha: '', planting_year: '', purpose: '', note: '' }
+    ];
+
+    reports.push({
+      facility_id: f.id,
+      facility_name: f.facility_name.trim(),
+      facility_code: activeFacCode,
+      management_unit: facUnit,
+      location_date_line: dateLine,
+      report_year: parsedYear,
+      report_subtitle: `Hoạt động nuôi, trồng động vật, thực vật thuộc Danh mục loài nguy cấp, quý, hiếm, loài thuộc Phụ lục CITES,\nđộng vật rừng thông thường, năm ${parsedYear || '...'}`,
+      kinh_gui: facUnit,
+      org_or_person_name: orgOrPersonName,
+      id_or_tax_number: idOrTaxNumber,
+      owner_permanent_address: ownerPermanentAddress,
+      facility_address: facilityAddress,
+      // Read 100% directly from per-species `facility_species.farming_form` (NO guessing!)
+      form_nuoi_sinh_san: savedForms.includes('Nuôi sinh sản'),
+      form_nuoi_sinh_truong: savedForms.includes('Nuôi sinh trưởng'),
+      form_trong_cay_nhan_tao: savedForms.includes('Trồng cấy nhân tạo'),
+      form_co_so_btddsh: savedForms.includes('Cơ sở BTĐDSH') || savedForms.includes('Cơ sở bảo tồn đa dạng sinh học'),
+      facility_code_info: facilityCodeInfo,
+      btddsh_cert_info: btddshCertInfo,
+      cites_secretariat_code_info: citesSecretariatInfo,
+      animals,
+      plants: defaultPlants,
+      recipients: ['- Như trên;', '- Lưu: VT.'],
+      signer_title: 'CHỦ CƠ SỞ',
+      signer_subtitle: '',
+      signer_name: ''
+    });
+  }
+
+  return {
+    reports,
+    skippedFacilities,
+    resolvedUnitName
   };
 }

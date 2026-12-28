@@ -440,12 +440,38 @@ export function dismissNotificationIds(ids: string[]): void {
   localStorage.setItem('wf_dismissed_notifs', JSON.stringify([...set]));
 }
 
+const BUILTIN_REPORT_DUE_KEY = 'wf_builtin_report_due_dates_v1';
+
+export interface BuiltinReportDueDates {
+  mau40?: string; // yyyy-mm-dd
+  mau41?: string; // yyyy-mm-dd
+}
+
+export function getBuiltinReportDueDates(): BuiltinReportDueDates {
+  try {
+    const raw = localStorage.getItem(BUILTIN_REPORT_DUE_KEY);
+    return raw ? JSON.parse(raw) : {};
+  } catch {
+    return {};
+  }
+}
+
+export function setBuiltinReportDueDate(key: 'mau40' | 'mau41', isoDate: string): void {
+  const cur = getBuiltinReportDueDates();
+  if (isoDate && isoDate.trim()) {
+    cur[key] = isoDate.trim();
+  } else {
+    delete cur[key];
+  }
+  localStorage.setItem(BUILTIN_REPORT_DUE_KEY, JSON.stringify(cur));
+}
+
 export async function computeAppNotifications(usageBytes: number, quotaBytes: number): Promise<AppNotification[]> {
   const dismissed = getDismissedNotificationIds();
   const list: AppNotification[] = [];
   const today = new Date();
+  const todayMidnight = new Date(today.getFullYear(), today.getMonth(), today.getDate());
   const todayISO = today.toISOString().slice(0, 10);
-  const tomorrow = new Date(today.getTime() + 86400_000);
 
   const [templates, documents, facilities, legalBatches, criticalWarnings] = await Promise.all([
     db.report_templates.filter((t) => !t.is_deleted).toArray(),
@@ -457,37 +483,86 @@ export async function computeAppNotifications(usageBytes: number, quotaBytes: nu
 
   const facMap = new Map(facilities.map((f) => [f.id, f.facility_name]));
 
-  // 1. Sắp đến hạn nộp Báo cáo định kỳ (trước 1 ngày theo lịch tùy chỉnh)
+  const pushDueNotifIfWithin2Days = (idKey: string, name: string, targetDate: Date, scheduleLabel?: string) => {
+    const targetMid = new Date(targetDate.getFullYear(), targetDate.getMonth(), targetDate.getDate());
+    const diffDays = Math.round((targetMid.getTime() - todayMidnight.getTime()) / 86400_000);
+    if (diffDays >= 0 && diffDays <= 2) {
+      const targetISO = `${targetMid.getFullYear()}-${String(targetMid.getMonth() + 1).padStart(2, '0')}-${String(targetMid.getDate()).padStart(2, '0')}`;
+      const whenText =
+        diffDays === 0 ? 'HÔM NAY' : diffDays === 1 ? 'ngày mai (còn 1 ngày)' : 'còn 2 ngày nữa';
+      list.push({
+        id: `notif-report-due-${idKey}-${targetISO}`,
+        severity: diffDays === 0 ? 'critical' : 'warning',
+        title: `Sắp đến hạn nộp: ${name}`,
+        message: `Hạn nộp ${whenText} (${formatDateVN(targetISO)})${scheduleLabel ? ` · Lịch: "${scheduleLabel}"` : ''}.`,
+        targetModule: 'reports'
+      });
+    }
+  };
+
+  // 1a. Hạn nộp hàng năm Báo cáo Mẫu số 40 & Mẫu số 41 (tự nhắc hàng năm trước hạn 2 ngày)
+  const builtinDues = getBuiltinReportDueDates();
+  const builtinEntries: Array<{ key: 'mau40' | 'mau41'; label: string }> = [
+    { key: 'mau40', label: 'Báo cáo Mẫu số 40 (TT 65/2026)' },
+    { key: 'mau41', label: 'Báo cáo Mẫu số 41 (TT 65/2026)' }
+  ];
+  for (const b of builtinEntries) {
+    const raw = (builtinDues[b.key] || '').trim();
+    if (!raw) continue;
+    if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) {
+      // Legacy yyyy-mm-dd -> treat its day/month as recurring annually
+      const [, m, d] = raw.split('-').map(Number);
+      for (const yr of [today.getFullYear(), today.getFullYear() + 1]) {
+        pushDueNotifIfWithin2Days(b.key, b.label, new Date(yr, m - 1, d), `Hàng năm ngày ${String(d).padStart(2, '0')}/${String(m).padStart(2, '0')}`);
+      }
+      continue;
+    }
+    const dmMatches = [...raw.matchAll(/(\d{1,2})\/(\d{1,2})/g)];
+    for (const m of dmMatches) {
+      const d = Number(m[1]);
+      const mo = Number(m[2]);
+      if (d >= 1 && d <= 31 && mo >= 1 && mo <= 12) {
+        for (const yr of [today.getFullYear(), today.getFullYear() + 1]) {
+          pushDueNotifIfWithin2Days(b.key, b.label, new Date(yr, mo - 1, d), `Hàng năm (${raw})`);
+        }
+      }
+    }
+  }
+
+  // 1b. Sắp đến hạn nộp các Báo cáo định kỳ khác (thông báo trước khi đến hạn 2 ngày)
   for (const tpl of templates) {
     const note = tpl.due_day_note || '';
+    const fullDateMatches = [...note.matchAll(/(\d{1,2})\/(\d{1,2})\/(\d{4})/g)];
+    if (fullDateMatches.length > 0) {
+      for (const m of fullDateMatches) {
+        pushDueNotifIfWithin2Days(tpl.id, tpl.name, new Date(Number(m[3]), Number(m[2]) - 1, Number(m[1])), note);
+      }
+      continue;
+    }
+    const isoMatches = [...note.matchAll(/(\d{4})-(\d{2})-(\d{2})/g)];
+    if (isoMatches.length > 0) {
+      for (const m of isoMatches) {
+        pushDueNotifIfWithin2Days(tpl.id, tpl.name, new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])), note);
+      }
+      continue;
+    }
     const dayMonthMatches = [...note.matchAll(/(\d{1,2})\/(\d{1,2})/g)];
-    let isDueTomorrow = false;
     if (dayMonthMatches.length > 0) {
       for (const m of dayMonthMatches) {
         const d = Number(m[1]);
         const mo = Number(m[2]);
-        if (tomorrow.getDate() === d && tomorrow.getMonth() + 1 === mo) {
-          isDueTomorrow = true;
+        for (const yr of [today.getFullYear(), today.getFullYear() + 1]) {
+          pushDueNotifIfWithin2Days(tpl.id, tpl.name, new Date(yr, mo - 1, d), note);
         }
       }
     } else {
       const dayOnly = note.match(/ngày\s+(\d{1,2})/i);
       if (dayOnly) {
         const dueDay = Number(dayOnly[1]);
-        if (tomorrow.getDate() === dueDay) {
-          isDueTomorrow = true;
+        for (const moOffset of [0, 1]) {
+          pushDueNotifIfWithin2Days(tpl.id, tpl.name, new Date(today.getFullYear(), today.getMonth() + moOffset, dueDay), note);
         }
       }
-    }
-
-    if (isDueTomorrow) {
-      list.push({
-        id: `notif-report-due-${tpl.id}-${tomorrow.toISOString().slice(0, 10)}`,
-        severity: 'warning',
-        title: `Sắp đến hạn nộp: ${tpl.name}`,
-        message: `Hạn nộp vào ngày mai (${formatDateVN(tomorrow.toISOString().slice(0, 10))}) theo lịch "${tpl.due_day_note}".`,
-        targetModule: 'reports'
-      });
     }
   }
 

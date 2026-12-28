@@ -256,8 +256,16 @@ export async function seedDefaultReferenceData(): Promise<{
       ...createBaseMeta({ id: 'branding', sync_status: 'synced' }),
       key: 'branding',
       app_name: 'Quản lý cơ sở nuôi động vật hoang dã',
-      app_subtitle: 'Offline-first · Kiểm lâm Việt Nam',
+      app_subtitle: 'Kiểm lâm Việt Nam',
       logo_base64: null
+    });
+  } else if (
+    branding.app_subtitle === 'Offline-first · Kiểm lâm Việt Nam' ||
+    branding.app_subtitle === 'Offline-first · Kiểm lâm VN'
+  ) {
+    await db.app_settings.update('branding', {
+      app_subtitle: 'Kiểm lâm Việt Nam',
+      updated_at: new Date().toISOString()
     });
   }
 
@@ -479,6 +487,165 @@ export async function seedDefaultReferenceData(): Promise<{
         updated_at: nowLegal,
         version: (tp.version || 1) + 1,
         sync_status: 'pending'
+      });
+    }
+
+    // One-time cleanup: purge any CITES-SPECIESPLUS-* records mistakenly written into classification_refs
+    // (does NOT touch user species table!) and restore 85/2025/TT-BNNMT as active VN baseline
+    const CLEAN_REFS_KEY = 'wf_clean_spplus_refs_v1';
+    if (!localStorage.getItem(CLEAN_REFS_KEY)) {
+      const badRefs = await db.classification_refs
+        .filter((r) => {
+          if (r.is_deleted) return false;
+          const vnRef = String(r.vn_document_ref || '').toUpperCase();
+          const citesRef = String(r.cites_document_ref || '').toUpperCase();
+          return vnRef.startsWith('CITES-SPECIESPLUS-') || citesRef.startsWith('CITES-SPECIESPLUS-');
+        })
+        .toArray();
+      for (const br of badRefs) {
+        const isPollutedVnOnly =
+          String(br.vn_document_ref || '').toUpperCase().startsWith('CITES-SPECIESPLUS-') &&
+          (!br.vietnamese_name?.trim() ||
+            br.vietnamese_name.trim().toLowerCase() === (br.scientific_name || '').trim().toLowerCase());
+        if (isPollutedVnOnly || !br.vn_document_ref || String(br.vn_document_ref).toUpperCase().startsWith('CITES-SPECIESPLUS-')) {
+          await db.classification_refs.update(br.id, {
+            is_deleted: true,
+            updated_at: nowLegal,
+            version: (br.version || 1) + 1,
+            sync_status: 'pending'
+          });
+        } else {
+          await db.classification_refs.update(br.id, {
+            cites_document_ref: undefined,
+            updated_at: nowLegal,
+            version: (br.version || 1) + 1,
+            sync_status: 'pending'
+          });
+        }
+      }
+
+      // Ensure 85/2025/TT-BNNMT is ACTIVE in VN_APPENDIX unless superseded by a real VN circular
+      const activeVnDocs = await db.legal_documents
+        .filter((d) => !d.is_deleted && d.domain === 'VN_APPENDIX' && d.status === 'ACTIVE')
+        .toArray();
+      if (activeVnDocs.length === 0) {
+        const doc85 = await db.legal_documents.get('ldoc-85-2025-tt-bnnmt');
+        if (doc85) {
+          await db.legal_documents.update(doc85.id, {
+            status: 'ACTIVE',
+            is_deleted: false,
+            updated_at: nowLegal,
+            version: (doc85.version || 1) + 1,
+            sync_status: 'pending'
+          });
+        }
+      }
+      localStorage.setItem(CLEAN_REFS_KEY, '1');
+    }
+  }
+
+  // Safe migration: unify "Mã số thuế" -> "Mã số doanh nghiệp/Mã số thuế" in existing field_registry
+  const taxFields = await db.field_registry
+    .filter((f) => !f.is_deleted && (f.key === 'tax_code_number' || f.key === 'tax_code_issue_date'))
+    .toArray();
+  const taxNow = new Date().toISOString();
+  for (const tf of taxFields) {
+    const targetAliases =
+      tf.key === 'tax_code_number'
+        ? ['Mã số doanh nghiệp', 'Mã số thuế', 'Mã số doanh nghiệp/Mã số thuế', 'MSDN', 'MST']
+        : ['Ngày cấp MST', 'Ngày cấp MSDN', 'Ngày cấp Mã số doanh nghiệp'];
+    const mergedAliases = [...new Set([...(tf.aliases || []), ...targetAliases])];
+    const needsGroupFix = tf.group_l1 === 'Mã số thuế' || !tf.group_l1;
+    const needsAliasFix = mergedAliases.length !== (tf.aliases || []).length;
+    if (needsGroupFix || needsAliasFix) {
+      await db.field_registry.update(tf.id, {
+        group_l1: needsGroupFix ? 'Mã số doanh nghiệp/Mã số thuế' : tf.group_l1,
+        aliases: mergedAliases,
+        legacy_names: [...new Set([...(tf.legacy_names || []), 'Mã số thuế'])],
+        updated_at: taxNow,
+        version: (tf.version || 0) + 1,
+        sync_status: 'pending'
+      });
+    }
+  }
+
+  // Safe migration: unify owner_id_number & owner_id_issue_date under Chủ sở hữu > Định danh/CCCD > (Số, Ngày cấp)
+  const ownerIdFields = await db.field_registry
+    .filter(
+      (f) =>
+        !f.is_deleted &&
+        (f.entity_type || 'facility') === 'facility' &&
+        (f.key === 'owner_id_number' || f.key === 'owner_id_issue_date')
+    )
+    .toArray();
+  for (const ofld of ownerIdFields) {
+    const targetLabel = ofld.key === 'owner_id_number' ? 'Số' : 'Ngày cấp';
+    if (ofld.group_l1 !== 'Chủ sở hữu' || ofld.group_l2 !== 'Định danh/CCCD' || ofld.label !== targetLabel) {
+      await db.field_registry.update(ofld.id, {
+        group_l1: 'Chủ sở hữu',
+        group_l2: 'Định danh/CCCD',
+        label: targetLabel,
+        updated_at: new Date().toISOString(),
+        version: (ofld.version || 0) + 1,
+        sync_status: 'pending'
+      });
+    }
+  }
+
+  // Safe migration: remove legacy facility-level `farming_forms` core field (auto-aggregated from per-species `farming_form`)
+  const legacyFarmingFormFields = await db.field_registry
+    .filter((f) => !f.is_deleted && (f.entity_type || 'facility') === 'facility' && f.key === 'farming_forms')
+    .toArray();
+  for (const lf of legacyFarmingFormFields) {
+    await db.field_registry.update(lf.id, {
+      is_deleted: true,
+      updated_at: new Date().toISOString(),
+      version: (lf.version || 0) + 1,
+      sync_status: 'pending'
+    });
+  }
+
+  // Safe migration: ensure core fields for Mẫu 41 ("Mã số Ban Thư ký CITES") exist in field_registry
+  const existingFacKeys = new Set(
+    (await db.field_registry.filter((f) => !f.is_deleted && (f.entity_type || 'facility') === 'facility').toArray()).map(
+      (f) => f.key
+    )
+  );
+  const newCoreFacFields: Array<Omit<FieldRegistryRecord, keyof ReturnType<typeof createBaseMeta>>> = [
+    {
+      entity_type: 'facility',
+      key: 'cites_secretariat_code',
+      label: 'Mã số Ban Thư ký CITES',
+      group_l1: 'Mã số Ban Thư ký CITES (Phụ lục I XK)',
+      group_l2: null,
+      data_type: 'text',
+      required: false,
+      options: [],
+      aliases: ['Mã Ban Thư ký CITES', 'Mã số CITES xuất khẩu thương mại'],
+      legacy_names: [],
+      is_system_locked: false,
+      order: 65
+    },
+    {
+      entity_type: 'facility',
+      key: 'cites_secretariat_issue_date',
+      label: 'Ngày cấp',
+      group_l1: 'Mã số Ban Thư ký CITES (Phụ lục I XK)',
+      group_l2: null,
+      data_type: 'date',
+      required: false,
+      options: [],
+      aliases: ['Ngày cấp mã Ban Thư ký CITES'],
+      legacy_names: [],
+      is_system_locked: false,
+      order: 66
+    }
+  ];
+  for (const nf of newCoreFacFields) {
+    if (!existingFacKeys.has(nf.key)) {
+      await db.field_registry.put({
+        ...createBaseMeta({ id: `reg-facility-${nf.key}`, sync_status: 'pending' }),
+        ...nf
       });
     }
   }

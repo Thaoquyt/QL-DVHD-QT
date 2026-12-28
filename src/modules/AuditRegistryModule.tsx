@@ -1213,12 +1213,13 @@ export const AuditRegistryModule: React.FC<Props> = ({ onOpenFacility, onNavigat
                       {!editingField.is_system_locked && (
                         <button
                           type="button"
-                          onClick={() =>
+                          onClick={() => {
+                            if (!window.confirm(`Xác nhận xóa giá trị lựa chọn "${opt}"?`)) return;
                             setFieldForm({
                               ...fieldForm,
                               options: fieldForm.options.filter((_, i) => i !== idx)
-                            })
-                          }
+                            });
+                          }}
                           className="w-9 h-9 grid place-items-center rounded border border-red-200 text-red-600 hover:bg-red-50"
                         >
                           <Trash2 className="w-3.5 h-3.5" />

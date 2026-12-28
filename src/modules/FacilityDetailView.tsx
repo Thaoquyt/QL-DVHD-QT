@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { useLiveQuery } from 'dexie-react-hooks';
 import {
   ArrowLeft,
   Save,
@@ -27,6 +28,7 @@ import {
   createBaseMeta,
   computeInventoryTotal,
   logAudit,
+  type BusinessRegHistoryItem,
   type Facility,
   type Species,
   type Inventory,
@@ -41,6 +43,7 @@ import {
   type LocationRecord
 } from '../db/database';
 import { runDataAudit } from '../db/seed';
+import { computeVnPriorityForDoc, getActiveVnDocCodeFromDb } from '../engines/legalUpdateEngine';
 import {
   buildFacilityLocalRelPath,
   buildFolderMetaForAttachment,
@@ -48,14 +51,17 @@ import {
   ensureQlDvhdTree
 } from '../engines/driveSyncEngine';
 import {
+  cleanupAttachmentStorageEverywhere,
   ensureDirectoryBranchOnLocalMirror,
   getSavedWindowsMirrorHandle,
   moveLocalFacilityFolder,
   queueBinaryAttachment,
-  resolveAttachmentForViewing
+  resolveAttachmentForViewing,
+  syncDocumentFolderRenameEverywhere
 } from '../engines/localMirrorEngine';
 import { getSessionDriveToken, getStoredDriveFolderId, isWindowsDesktop } from '../utils/offlineGuard';
 import { formatDateVN } from '../utils/formatters';
+import { IMPORT_EXCEPTION_LABEL, isImportExceptionSpecies } from '../engines/legalUpdateEngine';
 import { DateInputVN } from '../components/DateInputVN';
 import { SmartAutocomplete } from '../components/AutocompleteInput';
 import { useCoreData } from '../hooks/useCoreData';
@@ -212,15 +218,97 @@ export const FacilityDetailView: React.FC<Props> = ({
   } | null>(null);
 
   const [editingCodeHist, setEditingCodeHist] = useState<Partial<FacilityCodeHistory> | null>(null);
+  const [editingBizRegHist, setEditingBizRegHist] = useState<Partial<BusinessRegHistoryItem> | null>(null);
   const [editingOwnerHist, setEditingOwnerHist] = useState<Partial<FacilityOwnerHistory> | null>(null);
   const [editingViolation, setEditingViolation] = useState<Partial<ViolationRecord> | null>(null);
   const [editingSpecies, setEditingSpecies] = useState<Species | null>(null);
   const [addingSpeciesModal, setAddingSpeciesModal] = useState(false);
   const [newSpId, setNewSpId] = useState('');
-  const [newSpPurpose, setNewSpPurpose] = useState('T');
+  const [newSpFarmingForm, setNewSpFarmingForm] = useState('');
 
-  const [legalDocModal, setLegalDocModal] = useState<Partial<DocumentLink> & { pendingFile?: File } | null>(null);
-  const [photoModal, setPhotoModal] = useState<Partial<DocumentLink> & { pendingFile?: File } | null>(null);
+  const facSpeciesList = useLiveQuery(
+    () => db.facility_species.filter((fs) => !fs.is_deleted && fs.facility_id === facility.id).toArray(),
+    [facility.id]
+  );
+
+  const parsePurposeCodes = (raw?: string | string[]): string[] => {
+    if (Array.isArray(raw)) return raw.map((x) => String(x).trim()).filter(Boolean);
+    return String(raw || '')
+      .split(/[,;/]+/)
+      .map((x) => x.trim())
+      .filter(Boolean);
+  };
+
+  const facilitySelectedPurposes: string[] = (() => {
+    if (Array.isArray(form.breeding_purposes)) {
+      return form.breeding_purposes;
+    }
+    const fromSp = new Set<string>();
+    for (const fs of facSpeciesList || []) {
+      for (const token of parsePurposeCodes(fs.purpose)) {
+        const hit = purposes.find(
+          (p) => p.code.toUpperCase() === token.toUpperCase() || p.name.toLowerCase() === token.toLowerCase()
+        );
+        fromSp.add(hit ? hit.name : token);
+      }
+    }
+    return [...fromSp];
+  })();
+
+  const handleToggleFacilityPurpose = (purposeName: string) => {
+    const cur = new Set(facilitySelectedPurposes);
+    if (cur.has(purposeName)) cur.delete(purposeName);
+    else cur.add(purposeName);
+    updateField('breeding_purposes', [...cur]);
+  };
+
+  const derivedFarmingForms = [
+    ...new Set((facSpeciesList || []).map((fs) => fs.farming_form?.trim()).filter(Boolean) as string[])
+  ];
+
+  const handleUpdateSpeciesFarmingForm = async (speciesId: string, invFsId: string | undefined, nextForm: string) => {
+    const now = new Date().toISOString();
+    const existingFs =
+      (facSpeciesList || []).find((fs) => fs.id === invFsId) ||
+      (facSpeciesList || []).find((fs) => fs.species_id === speciesId);
+    if (existingFs) {
+      await db.facility_species.update(existingFs.id, {
+        farming_form: nextForm,
+        updated_at: now,
+        version: (existingFs.version || 1) + 1,
+        sync_status: 'pending'
+      });
+    } else {
+      await db.facility_species.put({
+        ...createBaseMeta(),
+        facility_id: facility.id,
+        species_id: speciesId,
+        purpose: 'T',
+        farming_form: nextForm
+      });
+    }
+    const latestList = await db.facility_species
+      .filter((fs) => !fs.is_deleted && fs.facility_id === facility.id)
+      .toArray();
+    const nextAggForms = [
+      ...new Set(latestList.map((fs) => fs.farming_form?.trim()).filter(Boolean) as string[])
+    ];
+    setForm((prev) => ({ ...prev, farming_forms: nextAggForms }));
+    await db.facilities.update(facility.id, {
+      farming_forms: nextAggForms,
+      updated_at: now,
+      version: (facility.version || 1) + 1,
+      sync_status: 'pending'
+    });
+    showToast('Đã cập nhật Hình thức nuôi của loài & tự động tổng hợp cho cơ sở!');
+  };
+
+  const [legalDocModal, setLegalDocModal] = useState<
+    (Partial<DocumentLink> & { pendingFile?: File; clearAttachment?: boolean }) | null
+  >(null);
+  const [photoModal, setPhotoModal] = useState<
+    (Partial<DocumentLink> & { pendingFile?: File; clearAttachment?: boolean }) | null
+  >(null);
 
   // Unified Document / Attachment Viewer & Uploader Modal
   const [attachmentViewer, setAttachmentViewer] = useState<{
@@ -241,6 +329,7 @@ export const FacilityDetailView: React.FC<Props> = ({
     resolvedSource?: string;
     pendingFile?: File;
     canSaveToFacility?: boolean;
+    docRecord?: DocumentLink;
   } | null>(null);
 
   const updateField = <K extends keyof Facility>(k: K, val: Facility[K]) => {
@@ -258,6 +347,7 @@ export const FacilityDetailView: React.FC<Props> = ({
         manager_phone: prev.owner_phone || '',
         manager_cccd: prev.owner_cccd || '',
         manager_cccd_issue_date: prev.owner_cccd_issue_date || '',
+        manager_cccd_place: prev.owner_cccd_place || '',
         manager_province: prev.owner_province || '',
         manager_commune: prev.owner_commune || '',
         manager_village: prev.owner_village || '',
@@ -271,6 +361,7 @@ export const FacilityDetailView: React.FC<Props> = ({
         manager_phone: '',
         manager_cccd: '',
         manager_cccd_issue_date: '',
+        manager_cccd_place: '',
         manager_province: '',
         manager_commune: '',
         manager_village: '',
@@ -313,9 +404,67 @@ export const FacilityDetailView: React.FC<Props> = ({
       }
     }
 
+    // If any key document number (CCCD, ĐKKD, MST, Mã số nuôi trồng, Mã CITES) changed,
+    // safely rename its leaf folder in-place on Drive & Windows disk (no duplicate folders!)
+    const updatedAttachments = { ...(form.attachments || {}) };
+    const keyNumChecks: Array<{
+      attKey: string;
+      oldVal?: string;
+      newVal?: string;
+      issueDate?: string;
+      label: string;
+    }> = [
+      { attKey: 'owner_cccd_doc', oldVal: facility.owner_cccd, newVal: form.owner_cccd, issueDate: form.owner_cccd_issue_date, label: `CCCD Chủ sở hữu: ${form.owner_name}` },
+      { attKey: 'manager_cccd_doc', oldVal: facility.manager_cccd, newVal: form.manager_cccd, issueDate: form.manager_cccd_issue_date, label: `CCCD Người quản lý: ${form.manager_name}` },
+      { attKey: 'business_reg_doc', oldVal: facility.business_reg_number, newVal: form.business_reg_number, issueDate: form.business_reg_issue_date, label: 'Giấy đăng ký kinh doanh' },
+      { attKey: 'tax_code_doc', oldVal: facility.owner_tax_code, newVal: form.owner_tax_code, issueDate: form.tax_code_issue_date, label: 'Giấy chứng nhận Mã số doanh nghiệp/Mã số thuế' },
+      { attKey: 'breeding_code_doc', oldVal: facility.facility_code, newVal: form.facility_code, issueDate: form.code_issue_date, label: 'Giấy chứng nhận Mã số nuôi trồng' },
+      { attKey: 'cites_code_doc', oldVal: facility.cites_code, newVal: form.cites_code, issueDate: form.cites_code_issue_date, label: 'Giấy chứng nhận Mã CITES BTĐDSH' },
+      { attKey: 'cites_secretariat_doc', oldVal: facility.cites_secretariat_code, newVal: form.cites_secretariat_code, issueDate: form.cites_secretariat_issue_date, label: 'Mã số Ban Thư ký CITES (Phụ lục I XK)' }
+    ];
+    for (const chk of keyNumChecks) {
+      const att = updatedAttachments[chk.attKey];
+      if (!att) continue;
+      if ((chk.oldVal || '').trim() !== (chk.newVal || '').trim()) {
+        const oldMeta = buildFolderMetaForAttachment({
+          managementUnit: facility.management_unit,
+          facilityName: facility.facility_name,
+          ownerName: facility.owner_name,
+          speciesNames: facilitySpeciesNames,
+          docCategory: chk.attKey,
+          docNumber: chk.oldVal,
+          fallbackLabel: chk.label
+        });
+        const newMeta = buildFolderMetaForAttachment({
+          managementUnit: form.management_unit,
+          facilityName: form.facility_name,
+          ownerName: form.owner_name,
+          speciesNames: facilitySpeciesNames,
+          docCategory: chk.attKey,
+          docNumber: chk.newVal,
+          issueDate: chk.issueDate,
+          fallbackLabel: chk.label
+        });
+        const renamed = await syncDocumentFolderRenameEverywhere({
+          facilityFolderId: form.drive_folder_id,
+          oldFolderMeta: oldMeta,
+          newFolderMeta: newMeta,
+          existingDriveFolderId: att.drive_folder_id,
+          existingFileName: att.file_name
+        });
+        updatedAttachments[chk.attKey] = {
+          ...att,
+          drive_folder_id: renamed.driveFolderId || att.drive_folder_id,
+          drive_folder_url: renamed.driveFolderUrl || att.drive_folder_url,
+          local_rel_path: renamed.newLocalRelPath || att.local_rel_path
+        };
+      }
+    }
+
     // Keep address_full strictly as user-entered (NEVER auto-fill or overwrite from other fields)
     const updated: Facility = {
       ...form,
+      attachments: updatedAttachments,
       address_full: form.address_full || '',
       drive_folder_dirty: folderMetaChanged ? true : form.drive_folder_dirty,
       previous_local_folder_rel_path: folderMetaChanged
@@ -326,6 +475,7 @@ export const FacilityDetailView: React.FC<Props> = ({
       version: (facility.version || 1) + 1,
       sync_status: 'pending'
     };
+    setForm(updated);
     await db.facilities.put(updated);
     await logAudit('UPDATE_FACILITY', 'facilities', updated.id, `Cập nhật chi tiết hồ sơ ${updated.facility_name}`);
     await runDataAudit();
@@ -373,30 +523,68 @@ export const FacilityDetailView: React.FC<Props> = ({
     .map((inv) => speciesList.find((s) => s.id === inv.species_id)?.vietnamese_name || '')
     .filter(Boolean);
 
-  const openFacilityAttachment = async (attachKey: string, title: string) => {
-    const existing = form.attachments?.[attachKey];
-    const folderMeta = buildFolderMetaForAttachment({
+  const getFolderMetaForAttachmentKey = (attachKey: string, fallbackTitle: string) => {
+    let docNumber: string | undefined;
+    let issueDate: string | undefined;
+    if (attachKey === 'owner_cccd' || attachKey === 'owner_cccd_doc') {
+      docNumber = form.owner_cccd;
+      issueDate = form.owner_cccd_issue_date;
+    } else if (attachKey === 'manager_cccd' || attachKey === 'manager_cccd_doc') {
+      docNumber = form.manager_cccd;
+      issueDate = form.manager_cccd_issue_date;
+    } else if (attachKey === 'business_reg' || attachKey === 'business_reg_doc') {
+      docNumber = form.business_reg_number;
+      issueDate = form.business_reg_issue_date;
+    } else if (attachKey.startsWith('dkkd_hist_')) {
+      const h = (form.business_reg_history || []).find((x) => `dkkd_hist_${x.id}` === attachKey);
+      docNumber = h?.business_reg_number;
+      issueDate = h?.business_reg_issue_date;
+      return buildFolderMetaForAttachment({
+        managementUnit: form.management_unit,
+        facilityName: form.facility_name,
+        ownerName: form.owner_name,
+        speciesNames: facilitySpeciesNames,
+        docCategory: 'dkkd',
+        docNumber,
+        issueDate,
+        fallbackLabel: fallbackTitle
+      });
+    } else if (attachKey === 'tax_code' || attachKey === 'tax_code_doc') {
+      docNumber = form.owner_tax_code;
+      issueDate = form.tax_code_issue_date;
+    } else if (attachKey === 'facility_code' || attachKey === 'breeding_code_doc') {
+      docNumber = form.facility_code;
+      issueDate = form.code_issue_date;
+    } else if (attachKey === 'cites_code' || attachKey === 'cites_code_doc') {
+      docNumber = form.cites_code;
+      issueDate = form.cites_code_issue_date;
+    } else if (attachKey === 'cites_secretariat_doc') {
+      docNumber = form.cites_secretariat_code;
+      issueDate = form.cites_secretariat_issue_date;
+    } else if (attachKey.startsWith('code_hist_')) {
+      const ch = codeHistory.find((c) => `code_hist_${c.id}` === attachKey);
+      docNumber = ch?.code_number;
+      issueDate = ch?.event_date;
+    } else if (attachKey.startsWith('vio_')) {
+      const v = violations.find((x) => `vio_${x.id}` === attachKey);
+      docNumber = v?.decision_number;
+      issueDate = v?.decision_date;
+    }
+    return buildFolderMetaForAttachment({
       managementUnit: form.management_unit,
       facilityName: form.facility_name,
       ownerName: form.owner_name,
       speciesNames: facilitySpeciesNames,
       docCategory: attachKey,
-      docNumber:
-        attachKey === 'owner_cccd'
-          ? form.owner_cccd
-          : attachKey === 'manager_cccd'
-            ? form.manager_cccd
-            : attachKey === 'business_reg'
-              ? form.business_reg_number
-              : attachKey === 'tax_code'
-                ? form.owner_tax_code
-                : attachKey === 'facility_code'
-                  ? form.facility_code
-                  : attachKey === 'cites_code'
-                    ? form.cites_code
-                    : undefined,
-      fallbackLabel: title
+      docNumber,
+      issueDate,
+      fallbackLabel: fallbackTitle
     });
+  };
+
+  const openFacilityAttachment = async (attachKey: string, title: string) => {
+    const existing = form.attachments?.[attachKey];
+    const folderMeta = getFolderMetaForAttachmentKey(attachKey, title);
     const relFolder = `QL_DVHD/HoSo/${folderMeta.management_unit}/${folderMeta.facility_folder}/${folderMeta.doc_category_folder}/${folderMeta.doc_item_folder}`;
 
     const initialState = {
@@ -430,6 +618,49 @@ export const FacilityDetailView: React.FC<Props> = ({
     if (resolved.objectUrl) {
       setAttachmentViewer((prev) =>
         prev && prev.key === attachKey
+          ? {
+              ...prev,
+              resolvedUrl: resolved.objectUrl,
+              resolvedPageUrls: resolved.pageUrls,
+              resolvedTotalPages: resolved.totalPages,
+              resolvedSource: resolved.source,
+              mimeType: resolved.mimeType
+            }
+          : prev
+      );
+    }
+  };
+
+  const openDocumentRecordViewer = async (doc: DocumentLink, title: string, subtitle: string) => {
+    setAttachmentViewer({
+      key: doc.id,
+      title,
+      subtitle,
+      driveUrl: doc.drive_url || '',
+      driveFolderUrl: doc.drive_folder_url || form.drive_folder_url || '',
+      driveFileId: doc.drive_file_id,
+      localRelPath: doc.local_rel_path,
+      fileName: doc.file_name || '',
+      mimeType: doc.mime_type,
+      previewDataUrl: doc.preview_data_url,
+      thumbnailDataUrl: doc.thumbnail_data_url,
+      resolvedUrl: doc.preview_data_url || doc.thumbnail_data_url || null,
+      resolvedSource: doc.preview_data_url ? 'legacy_base64' : undefined,
+      canSaveToFacility: false,
+      docRecord: doc
+    });
+    const resolved = await resolveAttachmentForViewing({
+      drive_file_id: doc.drive_file_id,
+      local_rel_path: doc.local_rel_path,
+      preview_data_url: doc.preview_data_url,
+      thumbnail_data_url: doc.thumbnail_data_url,
+      file_name: doc.file_name,
+      mime_type: doc.mime_type,
+      accessToken: getSessionDriveToken()
+    });
+    if (resolved.objectUrl) {
+      setAttachmentViewer((prev) =>
+        prev && prev.key === doc.id
           ? {
               ...prev,
               resolvedUrl: resolved.objectUrl,
@@ -608,6 +839,61 @@ export const FacilityDetailView: React.FC<Props> = ({
             <input value={form.address_full || ''} onChange={(e) => updateField('address_full', e.target.value)} className="w-full h-9 rounded-lg border border-slate-300 px-2.5" />
           </div>
 
+          <div className="sm:col-span-2 lg:col-span-4">
+            <label className="block text-slate-500 mb-1.5 font-medium">
+              Mục đích nuôi của cơ sở{' '}
+              <span className="font-normal text-slate-400">(có thể chọn nhiều mục đích nuôi)</span>
+            </label>
+            <div className="flex flex-wrap items-center gap-2 p-2.5 rounded-lg border border-forest-200 bg-forest-50/40 min-h-[38px]">
+              {purposes.map((p) => {
+                const checked = facilitySelectedPurposes.includes(p.name) || facilitySelectedPurposes.includes(p.code);
+                return (
+                  <label
+                    key={p.id}
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-xs cursor-pointer transition select-none ${
+                      checked
+                        ? 'bg-forest-600 text-white border-forest-600 font-semibold'
+                        : 'bg-white text-slate-700 border-slate-300 hover:bg-forest-50'
+                    }`}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={() => handleToggleFacilityPurpose(p.name)}
+                      className="sr-only"
+                    />
+                    <span>{checked ? '✓ ' : ''}{p.name}</span>
+                  </label>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="sm:col-span-2 lg:col-span-4">
+            <label className="block text-slate-500 mb-1.5 font-medium">
+              Hình thức nuôi, trồng của cơ sở{' '}
+              <span className="font-normal text-slate-400">
+                (tự động tổng hợp từ Hình thức nuôi của từng loài đang nuôi bên dưới)
+              </span>
+            </label>
+            <div className="flex flex-wrap items-center gap-2 p-2.5 rounded-lg border border-forest-200 bg-forest-50/40 min-h-[38px]">
+              {derivedFarmingForms.length > 0 ? (
+                derivedFarmingForms.map((ff) => (
+                  <span
+                    key={ff}
+                    className="px-2.5 py-0.5 rounded-full bg-forest-100 border border-forest-300 text-forest-900 font-semibold text-xs"
+                  >
+                    {ff}
+                  </span>
+                ))
+              ) : (
+                <span className="text-slate-400 italic text-xs">
+                  Chưa khai báo — hãy chọn Hình thức nuôi cho từng loài trong bảng Loài đang nuôi bên dưới.
+                </span>
+              )}
+            </div>
+          </div>
+
           <div>
             <label className="block text-slate-500 mb-1 font-medium">Vĩ độ (Latitude)</label>
             <input type="number" step="any" value={form.lat ?? ''} onChange={(e) => updateField('lat', e.target.value === '' ? null : Number(e.target.value))} className="w-full h-9 rounded-lg border border-slate-300 px-2.5 font-mono" />
@@ -736,19 +1022,105 @@ export const FacilityDetailView: React.FC<Props> = ({
                 </div>
               </div>
             </div>
+
+            {/* Mã số do Ban Thư ký CITES cấp cho loài Phụ lục I xuất khẩu thương mại */}
+            <div className="p-3 rounded-lg bg-forest-50/60 border border-forest-200 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-semibold text-forest-900">
+                  3. Mã số Ban Thư ký CITES (loài Phụ lục I xuất khẩu thương mại)
+                </span>
+                <ViewBtn
+                  onClick={() =>
+                    openFacilityAttachment('cites_secretariat_doc', 'Mã số Ban Thư ký CITES (Phụ lục I XK)')
+                  }
+                />
+              </div>
+              <div className="grid sm:grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-slate-500 mb-0.5">Mã số Ban Thư ký CITES</label>
+                  <input
+                    value={form.cites_secretariat_code || ''}
+                    onChange={(e) => updateField('cites_secretariat_code', e.target.value)}
+                    placeholder="VD: A-VN-..."
+                    className="w-full h-8 rounded border border-slate-300 bg-white px-2 font-mono font-semibold"
+                  />
+                </div>
+                <div>
+                  <label className="block text-slate-500 mb-0.5">Ngày cấp (dd/mm/yyyy)</label>
+                  <DateInputVN
+                    value={form.cites_secretariat_issue_date || ''}
+                    onChange={(v) => updateField('cites_secretariat_issue_date', v)}
+                    className="w-full h-8 rounded border border-slate-300 bg-white px-2 text-xs"
+                  />
+                </div>
+              </div>
+            </div>
           </div>
         </div>
 
-        {/* Tách riêng Giấy đăng ký kinh doanh & Mã số thuế */}
+        {/* Giấy đăng ký kinh doanh & Mã số doanh nghiệp/Mã số thuế + Lịch sử Giấy ĐKKD */}
         <div className="bg-white rounded-xl border border-forest-200 overflow-hidden">
           <div className="px-4 py-2.5 bg-forest-100 border-b border-forest-200 font-semibold text-forest-900 text-sm">
-            Giấy đăng ký kinh doanh &amp; Mã số thuế (Tách riêng)
+            Giấy đăng ký kinh doanh &amp; Mã số doanh nghiệp/Mã số thuế
           </div>
           <div className="p-4 space-y-4 text-xs">
-            <div className="p-3 rounded-lg bg-forest-50/60 border border-forest-200 space-y-2">
-              <div className="flex items-center justify-between">
+            <div className="p-3 rounded-lg bg-forest-50/60 border border-forest-200 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="font-semibold text-forest-900">1. Giấy đăng ký kinh doanh</span>
-                <ViewBtn onClick={() => openFacilityAttachment('business_reg_doc', 'Giấy đăng ký kinh doanh')} />
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <ViewBtn onClick={() => openFacilityAttachment('business_reg_doc', 'Giấy đăng ký kinh doanh')} />
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      if (!form.business_reg_number?.trim() && !form.business_reg_issue_date?.trim()) {
+                        showToast('Chưa có Số Giấy ĐKKD hoặc Ngày cấp hiện tại để chuyển vào lịch sử!');
+                        return;
+                      }
+                      if (!window.confirm('Chuyển Giấy ĐKKD hiện tại vào Lịch sử Giấy ĐKKD và xóa trắng ô hiện tại để nhập giấy mới?')) return;
+                      const histId = crypto.randomUUID();
+                      const newItem: BusinessRegHistoryItem = {
+                        id: histId,
+                        business_reg_number: form.business_reg_number || '',
+                        business_reg_issue_date: form.business_reg_issue_date || '',
+                        issuer: '',
+                        note: 'Chuyển từ Giấy ĐKKD hiện tại'
+                      };
+                      const nextHist = [...(form.business_reg_history || []), newItem];
+                      const nextAttachments = { ...(form.attachments || {}) };
+                      if (nextAttachments.business_reg_doc) {
+                        nextAttachments[`dkkd_hist_${histId}`] = { ...nextAttachments.business_reg_doc };
+                        delete nextAttachments.business_reg_doc;
+                      }
+                      const nextForm: Facility = {
+                        ...form,
+                        business_reg_number: '',
+                        business_reg_issue_date: '',
+                        business_reg_history: nextHist,
+                        attachments: nextAttachments
+                      };
+                      setForm(nextForm);
+                      await db.facilities.update(facility.id, {
+                        business_reg_number: '',
+                        business_reg_issue_date: '',
+                        business_reg_history: nextHist,
+                        attachments: nextAttachments,
+                        updated_at: new Date().toISOString(),
+                        version: (facility.version || 1) + 1,
+                        sync_status: 'pending'
+                      });
+                      await logAudit(
+                        'ARCHIVE_BUSINESS_REG',
+                        'facilities',
+                        facility.id,
+                        `Chuyển Giấy ĐKKD "${newItem.business_reg_number}" vào lịch sử (${form.facility_name})`
+                      );
+                      showToast('Đã chuyển Giấy ĐKKD hiện tại (kèm ảnh/tài liệu nếu có) vào Lịch sử!');
+                    }}
+                    className="h-8 px-2.5 rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 font-medium inline-flex items-center gap-1"
+                  >
+                    <ArrowRightLeft className="w-3.5 h-3.5" /> Chuyển vào lịch sử
+                  </button>
+                </div>
               </div>
               <div className="grid sm:grid-cols-2 gap-2">
                 <div>
@@ -760,16 +1132,116 @@ export const FacilityDetailView: React.FC<Props> = ({
                   <DateInputVN value={form.business_reg_issue_date || ''} onChange={(v) => updateField('business_reg_issue_date', v)} className="w-full h-8 rounded border border-slate-300 bg-white px-2 text-xs" />
                 </div>
               </div>
+
+              {/* Lịch sử Giấy đăng ký kinh doanh ngay trong bảng ĐKKD & MST */}
+              <div className="pt-2 border-t border-forest-200/80 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-semibold text-forest-800 flex items-center gap-1">
+                    <History className="w-3.5 h-3.5" /> Lịch sử Giấy đăng ký kinh doanh ({(form.business_reg_history || []).length})
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setEditingBizRegHist({
+                        business_reg_number: '',
+                        business_reg_issue_date: '',
+                        issuer: '',
+                        note: ''
+                      })
+                    }
+                    className="h-7 px-2 rounded bg-forest-600 hover:bg-forest-700 text-white text-[11px] font-medium inline-flex items-center gap-1"
+                  >
+                    <Plus className="w-3 h-3" /> Thêm ĐKKD cũ
+                  </button>
+                </div>
+                {(form.business_reg_history || []).length > 0 ? (
+                  <div className="overflow-x-auto rounded border border-forest-200 bg-white">
+                    <table className="min-w-full text-[11px]">
+                      <thead>
+                        <tr className="bg-forest-50 border-b border-forest-200 text-forest-900">
+                          <th className="px-2 py-1.5 font-semibold">Số ĐKKD</th>
+                          <th className="px-2 py-1.5 font-semibold">Ngày cấp</th>
+                          <th className="px-2 py-1.5 font-semibold">Cơ quan cấp / Ghi chú</th>
+                          <th className="px-2 py-1.5 font-semibold w-24">Thao tác</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {(form.business_reg_history || []).map((bh) => {
+                          const hasImg = Boolean(form.attachments?.[`dkkd_hist_${bh.id}`]?.file_name || form.attachments?.[`dkkd_hist_${bh.id}`]?.drive_url);
+                          return (
+                            <tr key={bh.id} className="border-b border-forest-100 last:border-b-0">
+                              <td className="px-2 py-1.5 font-mono font-semibold text-forest-900">{bh.business_reg_number || '—'}</td>
+                              <td className="px-2 py-1.5 text-center whitespace-nowrap">{formatDateVN(bh.business_reg_issue_date) || '—'}</td>
+                              <td className="px-2 py-1.5 text-slate-600">{[bh.issuer, bh.note].filter(Boolean).join(' · ') || '—'}</td>
+                              <td className="px-2 py-1.5 text-center whitespace-nowrap">
+                                <button
+                                  type="button"
+                                  onClick={() => openFacilityAttachment(`dkkd_hist_${bh.id}`, `Giấy ĐKKD cũ: ${bh.business_reg_number || bh.id.slice(0, 6)}`)}
+                                  className={`w-6 h-6 inline-grid place-items-center rounded hover:bg-forest-100 ${hasImg ? 'text-forest-700' : 'text-slate-400'}`}
+                                  title={hasImg ? 'Xem / Đổi ảnh ĐKKD cũ' : 'Gắn ảnh / PDF ĐKKD cũ'}
+                                >
+                                  <Eye className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setEditingBizRegHist(bh)}
+                                  className="w-6 h-6 inline-grid place-items-center rounded hover:bg-forest-100 text-forest-700"
+                                  title="Sửa thông tin ĐKKD cũ"
+                                >
+                                  <Pencil className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    if (!window.confirm(`Xác nhận xóa Giấy ĐKKD "${bh.business_reg_number || '(không số)'}" khỏi lịch sử?`)) return;
+                                    const nextHist = (form.business_reg_history || []).filter((x) => x.id !== bh.id);
+                                    const nextAttachments = { ...(form.attachments || {}) };
+                                    const attKey = `dkkd_hist_${bh.id}`;
+                                    if (nextAttachments[attKey]) {
+                                      await cleanupAttachmentStorageEverywhere({
+                                        oldDriveFileId: nextAttachments[attKey].drive_file_id,
+                                        oldLocalRelPath: nextAttachments[attKey].local_rel_path,
+                                        entityId: facility.id,
+                                        attachmentKey: attKey
+                                      });
+                                      delete nextAttachments[attKey];
+                                    }
+                                    setForm((prev) => ({ ...prev, business_reg_history: nextHist, attachments: nextAttachments }));
+                                    await db.facilities.update(facility.id, {
+                                      business_reg_history: nextHist,
+                                      attachments: nextAttachments,
+                                      updated_at: new Date().toISOString(),
+                                      version: (facility.version || 1) + 1,
+                                      sync_status: 'pending'
+                                    });
+                                    showToast('Đã xóa dòng Lịch sử Giấy ĐKKD!');
+                                  }}
+                                  className="w-6 h-6 inline-grid place-items-center rounded hover:bg-red-50 text-red-600"
+                                  title="Xóa dòng lịch sử ĐKKD"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                ) : (
+                  <div className="text-[11px] text-slate-400 italic">Chưa có lịch sử Giấy ĐKKD cũ.</div>
+                )}
+              </div>
             </div>
 
             <div className="p-3 rounded-lg bg-forest-50/60 border border-forest-200 space-y-2">
               <div className="flex items-center justify-between">
-                <span className="font-semibold text-forest-900">2. Mã số thuế</span>
-                <ViewBtn onClick={() => openFacilityAttachment('tax_code_doc', 'Giấy chứng nhận Mã số thuế')} />
+                <span className="font-semibold text-forest-900">2. Mã số doanh nghiệp/Mã số thuế</span>
+                <ViewBtn onClick={() => openFacilityAttachment('tax_code_doc', 'Giấy chứng nhận Mã số doanh nghiệp/Mã số thuế')} />
               </div>
               <div className="grid sm:grid-cols-2 gap-2">
                 <div>
-                  <label className="block text-slate-500 mb-0.5">Số Mã số thuế</label>
+                  <label className="block text-slate-500 mb-0.5">Mã số doanh nghiệp / Mã số thuế</label>
                   <input value={form.owner_tax_code || ''} onChange={(e) => updateField('owner_tax_code', e.target.value)} className="w-full h-8 rounded border border-slate-300 bg-white px-2" />
                 </div>
                 <div>
@@ -833,6 +1305,15 @@ export const FacilityDetailView: React.FC<Props> = ({
             <div>
               <label className="block text-slate-500 mb-1 font-medium">Ngày cấp CCCD (dd/mm/yyyy)</label>
               <DateInputVN value={form.owner_cccd_issue_date || ''} onChange={(v) => updateField('owner_cccd_issue_date', v)} />
+            </div>
+            <div className="sm:col-span-2">
+              <label className="block text-slate-500 mb-1 font-medium">Nơi cấp CCCD / CMND</label>
+              <input
+                value={form.owner_cccd_place || ''}
+                onChange={(e) => updateField('owner_cccd_place', e.target.value)}
+                placeholder="VD: Cục Cảnh sát QLHC về TTXH..."
+                className="w-full h-9 rounded-lg border border-slate-300 px-2.5"
+              />
             </div>
             <div>
               <label className="block text-slate-500 mb-1 font-medium">Tỉnh / Thành phố</label>
@@ -905,6 +1386,15 @@ export const FacilityDetailView: React.FC<Props> = ({
               <label className="block text-slate-500 mb-1 font-medium">Ngày cấp CCCD (dd/mm/yyyy)</label>
               <DateInputVN value={form.manager_cccd_issue_date || ''} onChange={(v) => updateField('manager_cccd_issue_date', v)} />
             </div>
+            <div className="sm:col-span-2">
+              <label className="block text-slate-500 mb-1 font-medium">Nơi cấp CCCD / CMND</label>
+              <input
+                value={form.manager_cccd_place || ''}
+                onChange={(e) => updateField('manager_cccd_place', e.target.value)}
+                placeholder="VD: Cục Cảnh sát QLHC về TTXH..."
+                className="w-full h-9 rounded-lg border border-slate-300 px-2.5"
+              />
+            </div>
             <div>
               <label className="block text-slate-500 mb-1 font-medium">Tỉnh / Thành phố</label>
               <SmartAutocomplete
@@ -961,6 +1451,7 @@ export const FacilityDetailView: React.FC<Props> = ({
             <thead>
               <tr className="bg-forest-50 border-b border-forest-200 text-forest-900">
                 <th className="px-3 py-2 font-semibold">Loài nuôi (Bấm để sửa đồng bộ)</th>
+                <th className="px-3 py-2 font-semibold">Hình thức nuôi</th>
                 <th className="px-3 py-2 font-semibold">Việt Nam</th>
                 <th className="px-3 py-2 font-semibold">CITES</th>
                 <th className="px-2 py-2 font-semibold">BM Đực</th>
@@ -974,6 +1465,9 @@ export const FacilityDetailView: React.FC<Props> = ({
             <tbody>
               {inventories.map((inv) => {
                 const sp = spMap.get(inv.species_id);
+                const fsRec =
+                  (facSpeciesList || []).find((fs) => fs.id === inv.facility_species_id) ||
+                  (facSpeciesList || []).find((fs) => fs.species_id === inv.species_id);
                 return (
                   <tr key={inv.id} className="border-b border-forest-100 hover:bg-forest-50/40">
                     <td className="px-3 py-2">
@@ -986,10 +1480,28 @@ export const FacilityDetailView: React.FC<Props> = ({
                         >
                           <div className="font-semibold text-forest-700 group-hover:underline">{sp.vietnamese_name}</div>
                           <div className="text-xs italic text-slate-500">{sp.scientific_name}</div>
+                          {isImportExceptionSpecies(sp.scientific_name, sp.has_import_exception) && (
+                            <div className="mt-0.5 text-[10px] font-medium text-amber-900 bg-amber-50 border border-amber-200 rounded px-1.5 py-0.5">
+                              ⚠️ {sp.import_exception_note || IMPORT_EXCEPTION_LABEL}
+                            </div>
+                          )}
                         </button>
                       ) : (
                         <span className="text-slate-400">Chưa xác định</span>
                       )}
+                    </td>
+                    <td className="px-2 py-2 text-center text-xs">
+                      <select
+                        value={fsRec?.farming_form || ''}
+                        onChange={(e) => void handleUpdateSpeciesFarmingForm(inv.species_id, inv.facility_species_id, e.target.value)}
+                        className="h-8 rounded border border-slate-300 bg-white px-2 text-xs min-w-[140px]"
+                      >
+                        <option value="">— Chưa chọn —</option>
+                        <option value="Nuôi sinh sản">Nuôi sinh sản</option>
+                        <option value="Nuôi sinh trưởng">Nuôi sinh trưởng</option>
+                        <option value="Trồng cấy nhân tạo">Trồng cấy nhân tạo</option>
+                        <option value="Cơ sở BTĐDSH">Cơ sở BTĐDSH</option>
+                      </select>
                     </td>
                     <td className="px-3 py-2 text-center text-xs">
                       <span className="px-2 py-0.5 rounded bg-forest-100 text-forest-800 font-semibold">
@@ -1017,7 +1529,7 @@ export const FacilityDetailView: React.FC<Props> = ({
                 );
               })}
               {inventories.length === 0 && (
-                <tr><td colSpan={9} className="p-5 text-center text-slate-500 text-xs">Cơ sở này chưa khai báo loài nuôi.</td></tr>
+                <tr><td colSpan={10} className="p-5 text-center text-slate-500 text-xs">Cơ sở này chưa khai báo loài nuôi.</td></tr>
               )}
             </tbody>
             {inventories.length > 0 && (
@@ -1072,7 +1584,13 @@ export const FacilityDetailView: React.FC<Props> = ({
                     <button onClick={() => setEditingOwnerHist(o)} className="w-7 h-7 inline-grid place-items-center rounded hover:bg-forest-100 text-forest-700"><Pencil className="w-3.5 h-3.5" /></button>
                     <button
                       onClick={async () => {
-                        await db.facility_owner_history.update(o.id, { is_deleted: true, updated_at: new Date().toISOString() });
+                        if (!window.confirm(`Xác nhận xóa chủ sở hữu cũ "${o.owner_name}" khỏi lịch sử?`)) return;
+                        await db.facility_owner_history.update(o.id, {
+                          is_deleted: true,
+                          updated_at: new Date().toISOString(),
+                          version: (o.version || 0) + 1,
+                          sync_status: 'pending'
+                        });
                         showToast('Đã xóa chủ sở hữu cũ');
                       }}
                       className="w-7 h-7 inline-grid place-items-center rounded hover:bg-red-50 text-red-600"
@@ -1140,7 +1658,13 @@ export const FacilityDetailView: React.FC<Props> = ({
                     <button onClick={() => setEditingCodeHist(c)} className="w-7 h-7 inline-grid place-items-center rounded hover:bg-forest-100 text-forest-700" title="Sửa chi tiết"><Pencil className="w-3.5 h-3.5" /></button>
                     <button
                       onClick={async () => {
-                        await db.facility_code_history.update(c.id, { is_deleted: true, updated_at: new Date().toISOString() });
+                        if (!window.confirm(`Xác nhận xóa dòng lịch sử mã số "${c.code_number}"?`)) return;
+                        await db.facility_code_history.update(c.id, {
+                          is_deleted: true,
+                          updated_at: new Date().toISOString(),
+                          version: (c.version || 0) + 1,
+                          sync_status: 'pending'
+                        });
                         showToast('Đã xóa dòng lịch sử mã số');
                       }}
                       className="w-7 h-7 inline-grid place-items-center rounded hover:bg-red-50 text-red-600"
@@ -1217,14 +1741,11 @@ export const FacilityDetailView: React.FC<Props> = ({
                   <td className="px-3 py-2 text-center">
                     <ViewBtn
                       onClick={() =>
-                        setAttachmentViewer({
-                          key: d.id,
-                          title: `${d.doc_category}: ${d.doc_number || d.file_name}`,
-                          subtitle: `${form.facility_name} · ${d.authority || ''}`,
-                          driveUrl: d.drive_url,
-                          fileName: d.file_name,
-                          previewDataUrl: d.preview_data_url
-                        })
+                        void openDocumentRecordViewer(
+                          d,
+                          `${d.doc_category}: ${d.doc_number || d.file_name}`,
+                          `${form.facility_name} · ${d.authority || ''}`
+                        )
                       }
                     />
                   </td>
@@ -1232,6 +1753,7 @@ export const FacilityDetailView: React.FC<Props> = ({
                     <button onClick={() => setLegalDocModal(d)} className="w-7 h-7 inline-grid place-items-center rounded hover:bg-forest-100 text-forest-700"><Pencil className="w-3.5 h-3.5" /></button>
                     <button
                       onClick={async () => {
+                        if (!window.confirm(`Xác nhận xóa giấy tờ pháp lý "${d.doc_number || d.file_name}"?`)) return;
                         await db.documents.update(d.id, {
                           is_deleted: true,
                           updated_at: new Date().toISOString(),
@@ -1298,14 +1820,11 @@ export const FacilityDetailView: React.FC<Props> = ({
                   <td className="px-3 py-2 text-center">
                     <ViewBtn
                       onClick={() =>
-                        setAttachmentViewer({
-                          key: p.id,
-                          title: p.title || p.file_name,
-                          subtitle: `${form.facility_name} · Ngày chụp: ${formatDateVN(p.captured_date) || '—'}`,
-                          driveUrl: p.drive_url,
-                          fileName: p.file_name,
-                          previewDataUrl: p.preview_data_url
-                        })
+                        void openDocumentRecordViewer(
+                          p,
+                          p.title || p.file_name,
+                          `${form.facility_name} · Ngày chụp: ${formatDateVN(p.captured_date) || '—'}`
+                        )
                       }
                     />
                   </td>
@@ -1313,6 +1832,7 @@ export const FacilityDetailView: React.FC<Props> = ({
                     <button onClick={() => setPhotoModal(p)} className="w-7 h-7 inline-grid place-items-center rounded hover:bg-forest-100 text-forest-700"><Pencil className="w-3.5 h-3.5" /></button>
                     <button
                       onClick={async () => {
+                        if (!window.confirm(`Xác nhận xóa hình ảnh "${p.title || p.file_name}"?`)) return;
                         await db.documents.update(p.id, {
                           is_deleted: true,
                           updated_at: new Date().toISOString(),
@@ -1393,6 +1913,7 @@ export const FacilityDetailView: React.FC<Props> = ({
                     <button onClick={() => setEditingViolation(v)} className="w-7 h-7 inline-grid place-items-center rounded hover:bg-forest-100 text-forest-700"><Pencil className="w-3.5 h-3.5" /></button>
                     <button
                       onClick={async () => {
+                        if (!window.confirm(`Xác nhận xóa quyết định xử phạt "${v.decision_number}"?`)) return;
                         await db.violations.update(v.id, {
                           is_deleted: true,
                           updated_at: new Date().toISOString(),
@@ -1586,8 +2107,14 @@ export const FacilityDetailView: React.FC<Props> = ({
           <form
             onSubmit={async (e) => {
               e.preventDefault();
+              const activeVnDocCode = await getActiveVnDocCodeFromDb();
               await db.species.put({
                 ...editingSpecies,
+                vn_priority: computeVnPriorityForDoc(
+                  editingSpecies.vn_classification,
+                  activeVnDocCode,
+                  editingSpecies.vn_priority
+                ),
                 updated_at: new Date().toISOString(),
                 version: (editingSpecies.version || 1) + 1,
                 sync_status: 'pending'
@@ -1902,7 +2429,8 @@ export const FacilityDetailView: React.FC<Props> = ({
                   ...createBaseMeta({ id: fsId }),
                   facility_id: facility.id,
                   species_id: newSpId,
-                  purpose: newSpPurpose
+                  purpose: facilitySelectedPurposes.join(', '),
+                  farming_form: newSpFarmingForm || undefined
                 });
                 await db.inventory.put({
                   ...createBaseMeta(),
@@ -1912,9 +2440,20 @@ export const FacilityDetailView: React.FC<Props> = ({
                   bm_duc: 0, bm_cai: 0, k_duc: 0, k_cai: 0, k_cxd: 0, total: 0
                 });
               });
+              if (newSpFarmingForm) {
+                const nextAgg = [...new Set([...derivedFarmingForms, newSpFarmingForm])];
+                setForm((prev) => ({ ...prev, farming_forms: nextAgg }));
+                await db.facilities.update(facility.id, {
+                  farming_forms: nextAgg,
+                  updated_at: new Date().toISOString(),
+                  version: (facility.version || 1) + 1,
+                  sync_status: 'pending'
+                });
+              }
               setAddingSpeciesModal(false);
               setNewSpId('');
               setNewSpSearch('');
+              setNewSpFarmingForm('');
               showToast('Đã thêm loài nuôi vào cơ sở!');
             }}
             className="w-full max-w-md bg-white rounded-xl shadow-xl border border-forest-200 overflow-hidden"
@@ -1968,9 +2507,13 @@ export const FacilityDetailView: React.FC<Props> = ({
                 </div>
               </div>
               <div>
-                <label className="block font-medium text-slate-700 mb-1">Mục đích nuôi</label>
-                <select value={newSpPurpose} onChange={(e) => setNewSpPurpose(e.target.value)} className="w-full h-9 rounded border border-slate-300 px-2.5 bg-white">
-                  {purposes.map((p) => <option key={p.id} value={p.code}>[{p.code}] {p.name}</option>)}
+                <label className="block font-medium text-slate-700 mb-1">Hình thức nuôi</label>
+                <select value={newSpFarmingForm} onChange={(e) => setNewSpFarmingForm(e.target.value)} className="w-full h-9 rounded border border-slate-300 px-2.5 bg-white">
+                  <option value="">— Chưa chọn —</option>
+                  <option value="Nuôi sinh sản">Nuôi sinh sản</option>
+                  <option value="Nuôi sinh trưởng">Nuôi sinh trưởng</option>
+                  <option value="Trồng cấy nhân tạo">Trồng cấy nhân tạo</option>
+                  <option value="Cơ sở BTĐDSH">Cơ sở BTĐDSH</option>
                 </select>
               </div>
             </div>
@@ -1989,24 +2532,82 @@ export const FacilityDetailView: React.FC<Props> = ({
             onSubmit={async (e) => {
               e.preventDefault();
               if (!legalDocModal.doc_number?.trim()) return;
-              const docId = legalDocModal.id || crypto.randomUUID();
-              let extraMeta: Partial<DocumentLink> = {};
-              if (legalDocModal.pendingFile) {
-                const folderMeta = buildFolderMetaForAttachment({
+              const isEdit = Boolean(legalDocModal.id);
+              const existingDoc = legalDocModal.id ? await db.documents.get(legalDocModal.id) : undefined;
+              const docId = existingDoc?.id || legalDocModal.id || crypto.randomUUID();
+              const newFolderMeta = buildFolderMetaForAttachment({
+                managementUnit: form.management_unit,
+                facilityName: form.facility_name,
+                ownerName: form.owner_name,
+                speciesNames: facilitySpeciesNames,
+                docCategory: legalDocModal.doc_category || 'Giấy tờ pháp lý',
+                docNumber: legalDocModal.doc_number.trim(),
+                issueDate: legalDocModal.issue_date
+              });
+
+              let driveFolderId = existingDoc?.drive_folder_id || legalDocModal.drive_folder_id;
+              let driveFolderUrl = existingDoc?.drive_folder_url || legalDocModal.drive_folder_url;
+              let localRelPath = existingDoc?.local_rel_path || legalDocModal.local_rel_path;
+
+              // If editing metadata that changes folder path -> safely rename/move leaf folder on Drive & Windows disk!
+              if (
+                existingDoc &&
+                ((existingDoc.doc_category || '') !== (legalDocModal.doc_category || '') ||
+                  (existingDoc.doc_number || '').trim() !== legalDocModal.doc_number.trim())
+              ) {
+                const oldFolderMeta = buildFolderMetaForAttachment({
                   managementUnit: form.management_unit,
                   facilityName: form.facility_name,
                   ownerName: form.owner_name,
                   speciesNames: facilitySpeciesNames,
-                  docCategory: legalDocModal.doc_category || 'Giấy tờ pháp lý',
-                  docNumber: legalDocModal.doc_number.trim(),
-                  issueDate: legalDocModal.issue_date
+                  docCategory: existingDoc.doc_category || 'Giấy tờ pháp lý',
+                  docNumber: existingDoc.doc_number || '',
+                  issueDate: existingDoc.issue_date
                 });
+                const renamed = await syncDocumentFolderRenameEverywhere({
+                  facilityFolderId: form.drive_folder_id,
+                  oldFolderMeta,
+                  newFolderMeta,
+                  existingDriveFolderId: driveFolderId,
+                  existingFileName: existingDoc.file_name
+                });
+                if (renamed.driveFolderId) driveFolderId = renamed.driveFolderId;
+                if (renamed.driveFolderUrl) driveFolderUrl = renamed.driveFolderUrl;
+                if (renamed.newLocalRelPath) localRelPath = renamed.newLocalRelPath;
+              }
+
+              let extraMeta: Partial<DocumentLink> = {};
+              if (legalDocModal.clearAttachment && !legalDocModal.pendingFile) {
+                if (existingDoc) {
+                  await cleanupAttachmentStorageEverywhere({
+                    oldDriveFileId: existingDoc.drive_file_id,
+                    oldLocalRelPath: existingDoc.local_rel_path,
+                    entityId: docId
+                  });
+                }
+                extraMeta = {
+                  file_name: '',
+                  mime_type: '',
+                  file_size: undefined,
+                  drive_file_id: '',
+                  local_rel_path: undefined,
+                  thumbnail_data_url: undefined,
+                  preview_data_url: undefined
+                };
+              } else if (legalDocModal.pendingFile) {
+                if (existingDoc) {
+                  await cleanupAttachmentStorageEverywhere({
+                    oldDriveFileId: existingDoc.drive_file_id,
+                    oldLocalRelPath: existingDoc.local_rel_path,
+                    entityId: docId
+                  });
+                }
                 const queued = await queueBinaryAttachment({
                   file: legalDocModal.pendingFile,
                   entity_type: 'document',
                   entity_id: docId,
                   facility_id: facility.id,
-                  folder_meta: folderMeta
+                  folder_meta: newFolderMeta
                 });
                 extraMeta = {
                   file_name: queued.fileName,
@@ -2018,8 +2619,11 @@ export const FacilityDetailView: React.FC<Props> = ({
                   preview_data_url: undefined
                 };
               }
+
+              const now = new Date().toISOString();
               await db.documents.put({
-                ...createBaseMeta({ id: docId }),
+                ...(existingDoc || createBaseMeta({ id: docId })),
+                id: docId,
                 facility_id: facility.id,
                 doc_type: 'license',
                 doc_category: legalDocModal.doc_category || 'CITES',
@@ -2029,23 +2633,52 @@ export const FacilityDetailView: React.FC<Props> = ({
                 expiry_date: legalDocModal.expiry_date || '',
                 species_id: legalDocModal.species_id || '',
                 transaction_id: legalDocModal.transaction_id || '',
-                file_name: extraMeta.file_name || legalDocModal.file_name || `${legalDocModal.doc_number.trim()}.pdf`,
-                mime_type: extraMeta.mime_type || legalDocModal.mime_type || 'application/pdf',
-                file_size: extraMeta.file_size || legalDocModal.file_size,
-                drive_file_id: extraMeta.drive_file_id || legalDocModal.drive_file_id || '',
-                drive_folder_id: legalDocModal.drive_folder_id,
-                drive_folder_url: legalDocModal.drive_folder_url,
-                local_rel_path: extraMeta.local_rel_path || legalDocModal.local_rel_path,
-                thumbnail_data_url: extraMeta.thumbnail_data_url || legalDocModal.thumbnail_data_url,
+                file_name:
+                  extraMeta.file_name !== undefined
+                    ? extraMeta.file_name
+                    : legalDocModal.file_name || `${legalDocModal.doc_number.trim()}.pdf`,
+                mime_type:
+                  extraMeta.mime_type !== undefined
+                    ? extraMeta.mime_type
+                    : legalDocModal.mime_type || 'application/pdf',
+                file_size:
+                  'file_size' in extraMeta ? extraMeta.file_size : legalDocModal.file_size,
+                drive_file_id:
+                  extraMeta.drive_file_id !== undefined
+                    ? extraMeta.drive_file_id
+                    : legalDocModal.drive_file_id || '',
+                drive_folder_id: driveFolderId,
+                drive_folder_url: driveFolderUrl,
+                local_rel_path:
+                  'local_rel_path' in extraMeta ? extraMeta.local_rel_path : localRelPath,
+                thumbnail_data_url:
+                  'thumbnail_data_url' in extraMeta
+                    ? extraMeta.thumbnail_data_url
+                    : legalDocModal.thumbnail_data_url,
+                preview_data_url:
+                  'preview_data_url' in extraMeta
+                    ? extraMeta.preview_data_url
+                    : legalDocModal.preview_data_url,
                 drive_url: legalDocModal.drive_url || '',
                 drive_folder: 'DOCUMENTS',
-                note: legalDocModal.note || ''
+                note: legalDocModal.note || '',
+                updated_at: now,
+                version: (existingDoc?.version || 0) + 1,
+                sync_status: 'pending'
               });
+              await logAudit(
+                isEdit ? 'UPDATE_DOCUMENT' : 'CREATE_DOCUMENT',
+                'documents',
+                docId,
+                `${isEdit ? 'Cập nhật' : 'Thêm'} giấy tờ ${legalDocModal.doc_category || ''} ${legalDocModal.doc_number.trim()} (${form.facility_name})`
+              );
               setLegalDocModal(null);
               showToast(
                 legalDocModal.pendingFile
-                  ? 'Đã lưu giấy tờ & đưa file vào hàng đợi tải lên Google Drive!'
-                  : 'Đã lưu giấy tờ pháp lý!'
+                  ? 'Đã cập nhật giấy tờ & đưa file mới vào hàng đợi tải lên Google Drive!'
+                  : legalDocModal.clearAttachment
+                    ? 'Đã cập nhật giấy tờ & xóa file đính kèm cũ!'
+                    : 'Đã lưu giấy tờ pháp lý!'
               );
             }}
             className="w-full max-w-lg bg-white rounded-xl shadow-xl border border-forest-200 overflow-hidden"
@@ -2064,7 +2697,7 @@ export const FacilityDetailView: React.FC<Props> = ({
               <input value={legalDocModal.authority || ''} onChange={(e) => setLegalDocModal({ ...legalDocModal, authority: e.target.value })} placeholder="Cơ quan cấp" className="sm:col-span-2 h-9 rounded border border-slate-300 px-2.5" />
               <div className="sm:col-span-2 flex flex-wrap items-center gap-2">
                 <label className="h-9 px-3 rounded-lg bg-forest-600 text-white font-medium inline-flex items-center gap-1.5 cursor-pointer">
-                  <Upload className="w-3.5 h-3.5" /> Chọn ảnh / PDF đính kèm
+                  <Upload className="w-3.5 h-3.5" /> {legalDocModal.file_name && !legalDocModal.clearAttachment ? 'Thay ảnh / PDF mới' : 'Chọn ảnh / PDF đính kèm'}
                   <input
                     type="file"
                     accept="image/*,.pdf"
@@ -2072,15 +2705,36 @@ export const FacilityDetailView: React.FC<Props> = ({
                     onChange={(e) => {
                       const f = e.target.files?.[0];
                       if (!f) return;
-                      setLegalDocModal((prev) => (prev ? { ...prev, file_name: f.name, pendingFile: f } : null));
+                      setLegalDocModal((prev) =>
+                        prev ? { ...prev, file_name: f.name, pendingFile: f, clearAttachment: false } : null
+                      );
                     }}
                   />
                 </label>
+                {(legalDocModal.file_name || legalDocModal.drive_file_id || legalDocModal.pendingFile) && !legalDocModal.clearAttachment && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!window.confirm('Xác nhận xóa file đính kèm của giấy tờ này?')) return;
+                      setLegalDocModal((prev) =>
+                        prev ? { ...prev, pendingFile: undefined, clearAttachment: true } : null
+                      );
+                    }}
+                    className="h-9 px-2.5 rounded-lg border border-red-300 bg-red-50 hover:bg-red-100 text-red-700 font-medium inline-flex items-center gap-1"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" /> Xóa file đính kèm
+                  </button>
+                )}
                 <span className="text-[11px] text-slate-600 truncate">
-                  {legalDocModal.pendingFile ? `Đã chọn: ${legalDocModal.pendingFile.name}` : legalDocModal.file_name || 'Chưa chọn file'}
+                  {legalDocModal.clearAttachment
+                    ? 'Sẽ xóa file đính kèm khi lưu'
+                    : legalDocModal.pendingFile
+                      ? `File mới: ${legalDocModal.pendingFile.name}`
+                      : legalDocModal.file_name || 'Chưa chọn file'}
                 </span>
               </div>
               <input value={legalDocModal.drive_url || ''} onChange={(e) => setLegalDocModal({ ...legalDocModal, drive_url: e.target.value })} placeholder="Hoặc dán Link Google Drive thủ công..." className="sm:col-span-2 h-9 rounded border border-slate-300 px-2.5" />
+              <input value={legalDocModal.note || ''} onChange={(e) => setLegalDocModal({ ...legalDocModal, note: e.target.value })} placeholder="Ghi chú..." className="sm:col-span-2 h-9 rounded border border-slate-300 px-2.5" />
             </div>
             <div className="p-3 bg-forest-50 border-t border-forest-200 flex justify-end gap-2">
               <button type="button" onClick={() => setLegalDocModal(null)} className="h-9 px-3 rounded-lg border border-slate-300 bg-white text-xs">Hủy</button>
@@ -2097,24 +2751,77 @@ export const FacilityDetailView: React.FC<Props> = ({
             onSubmit={async (e) => {
               e.preventDefault();
               if (!photoModal.title?.trim()) return;
-              const photoId = photoModal.id || crypto.randomUUID();
-              let extraMeta: Partial<DocumentLink> = {};
-              if (photoModal.pendingFile) {
-                const folderMeta = buildFolderMetaForAttachment({
+              const isEdit = Boolean(photoModal.id);
+              const existingPhoto = photoModal.id ? await db.documents.get(photoModal.id) : undefined;
+              const photoId = existingPhoto?.id || photoModal.id || crypto.randomUUID();
+              const newFolderMeta = buildFolderMetaForAttachment({
+                managementUnit: form.management_unit,
+                facilityName: form.facility_name,
+                ownerName: form.owner_name,
+                speciesNames: facilitySpeciesNames,
+                docCategory: 'photo',
+                fallbackLabel: photoModal.title.trim(),
+                issueDate: photoModal.captured_date
+              });
+
+              let driveFolderId = existingPhoto?.drive_folder_id || photoModal.drive_folder_id;
+              let driveFolderUrl = existingPhoto?.drive_folder_url || photoModal.drive_folder_url;
+              let localRelPath = existingPhoto?.local_rel_path || photoModal.local_rel_path;
+
+              if (existingPhoto && (existingPhoto.title || '').trim() !== photoModal.title.trim()) {
+                const oldFolderMeta = buildFolderMetaForAttachment({
                   managementUnit: form.management_unit,
                   facilityName: form.facility_name,
                   ownerName: form.owner_name,
                   speciesNames: facilitySpeciesNames,
                   docCategory: 'photo',
-                  fallbackLabel: photoModal.title.trim(),
-                  issueDate: photoModal.captured_date
+                  fallbackLabel: existingPhoto.title || existingPhoto.file_name,
+                  issueDate: existingPhoto.captured_date
                 });
+                const renamed = await syncDocumentFolderRenameEverywhere({
+                  facilityFolderId: form.drive_folder_id,
+                  oldFolderMeta,
+                  newFolderMeta,
+                  existingDriveFolderId: driveFolderId,
+                  existingFileName: existingPhoto.file_name
+                });
+                if (renamed.driveFolderId) driveFolderId = renamed.driveFolderId;
+                if (renamed.driveFolderUrl) driveFolderUrl = renamed.driveFolderUrl;
+                if (renamed.newLocalRelPath) localRelPath = renamed.newLocalRelPath;
+              }
+
+              let extraMeta: Partial<DocumentLink> = {};
+              if (photoModal.clearAttachment && !photoModal.pendingFile) {
+                if (existingPhoto) {
+                  await cleanupAttachmentStorageEverywhere({
+                    oldDriveFileId: existingPhoto.drive_file_id,
+                    oldLocalRelPath: existingPhoto.local_rel_path,
+                    entityId: photoId
+                  });
+                }
+                extraMeta = {
+                  file_name: '',
+                  mime_type: '',
+                  file_size: undefined,
+                  drive_file_id: '',
+                  local_rel_path: undefined,
+                  thumbnail_data_url: undefined,
+                  preview_data_url: undefined
+                };
+              } else if (photoModal.pendingFile) {
+                if (existingPhoto) {
+                  await cleanupAttachmentStorageEverywhere({
+                    oldDriveFileId: existingPhoto.drive_file_id,
+                    oldLocalRelPath: existingPhoto.local_rel_path,
+                    entityId: photoId
+                  });
+                }
                 const queued = await queueBinaryAttachment({
                   file: photoModal.pendingFile,
                   entity_type: 'document',
                   entity_id: photoId,
                   facility_id: facility.id,
-                  folder_meta: folderMeta
+                  folder_meta: newFolderMeta
                 });
                 extraMeta = {
                   file_name: queued.fileName,
@@ -2126,24 +2833,51 @@ export const FacilityDetailView: React.FC<Props> = ({
                   preview_data_url: undefined
                 };
               }
+
+              const now = new Date().toISOString();
               await db.documents.put({
-                ...createBaseMeta({ id: photoId }),
+                ...(existingPhoto || createBaseMeta({ id: photoId })),
+                id: photoId,
                 facility_id: facility.id,
                 doc_type: 'photo',
                 title: photoModal.title.trim(),
                 captured_date: photoModal.captured_date || '',
-                file_name: extraMeta.file_name || photoModal.file_name || `${photoModal.title.trim()}.jpg`,
-                mime_type: extraMeta.mime_type || 'image/jpeg',
-                file_size: extraMeta.file_size || photoModal.file_size,
-                drive_file_id: extraMeta.drive_file_id || photoModal.drive_file_id || '',
-                drive_folder_id: photoModal.drive_folder_id,
-                drive_folder_url: photoModal.drive_folder_url,
-                local_rel_path: extraMeta.local_rel_path || photoModal.local_rel_path,
-                thumbnail_data_url: extraMeta.thumbnail_data_url || photoModal.thumbnail_data_url,
+                file_name:
+                  extraMeta.file_name !== undefined
+                    ? extraMeta.file_name
+                    : photoModal.file_name || `${photoModal.title.trim()}.jpg`,
+                mime_type:
+                  extraMeta.mime_type !== undefined ? extraMeta.mime_type : 'image/jpeg',
+                file_size: 'file_size' in extraMeta ? extraMeta.file_size : photoModal.file_size,
+                drive_file_id:
+                  extraMeta.drive_file_id !== undefined
+                    ? extraMeta.drive_file_id
+                    : photoModal.drive_file_id || '',
+                drive_folder_id: driveFolderId,
+                drive_folder_url: driveFolderUrl,
+                local_rel_path:
+                  'local_rel_path' in extraMeta ? extraMeta.local_rel_path : localRelPath,
+                thumbnail_data_url:
+                  'thumbnail_data_url' in extraMeta
+                    ? extraMeta.thumbnail_data_url
+                    : photoModal.thumbnail_data_url,
+                preview_data_url:
+                  'preview_data_url' in extraMeta
+                    ? extraMeta.preview_data_url
+                    : photoModal.preview_data_url,
                 drive_url: photoModal.drive_url || '',
                 drive_folder: 'PHOTOS',
-                note: photoModal.note || ''
+                note: photoModal.note || '',
+                updated_at: now,
+                version: (existingPhoto?.version || 0) + 1,
+                sync_status: 'pending'
               });
+              await logAudit(
+                isEdit ? 'UPDATE_PHOTO' : 'CREATE_PHOTO',
+                'documents',
+                photoId,
+                `${isEdit ? 'Cập nhật' : 'Thêm'} hình ảnh "${photoModal.title.trim()}" (${form.facility_name})`
+              );
               setPhotoModal(null);
               showToast(
                 photoModal.pendingFile
@@ -2161,20 +2895,129 @@ export const FacilityDetailView: React.FC<Props> = ({
               <input required value={photoModal.title || ''} onChange={(e) => setPhotoModal({ ...photoModal, title: e.target.value })} placeholder="Tên / Mô tả ảnh *" className="w-full h-9 rounded border border-slate-300 px-2.5" />
               <DateInputVN value={photoModal.captured_date || ''} onChange={(v) => setPhotoModal({ ...photoModal, captured_date: v })} placeholder="Ngày chụp (dd/mm/yyyy)" />
               <input value={photoModal.drive_url || ''} onChange={(e) => setPhotoModal({ ...photoModal, drive_url: e.target.value })} placeholder="Link Google Drive" className="w-full h-9 rounded border border-slate-300 px-2.5" />
-              <input
-                type="file"
-                accept="image/*"
-                onChange={(e) => {
-                  const file = e.target.files?.[0];
-                  if (!file) return;
-                  setPhotoModal((prev) => (prev ? { ...prev, file_name: file.name, pendingFile: file } : null));
-                }}
-              />
+              <div className="flex flex-wrap items-center gap-2">
+                <label className="h-8 px-3 rounded-lg bg-forest-600 text-white font-medium inline-flex items-center gap-1.5 cursor-pointer">
+                  <Upload className="w-3.5 h-3.5" /> {photoModal.file_name && !photoModal.clearAttachment ? 'Thay ảnh mới' : 'Chọn ảnh'}
+                  <input
+                    type="file"
+                    accept="image/*"
+                    className="hidden"
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      if (!file) return;
+                      setPhotoModal((prev) =>
+                        prev ? { ...prev, file_name: file.name, pendingFile: file, clearAttachment: false } : null
+                      );
+                    }}
+                  />
+                </label>
+                {(photoModal.file_name || photoModal.drive_file_id || photoModal.pendingFile) && !photoModal.clearAttachment && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!window.confirm('Xác nhận xóa ảnh đính kèm này?')) return;
+                      setPhotoModal((prev) =>
+                        prev ? { ...prev, pendingFile: undefined, clearAttachment: true } : null
+                      );
+                    }}
+                    className="h-8 px-2.5 rounded-lg border border-red-300 bg-red-50 hover:bg-red-100 text-red-700 font-medium inline-flex items-center gap-1"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" /> Xóa ảnh
+                  </button>
+                )}
+              </div>
               <input value={photoModal.note || ''} onChange={(e) => setPhotoModal({ ...photoModal, note: e.target.value })} placeholder="Ghi chú..." className="w-full h-9 rounded border border-slate-300 px-2.5" />
             </div>
             <div className="p-3 bg-forest-50 border-t border-forest-200 flex justify-end gap-2">
               <button type="button" onClick={() => setPhotoModal(null)} className="h-9 px-3 rounded-lg border border-slate-300 bg-white text-xs">Hủy</button>
               <button type="submit" className="h-9 px-4 rounded-lg bg-forest-600 text-white text-xs font-medium">Lưu hình ảnh</button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Modal Thêm / Sửa Lịch sử Giấy đăng ký kinh doanh */}
+      {editingBizRegHist && (
+        <div className="fixed inset-0 z-[65] bg-black/50 p-4 grid place-items-center" onClick={() => setEditingBizRegHist(null)}>
+          <form
+            onClick={(e) => e.stopPropagation()}
+            onSubmit={async (e) => {
+              e.preventDefault();
+              const id = editingBizRegHist.id || crypto.randomUUID();
+              const item: BusinessRegHistoryItem = {
+                id,
+                business_reg_number: (editingBizRegHist.business_reg_number || '').trim(),
+                business_reg_issue_date: editingBizRegHist.business_reg_issue_date || '',
+                issuer: (editingBizRegHist.issuer || '').trim(),
+                note: (editingBizRegHist.note || '').trim()
+              };
+              const list = form.business_reg_history || [];
+              const exists = list.some((x) => x.id === id);
+              const nextHist = exists ? list.map((x) => (x.id === id ? item : x)) : [...list, item];
+              setForm((prev) => ({ ...prev, business_reg_history: nextHist }));
+              await db.facilities.update(facility.id, {
+                business_reg_history: nextHist,
+                updated_at: new Date().toISOString(),
+                version: (facility.version || 1) + 1,
+                sync_status: 'pending'
+              });
+              await logAudit(
+                exists ? 'UPDATE_BUSINESS_REG_HISTORY' : 'ADD_BUSINESS_REG_HISTORY',
+                'facilities',
+                facility.id,
+                `${exists ? 'Cập nhật' : 'Thêm'} Lịch sử Giấy ĐKKD "${item.business_reg_number}" (${form.facility_name})`
+              );
+              setEditingBizRegHist(null);
+              showToast('Đã lưu Lịch sử Giấy đăng ký kinh doanh!');
+            }}
+            className="w-full max-w-md bg-white rounded-xl shadow-xl border border-forest-200 overflow-hidden"
+          >
+            <div className="px-4 py-3 bg-forest-100 border-b border-forest-200 flex items-center justify-between">
+              <h3 className="font-semibold text-forest-900 text-sm">
+                {editingBizRegHist.id ? 'Sửa thông tin Giấy ĐKKD cũ' : 'Thêm Lịch sử Giấy đăng ký kinh doanh'}
+              </h3>
+              <button type="button" onClick={() => setEditingBizRegHist(null)}><X className="w-5 h-5 text-slate-500" /></button>
+            </div>
+            <div className="p-4 space-y-2.5 text-xs">
+              <div>
+                <label className="block text-slate-500 mb-1">Số Giấy ĐKKD *</label>
+                <input
+                  required
+                  value={editingBizRegHist.business_reg_number || ''}
+                  onChange={(e) => setEditingBizRegHist({ ...editingBizRegHist, business_reg_number: e.target.value })}
+                  className="w-full h-9 rounded border border-slate-300 px-2.5 font-mono"
+                />
+              </div>
+              <div>
+                <label className="block text-slate-500 mb-1">Ngày cấp (dd/mm/yyyy)</label>
+                <DateInputVN
+                  value={editingBizRegHist.business_reg_issue_date || ''}
+                  onChange={(v) => setEditingBizRegHist({ ...editingBizRegHist, business_reg_issue_date: v })}
+                  className="w-full h-9 rounded border border-slate-300 px-2.5 text-xs"
+                />
+              </div>
+              <div>
+                <label className="block text-slate-500 mb-1">Cơ quan cấp</label>
+                <input
+                  value={editingBizRegHist.issuer || ''}
+                  onChange={(e) => setEditingBizRegHist({ ...editingBizRegHist, issuer: e.target.value })}
+                  placeholder="VD: Sở Kế hoạch và Đầu tư..."
+                  className="w-full h-9 rounded border border-slate-300 px-2.5"
+                />
+              </div>
+              <div>
+                <label className="block text-slate-500 mb-1">Ghi chú</label>
+                <input
+                  value={editingBizRegHist.note || ''}
+                  onChange={(e) => setEditingBizRegHist({ ...editingBizRegHist, note: e.target.value })}
+                  placeholder="VD: Cấp lần đầu / Đổi giấy lần 2..."
+                  className="w-full h-9 rounded border border-slate-300 px-2.5"
+                />
+              </div>
+            </div>
+            <div className="p-3 bg-forest-50 border-t border-forest-200 flex justify-end gap-2">
+              <button type="button" onClick={() => setEditingBizRegHist(null)} className="h-9 px-3 rounded-lg border border-slate-300 bg-white text-xs">Hủy</button>
+              <button type="submit" className="h-9 px-4 rounded-lg bg-forest-600 text-white text-xs font-medium">Lưu lịch sử ĐKKD</button>
             </div>
           </form>
         </div>
@@ -2305,14 +3148,14 @@ export const FacilityDetailView: React.FC<Props> = ({
                 </div>
               )}
 
-              {attachmentViewer.canSaveToFacility && (
+              {(attachmentViewer.canSaveToFacility || attachmentViewer.docRecord) && (
                 <div className="bg-white rounded-lg border border-forest-200 p-3 space-y-2 text-xs">
                   <div className="flex flex-wrap items-center gap-2">
                     <label className="h-8 px-3 rounded-lg bg-forest-600 text-white font-medium inline-flex items-center gap-1.5 cursor-pointer">
-                      <Upload className="w-3.5 h-3.5" /> Tải ảnh / PDF từ máy
+                      <Upload className="w-3.5 h-3.5" /> {attachmentViewer.fileName || attachmentViewer.resolvedUrl ? 'Thay ảnh / PDF mới' : 'Tải ảnh / PDF từ máy'}
                       <input
                         type="file"
-                        accept="image/*,.pdf"
+                        accept={attachmentViewer.docRecord?.doc_type === 'photo' ? 'image/*' : 'image/*,.pdf'}
                         className="hidden"
                         onChange={(e) => {
                           const f = e.target.files?.[0];
@@ -2333,11 +3176,94 @@ export const FacilityDetailView: React.FC<Props> = ({
                         }}
                       />
                     </label>
+                    {(form.attachments?.[attachmentViewer.key]?.file_name ||
+                      form.attachments?.[attachmentViewer.key]?.drive_file_id ||
+                      attachmentViewer.docRecord?.file_name ||
+                      attachmentViewer.docRecord?.drive_file_id ||
+                      attachmentViewer.resolvedUrl) && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          if (!window.confirm(`Xác nhận xóa ảnh / tệp đính kèm hiện tại của "${attachmentViewer.title}"?`)) return;
+                          if (attachmentViewer.docRecord) {
+                            const docRec = attachmentViewer.docRecord;
+                            await cleanupAttachmentStorageEverywhere({
+                              oldDriveFileId: docRec.drive_file_id,
+                              oldLocalRelPath: docRec.local_rel_path,
+                              entityId: docRec.id
+                            });
+                            await db.documents.update(docRec.id, {
+                              file_name: '',
+                              drive_file_id: '',
+                              drive_url: '',
+                              local_rel_path: undefined,
+                              thumbnail_data_url: undefined,
+                              preview_data_url: undefined,
+                              updated_at: new Date().toISOString(),
+                              version: (docRec.version || 0) + 1,
+                              sync_status: 'pending'
+                            });
+                            await logAudit(
+                              'DELETE_DOCUMENT_ATTACHMENT',
+                              'documents',
+                              docRec.id,
+                              `Xóa tệp đính kèm "${attachmentViewer.title}" (${form.facility_name})`
+                            );
+                          } else {
+                            const existing = form.attachments?.[attachmentViewer.key];
+                            if (existing) {
+                              await cleanupAttachmentStorageEverywhere({
+                                oldDriveFileId: existing.drive_file_id,
+                                oldLocalRelPath: existing.local_rel_path,
+                                entityId: facility.id,
+                                attachmentKey: attachmentViewer.key
+                              });
+                            }
+                            const nextAttachments = { ...(form.attachments || {}) };
+                            delete nextAttachments[attachmentViewer.key];
+                            setForm((prev) => ({ ...prev, attachments: nextAttachments }));
+                            await db.facilities.update(facility.id, {
+                              attachments: nextAttachments,
+                              updated_at: new Date().toISOString(),
+                              version: (facility.version || 1) + 1,
+                              sync_status: 'pending'
+                            });
+                            await logAudit(
+                              'DELETE_DOCUMENT_ATTACHMENT',
+                              'facilities',
+                              facility.id,
+                              `Xóa tệp đính kèm "${attachmentViewer.title}" (${form.facility_name})`
+                            );
+                          }
+                          setAttachmentViewer((prev) =>
+                            prev
+                              ? {
+                                  ...prev,
+                                  fileName: '',
+                                  driveUrl: '',
+                                  driveFileId: undefined,
+                                  localRelPath: undefined,
+                                  previewDataUrl: undefined,
+                                  thumbnailDataUrl: undefined,
+                                  resolvedUrl: null,
+                                  resolvedPageUrls: undefined,
+                                  resolvedSource: undefined,
+                                  pendingFile: undefined
+                                }
+                              : null
+                          );
+                          showToast(`Đã xóa tệp đính kèm của "${attachmentViewer.title}"!`);
+                        }}
+                        className="h-8 px-2.5 rounded-lg border border-red-300 bg-red-50 hover:bg-red-100 text-red-700 font-medium inline-flex items-center gap-1"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" /> Xóa ảnh / PDF
+                      </button>
+                    )}
                     <input
                       value={attachmentViewer.driveUrl}
                       onChange={(e) => setAttachmentViewer({ ...attachmentViewer, driveUrl: e.target.value })}
                       placeholder="Hoặc dán đường dẫn Google Drive..."
-                      className="flex-1 h-8 rounded border border-slate-300 px-2"
+                      className="flex-1 min-w-[180px] h-8 rounded border border-slate-300 px-2"
                     />
                   </div>
                 </div>
@@ -2354,14 +3280,7 @@ export const FacilityDetailView: React.FC<Props> = ({
                     return;
                   }
                   const token = getSessionDriveToken();
-                  const folderMeta = buildFolderMetaForAttachment({
-                    managementUnit: form.management_unit,
-                    facilityName: form.facility_name,
-                    ownerName: form.owner_name,
-                    speciesNames: facilitySpeciesNames,
-                    docCategory: attachmentViewer.key,
-                    fallbackLabel: attachmentViewer.title
-                  });
+                  const folderMeta = getFolderMetaForAttachmentKey(attachmentViewer.key, attachmentViewer.title);
                   const relDir = `QL_DVHD/HoSo/${folderMeta.management_unit}/${folderMeta.facility_folder}/${folderMeta.doc_category_folder}/${folderMeta.doc_item_folder}`;
                   if (isWindowsDesktop()) {
                     const win = await getSavedWindowsMirrorHandle();
@@ -2423,9 +3342,63 @@ export const FacilityDetailView: React.FC<Props> = ({
               >
                 <ExternalLink className="w-4 h-4" /> Mở thư mục Drive
               </button>
-              {attachmentViewer.canSaveToFacility && (
+              {(attachmentViewer.canSaveToFacility || attachmentViewer.docRecord) && (
                 <button
                   onClick={async () => {
+                    if (attachmentViewer.docRecord) {
+                      const docRec = attachmentViewer.docRecord;
+                      let patch: Partial<DocumentLink> = {
+                        file_name: attachmentViewer.fileName || docRec.file_name || attachmentViewer.title,
+                        drive_url: attachmentViewer.driveUrl || docRec.drive_url || '',
+                        updated_at: new Date().toISOString(),
+                        version: (docRec.version || 0) + 1,
+                        sync_status: 'pending'
+                      };
+                      if (attachmentViewer.pendingFile) {
+                        await cleanupAttachmentStorageEverywhere({
+                          oldDriveFileId: docRec.drive_file_id,
+                          oldLocalRelPath: docRec.local_rel_path,
+                          entityId: docRec.id
+                        });
+                        const folderMeta = buildFolderMetaForAttachment({
+                          managementUnit: form.management_unit,
+                          facilityName: form.facility_name,
+                          ownerName: form.owner_name,
+                          speciesNames: facilitySpeciesNames,
+                          docCategory: docRec.doc_type === 'photo' ? 'facility_photos' : (docRec.doc_category || 'Giấy tờ pháp lý'),
+                          docNumber: docRec.doc_number || docRec.title,
+                          issueDate: docRec.issue_date || docRec.captured_date,
+                          fallbackLabel: attachmentViewer.title
+                        });
+                        const queued = await queueBinaryAttachment({
+                          file: attachmentViewer.pendingFile,
+                          entity_type: 'document',
+                          entity_id: docRec.id,
+                          facility_id: facility.id,
+                          folder_meta: folderMeta
+                        });
+                        patch = {
+                          ...patch,
+                          file_name: queued.fileName,
+                          mime_type: queued.mimeType,
+                          file_size: queued.fileSize,
+                          drive_file_id: `pending:${queued.pendingId}`,
+                          local_rel_path: queued.localRelPath,
+                          thumbnail_data_url: queued.thumbnailDataUrl,
+                          preview_data_url: undefined
+                        };
+                      }
+                      await db.documents.update(docRec.id, patch);
+                      await logAudit(
+                        'UPDATE_DOCUMENT_ATTACHMENT',
+                        'documents',
+                        docRec.id,
+                        `Thay tệp đính kèm "${attachmentViewer.title}": ${patch.file_name} (${form.facility_name})`
+                      );
+                      setAttachmentViewer(null);
+                      showToast(`Đã cập nhật tệp đính kèm mới cho "${attachmentViewer.title}"!`);
+                      return;
+                    }
                     const existing = form.attachments?.[attachmentViewer.key];
                     let nextAtt = {
                       ...(existing || {}),
@@ -2434,14 +3407,15 @@ export const FacilityDetailView: React.FC<Props> = ({
                       drive_folder_url: attachmentViewer.driveFolderUrl || existing?.drive_folder_url
                     };
                     if (attachmentViewer.pendingFile) {
-                      const folderMeta = buildFolderMetaForAttachment({
-                        managementUnit: form.management_unit,
-                        facilityName: form.facility_name,
-                        ownerName: form.owner_name,
-                        speciesNames: facilitySpeciesNames,
-                        docCategory: attachmentViewer.key,
-                        fallbackLabel: attachmentViewer.title
-                      });
+                      if (existing) {
+                        await cleanupAttachmentStorageEverywhere({
+                          oldDriveFileId: existing.drive_file_id,
+                          oldLocalRelPath: existing.local_rel_path,
+                          entityId: facility.id,
+                          attachmentKey: attachmentViewer.key
+                        });
+                      }
+                      const folderMeta = getFolderMetaForAttachmentKey(attachmentViewer.key, attachmentViewer.title);
                       const queued = await queueBinaryAttachment({
                         file: attachmentViewer.pendingFile,
                         entity_type: 'facility_attachment',
@@ -2472,6 +3446,12 @@ export const FacilityDetailView: React.FC<Props> = ({
                       version: (facility.version || 1) + 1,
                       sync_status: 'pending'
                     });
+                    await logAudit(
+                      'UPDATE_DOCUMENT_ATTACHMENT',
+                      'facilities',
+                      facility.id,
+                      `Cập nhật tệp đính kèm "${attachmentViewer.title}": ${nextAtt.file_name} (${form.facility_name})`
+                    );
                     setAttachmentViewer(null);
                     showToast(
                       attachmentViewer.pendingFile

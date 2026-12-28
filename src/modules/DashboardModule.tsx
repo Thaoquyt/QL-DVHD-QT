@@ -29,6 +29,7 @@ import {
 import { db } from '../db/database';
 import { hasActiveCitesCode, hasActiveFacilityCode, isCodeRevokedStatus } from '../utils/formatters';
 import { useCoreData } from '../hooks/useCoreData';
+import { isSpeciesPriorityForDoc } from '../engines/legalUpdateEngine';
 import type { ModuleId } from '../types/navigation';
 
 interface Props {
@@ -117,6 +118,14 @@ export const DashboardModule: React.FC<Props> = ({ onNavigate, onLoadSample, loa
     if (!data) return null;
     const spMap = new Map(data.species.map((s) => [s.id, s]));
     const purposeNameMap = new Map(data.purposes.map((p) => [p.code.toUpperCase(), `${p.code} - ${p.name}`]));
+    const activeVnDocCode = core?.activeVnDocCode || '85/2025/TT-BNNMT';
+
+    const matchesVnGroupFilter = (sp: { vn_classification?: string; vn_priority?: boolean } | undefined) => {
+      if (!vnFilter) return true;
+      if (!sp) return false;
+      if (vnFilter === 'Ưu tiên bảo vệ') return isSpeciesPriorityForDoc(sp, activeVnDocCode);
+      return sp.vn_classification === vnFilter;
+    };
 
     const filteredFacilities = data.facilities.filter((f) => {
       if (unitFilter && f.management_unit !== unitFilter) return false;
@@ -128,7 +137,7 @@ export const DashboardModule: React.FC<Props> = ({ onNavigate, onLoadSample, loa
         const matchesLegal = facSp.some((fs) => {
           const sp = spMap.get(fs.species_id);
           if (!sp) return false;
-          if (vnFilter && sp.vn_classification !== vnFilter) return false;
+          if (!matchesVnGroupFilter(sp)) return false;
           if (citesFilter && (sp.cites_appendix || 'Không') !== citesFilter) return false;
           return true;
         });
@@ -141,14 +150,14 @@ export const DashboardModule: React.FC<Props> = ({ onNavigate, onLoadSample, loa
     const filteredFs = data.facilitySpecies.filter((fs) => {
       if (!facIds.has(fs.facility_id)) return false;
       const sp = spMap.get(fs.species_id);
-      if (vnFilter && sp?.vn_classification !== vnFilter) return false;
+      if (!matchesVnGroupFilter(sp)) return false;
       if (citesFilter && (sp?.cites_appendix || 'Không') !== citesFilter) return false;
       return true;
     });
     const filteredInv = data.inventories.filter((inv) => {
       if (!facIds.has(inv.facility_id)) return false;
       const sp = spMap.get(inv.species_id);
-      if (vnFilter && sp?.vn_classification !== vnFilter) return false;
+      if (!matchesVnGroupFilter(sp)) return false;
       if (citesFilter && (sp?.cites_appendix || 'Không') !== citesFilter) return false;
       return true;
     });
@@ -156,7 +165,7 @@ export const DashboardModule: React.FC<Props> = ({ onNavigate, onLoadSample, loa
     const filteredTx = data.transactions.filter((tx) => {
       if (!facIds.has(tx.facility_id)) return false;
       const sp = spMap.get(tx.species_id);
-      if (vnFilter && sp?.vn_classification !== vnFilter) return false;
+      if (!matchesVnGroupFilter(sp)) return false;
       if (citesFilter && (sp?.cites_appendix || 'Không') !== citesFilter) return false;
       return true;
     });

@@ -28,6 +28,7 @@ import {
 import {
   clearOfflinePreviewCache,
   disconnectWindowsMirrorDirectory,
+  emptySoftDeleteTrashEverywhere,
   getOfflinePreviewCacheStats,
   getSavedWindowsMirrorHandle,
   getWindowsMirrorSyncStatus,
@@ -188,7 +189,7 @@ export const SyncBackupModule: React.FC<Props> = ({
       ...createBaseMeta({ id: 'branding', created_at: cur?.created_at, version: (cur?.version || 0) + 1 }),
       key: 'branding',
       app_name: cleanName,
-      app_subtitle: cur?.app_subtitle || 'Offline-first · Kiểm lâm Việt Nam',
+      app_subtitle: cur?.app_subtitle || 'Kiểm lâm Việt Nam',
       logo_base64: cur?.logo_base64 ?? null
     });
     showToast(`Đã cập nhật tên phần mềm thành "${cleanName}"`);
@@ -207,7 +208,7 @@ export const SyncBackupModule: React.FC<Props> = ({
           ...createBaseMeta({ id: 'branding', created_at: cur?.created_at, version: (cur?.version || 0) + 1 }),
           key: 'branding',
           app_name: cur?.app_name || 'Quản lý cơ sở nuôi động vật hoang dã',
-          app_subtitle: cur?.app_subtitle || 'Offline-first · Kiểm lâm Việt Nam',
+          app_subtitle: cur?.app_subtitle || 'Kiểm lâm Việt Nam',
           logo_base64: b64
         });
         showToast('Đã nén nhỏ và cập nhật Logo phần mềm vào IndexedDB!');
@@ -224,7 +225,7 @@ export const SyncBackupModule: React.FC<Props> = ({
       ...createBaseMeta({ id: 'branding', created_at: cur?.created_at, version: (cur?.version || 0) + 1 }),
       key: 'branding',
       app_name: cur?.app_name || 'Quản lý cơ sở nuôi động vật hoang dã',
-      app_subtitle: cur?.app_subtitle || 'Offline-first · Kiểm lâm Việt Nam',
+      app_subtitle: cur?.app_subtitle || 'Kiểm lâm Việt Nam',
       logo_base64: null
     });
     showToast('Đã khôi phục logo mặc định!');
@@ -1497,9 +1498,39 @@ export const SyncBackupModule: React.FC<Props> = ({
           </div>
 
           {/* Trash Recovery (AC17 Soft Delete) */}
+          {(() => {
+            const trashFacCount = data?.deletedFacilities.length || 0;
+            const trashSpCount = data?.deletedSpecies.length || 0;
+            const trashTotalCount = trashFacCount + trashSpCount;
+            return (
           <div className="pt-3 border-t border-forest-100 space-y-2">
-            <div className="text-xs font-semibold text-forest-900 flex items-center gap-1.5">
-              <Trash2 className="w-4 h-4 text-slate-500" /> Thùng rác xóa mềm ({(data?.deletedFacilities.length || 0) + (data?.deletedSpecies.length || 0)} bản ghi)
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs font-semibold text-forest-900 flex items-center gap-1.5">
+                <Trash2 className="w-4 h-4 text-slate-500" /> Thùng rác xóa mềm ({trashTotalCount} bản ghi)
+              </div>
+              {trashTotalCount > 0 && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const ok = window.confirm(
+                      `XÓA VĨNH VIỄN TẤT CẢ ${trashTotalCount} mục trong Thùng rác (${trashFacCount} cơ sở nuôi, ${trashSpCount} loài)?\n\n⚠️ Cảnh báo: Hành động này KHÔNG THỂ HOÀN TÁC! Toàn bộ bản ghi trong IndexedDB, thư mục tương ứng trên Google Drive (nếu đang kết nối) và trên ổ cứng Windows (nếu đang cấp quyền) sẽ bị xóa vĩnh viễn.`
+                    );
+                    if (!ok) return;
+                    const res = await emptySoftDeleteTrashEverywhere(accessToken.trim() || undefined);
+                    await runDataAudit();
+                    showToast(
+                      `Đã xóa vĩnh viễn toàn bộ thùng rác (${res.deletedFacilitiesCount} cơ sở, ${res.deletedSpeciesCount} loài)${
+                        res.driveTrashedCount > 0 ? ` · Dọn ${res.driveTrashedCount} thư mục Drive` : ''
+                      }${res.windowsDeletedCount > 0 ? ` · Dọn ${res.windowsDeletedCount} thư mục Windows` : ''}${
+                        res.syncedDrive ? ' · Đã đồng bộ Google Drive!' : '!'
+                      }`
+                    );
+                  }}
+                  className="h-7 px-2.5 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-semibold inline-flex items-center gap-1 shadow-sm"
+                >
+                  <Trash2 className="w-3.5 h-3.5" /> Xóa tất cả ({trashTotalCount})
+                </button>
+              )}
             </div>
             <div className="max-h-36 overflow-auto divide-y divide-forest-100 text-xs">
               {data?.deletedFacilities.map((f) => (
@@ -1583,6 +1614,8 @@ export const SyncBackupModule: React.FC<Props> = ({
               )}
             </div>
           </div>
+            );
+          })()}
         </div>
       </div>
       {/* Safe 2-step Full Wipe Modal (Requires Full Backup First) */}

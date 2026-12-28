@@ -38,6 +38,7 @@ import {
   buildStyledWorksheet,
   writeStyledWorkbook
 } from '../utils/excelStyleHelper';
+import { buildMatchingUnderline } from '../utils/excelCanvasMeasure';
 import {
   formatDateVN,
   formatDateForFilename,
@@ -54,7 +55,10 @@ import {
   type PeriodicDraftHeaderFooter,
   type SignerRole
 } from '../engines/reportDataEngine';
+import { isSpeciesPriorityForDoc } from '../engines/legalUpdateEngine';
+import { useCoreData } from '../hooks/useCoreData';
 import { Mau40PreviewEditor } from './Mau40PreviewEditor';
+import { Mau41PreviewEditor } from './Mau41PreviewEditor';
 
 const vfsSource = (pdfFonts as any)?.pdfMake?.vfs || (pdfFonts as any)?.vfs || pdfFonts;
 if (vfsSource) {
@@ -291,6 +295,9 @@ export const ReportsModule: React.FC<Props> = ({ onOpenFacility, showToast }) =>
     return { depth, grid, excelMerges, htmlRows };
   }, [activeColumns]);
 
+  const core = useCoreData();
+  const activeVnDocCode = core?.activeVnDocCode || '85/2025/TT-BNNMT';
+
   const activeLayoutMode = activeTemplate?.layout_mode || 'horizontal_hierarchy';
 
   // Build Report Table supporting BOTH per-template layouts, live core data (including Mục đích nuôi),
@@ -359,8 +366,8 @@ export const ReportsModule: React.FC<Props> = ({ onOpenFacility, showToast }) =>
           species_vietnamese_name: sp?.vietnamese_name || '',
           species_scientific_name: sp?.scientific_name || '',
           vn_classification: sp?.vn_classification || '',
-          vn_priority: sp?.vn_priority || sp?.vn_classification === 'Ưu tiên bảo vệ' ? 'Có' : 'Không',
-          vn_priority_label: sp?.vn_priority || sp?.vn_classification === 'Ưu tiên bảo vệ' ? 'Có' : 'Không',
+          vn_priority: isSpeciesPriorityForDoc(sp, activeVnDocCode) ? 'Có' : 'Không',
+          vn_priority_label: isSpeciesPriorityForDoc(sp, activeVnDocCode) ? 'Có' : 'Không',
           cites_appendix: sp?.cites_appendix || '',
           cites_classification: sp?.cites_appendix || '',
           breeding_purpose: livePurposeName,
@@ -435,7 +442,7 @@ export const ReportsModule: React.FC<Props> = ({ onOpenFacility, showToast }) =>
     }
 
     return { hierarchicalRows: rows, skippedFacilities: skipped };
-  }, [data, unitFilter, activeColumns, activeLayoutMode]);
+  }, [data, unitFilter, activeColumns, activeLayoutMode, activeVnDocCode]);
 
   const getCellVal = (rowId: string, colIdx: number, fallback: string): string => {
     const key = `${rowId}:${colIdx}`;
@@ -1042,7 +1049,7 @@ export const ReportsModule: React.FC<Props> = ({ onOpenFacility, showToast }) =>
         }),
         new Paragraph({
           alignment: AlignmentType.CENTER,
-          children: [new TextRun({ text: '-------------------', size: 18 })]
+          children: [new TextRun({ text: '──────────', size: 18, color: '000000' })]
         })
       );
       if (periodicDraft.doc_number.trim()) {
@@ -1317,7 +1324,7 @@ export const ReportsModule: React.FC<Props> = ({ onOpenFacility, showToast }) =>
             stack: [
               { text: periodicDraft.governing_agency, fontSize: 8.5 },
               { text: periodicDraft.unit_name, bold: true, fontSize: 9 },
-              { text: '-------------------', fontSize: 8 },
+              { text: '──────────', fontSize: 8, color: '#000000' },
               ...(periodicDraft.doc_number.trim() ? [{ text: periodicDraft.doc_number.trim(), fontSize: 8 }] : [])
             ]
           },
@@ -1327,7 +1334,14 @@ export const ReportsModule: React.FC<Props> = ({ onOpenFacility, showToast }) =>
             stack: [
               { text: 'CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM', bold: true, fontSize: 8.5 },
               { text: 'Độc lập - Tự do - Hạnh phúc', bold: true, fontSize: 8.5 },
-              { text: '---------------', fontSize: 8 },
+              {
+                text: buildMatchingUnderline('Độc lập - Tự do - Hạnh phúc', {
+                  fontName: 'Times New Roman',
+                  fontSizePt: 8.5,
+                  bold: true
+                }),
+                fontSize: 8.5
+              },
               { text: periodicDraft.date_line, italics: true, fontSize: 8.5, margin: [0, 2, 0, 0] }
             ]
           }
@@ -1428,6 +1442,7 @@ export const ReportsModule: React.FC<Props> = ({ onOpenFacility, showToast }) =>
   if (!data) return <div className="p-6 text-sm text-slate-500">Đang tải phân hệ báo cáo định kỳ...</div>;
 
   const isMau40Active = selectedTemplateId === 'mau-40';
+  const isMau41Active = selectedTemplateId === 'mau-41';
 
   return (
     <div className="space-y-4">
@@ -1496,9 +1511,37 @@ export const ReportsModule: React.FC<Props> = ({ onOpenFacility, showToast }) =>
           </p>
         </div>
 
+        {/* Featured Card: Báo cáo Mẫu số 41 */}
+        <div
+          onClick={() => setSelectedTemplateId('mau-41')}
+          className={`rounded-xl border p-3.5 space-y-2 cursor-pointer transition ${
+            isMau41Active
+              ? 'bg-emerald-50 border-emerald-600 ring-1 ring-emerald-500 shadow-sm'
+              : 'bg-white border-emerald-200 hover:border-emerald-400'
+          }`}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] font-mono font-bold text-emerald-800 bg-emerald-100 px-2 py-0.5 rounded">
+              MẪU SỐ 41 · TT 65/2026/TT-BNNMT
+            </span>
+            <span className="text-[10px] font-semibold text-emerald-700 bg-white border border-emerald-200 px-1.5 py-0.5 rounded">
+              Excel &amp; Word
+            </span>
+          </div>
+          <div className="font-semibold text-sm text-emerald-950 leading-snug">
+            Báo cáo Mẫu số 41 — Báo cáo hoạt động của từng Cơ sở nuôi, trồng
+          </div>
+          <div className="text-xs text-emerald-700 flex items-center gap-1 font-medium">
+            <CalendarClock className="w-3.5 h-3.5 shrink-0" /> Lập theo Đơn vị quản lý hoặc từng Cơ sở
+          </div>
+          <p className="text-xs text-slate-600 line-clamp-2">
+            Tự điền thông tin chủ cơ sở, hình thức nuôi, bảng động vật (công thức động), thực vật &amp; tự cập nhật Nơi nhận.
+          </p>
+        </div>
+
         {/* All Periodic Templates */}
         {data.templates.map((t) => {
-          const isSelected = !isMau40Active && activeTemplate?.id === t.id;
+          const isSelected = !isMau40Active && !isMau41Active && activeTemplate?.id === t.id;
           return (
             <div
               key={t.id}
@@ -1543,9 +1586,16 @@ export const ReportsModule: React.FC<Props> = ({ onOpenFacility, showToast }) =>
         })}
       </div>
 
-      {/* MODE 1: Báo cáo Mẫu số 40 Full WYSIWYG Preview & Editor */}
+      {/* MODE 1: Báo cáo Mẫu số 40 / Mẫu số 41 Full WYSIWYG Preview & Editor */}
       {isMau40Active ? (
         <Mau40PreviewEditor units={data.units} showToast={showToast} />
+      ) : isMau41Active ? (
+        <Mau41PreviewEditor
+          units={data.units}
+          facilities={data.facilities}
+          showToast={showToast}
+          onOpenFacility={onOpenFacility}
+        />
       ) : (
         <>
           {/* MODE 2: Periodic Report Filter & Export Bar */}
@@ -1617,8 +1667,8 @@ export const ReportsModule: React.FC<Props> = ({ onOpenFacility, showToast }) =>
                   onChange={(e) => handlePeriodicSignerRoleChange(e.target.value as SignerRole)}
                   className="w-full h-9 rounded-lg border border-forest-300 bg-white px-2.5"
                 >
-                  <option value="head">Hạt trưởng (không có KT.)</option>
-                  <option value="deputy">Phó Hạt trưởng (KT. HẠT TRƯỞNG)</option>
+                  <option value="head">Hạt trưởng</option>
+                  <option value="deputy">Phó Hạt trưởng</option>
                 </select>
               </div>
             </div>
@@ -1707,7 +1757,7 @@ export const ReportsModule: React.FC<Props> = ({ onOpenFacility, showToast }) =>
                         onChange={(e) => setPeriodicDraft({ ...periodicDraft, unit_name: e.target.value })}
                         className="w-full text-center text-xs font-bold uppercase text-slate-950 bg-transparent border border-transparent hover:border-forest-200 focus:border-forest-400 focus:bg-white rounded px-2 py-0.5 outline-none"
                       />
-                      <div className="text-xs text-slate-700 select-none">-------------------</div>
+                      <div className="w-36 mx-auto border-b border-black pt-0.5" />
                       <input
                         value={periodicDraft.doc_number}
                         onChange={(e) => setPeriodicDraft({ ...periodicDraft, doc_number: e.target.value })}
@@ -1717,8 +1767,11 @@ export const ReportsModule: React.FC<Props> = ({ onOpenFacility, showToast }) =>
                     </div>
                     <div className="text-center space-y-1">
                       <div className="text-xs font-bold text-slate-900">CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM</div>
-                      <div className="text-xs font-bold text-slate-900">Độc lập - Tự do - Hạnh phúc</div>
-                      <div className="text-xs text-slate-700 select-none">---------------</div>
+                      <div>
+                        <span className="inline-block text-xs font-bold text-slate-900 border-b border-black pb-0.5">
+                          Độc lập - Tự do - Hạnh phúc
+                        </span>
+                      </div>
                       <input
                         value={periodicDraft.date_line}
                         onChange={(e) => setPeriodicDraft({ ...periodicDraft, date_line: e.target.value })}
@@ -1865,7 +1918,10 @@ export const ReportsModule: React.FC<Props> = ({ onOpenFacility, showToast }) =>
                         <td className="border border-forest-200 p-1 text-center align-middle">
                           <button
                             type="button"
-                            onClick={() => deletePreviewRow(row.rowId)}
+                            onClick={() => {
+                              if (!window.confirm('Xác nhận bỏ dòng này khỏi bản báo cáo (không ảnh hưởng dữ liệu gốc)?')) return;
+                              deletePreviewRow(row.rowId);
+                            }}
                             className="text-red-500 hover:text-red-700 p-0.5"
                             title="Bỏ dòng này khỏi bản báo cáo (không xóa dữ liệu gốc)"
                           >

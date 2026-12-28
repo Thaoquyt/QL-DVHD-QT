@@ -17,13 +17,17 @@ import {
   GripVertical,
   Check
 } from 'lucide-react';
-import { MapContainer, TileLayer, Marker, Popup } from 'react-leaflet';
+import { MapContainer, TileLayer, Marker, Popup, useMap } from 'react-leaflet';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import { db, createBaseMeta, logAudit, type Facility, type Species } from '../db/database';
 import { runDataAudit } from '../db/seed';
 import { exportFacilitiesKML, exportStandaloneOfflineMapHTML } from '../utils/mapExport';
-import { buildStyledWorksheet, writeStyledWorkbook } from '../utils/excelStyleHelper';
+import {
+  buildStyledWorksheet,
+  writeStyledWorkbook,
+  type ExcelColumnDropdown
+} from '../utils/excelStyleHelper';
 import {
   formatDateVN,
   formatDateForFilename,
@@ -33,6 +37,7 @@ import {
 } from '../utils/formatters';
 import { SmartAutocomplete } from '../components/AutocompleteInput';
 import { StatusBadge } from '../types/navigation';
+import { isSpeciesPriorityForDoc, usesSeparatePriorityField } from '../engines/legalUpdateEngine';
 import { FacilityDetailView } from './FacilityDetailView';
 
 interface ColumnDef {
@@ -44,6 +49,26 @@ interface ColumnDef {
   regKey?: string;
 }
 
+const FitBoundsToMarkers: React.FC<{ points: Array<[number, number]> }> = ({ points }) => {
+  const map = useMap();
+  const pointsKey = points.map((p) => `${p[0].toFixed(5)},${p[1].toFixed(5)}`).join('|');
+  useEffect(() => {
+    if (!points.length) return;
+    const timer = window.setTimeout(() => {
+      map.invalidateSize();
+      if (points.length === 1) {
+        map.setView(points[0], 14, { animate: false });
+      } else {
+        const bounds = L.latLngBounds(points);
+        map.fitBounds(bounds, { padding: [40, 40], maxZoom: 15, animate: false });
+      }
+    }, 80);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [map, pointsKey]);
+  return null;
+};
+
 const BASE_COLS: ColumnDef[] = [
   { k: 'facility_name', g: [], l: 'Tên cơ sở', scope: 'facility', regKey: 'facility_name' },
   { k: 'facility_code', g: ['Mã số nuôi trồng'], l: 'Mã số', scope: 'facility', regKey: 'breeding_code_number' },
@@ -51,19 +76,22 @@ const BASE_COLS: ColumnDef[] = [
   { k: 'code_status_label', g: ['Mã số nuôi trồng'], l: 'Tình trạng', scope: 'facility', regKey: 'breeding_code_status' },
   { k: 'cites_code', g: ['Mã CITES BTĐDSH'], l: 'Mã CITES', scope: 'facility', regKey: 'cites_code_number' },
   { k: 'cites_code_status', g: ['Mã CITES BTĐDSH'], l: 'Tình trạng', scope: 'facility', regKey: 'cites_code_status' },
+  { k: 'cites_secretariat_code', g: ['Mã số Ban Thư ký CITES (Phụ lục I XK)'], l: 'Mã số Ban Thư ký CITES', scope: 'facility', regKey: 'cites_secretariat_code' },
   { k: 'owner_name', g: ['Chủ sở hữu'], l: 'Họ tên', scope: 'facility', regKey: 'owner_name' },
-  { k: 'owner_cccd', g: ['Chủ sở hữu', 'Định danh'], l: 'CCCD', scope: 'facility', regKey: 'owner_id_number' },
-  { k: 'owner_cccd_issue_date', g: ['Chủ sở hữu', 'Định danh'], l: 'Ngày cấp CCCD', scope: 'facility', isDate: true },
-  { k: 'owner_phone', g: ['Chủ sở hữu', 'Định danh'], l: 'Điện thoại', scope: 'facility', regKey: 'owner_phone' },
-  { k: 'business_reg_number', g: ['Giấy ĐKKD'], l: 'Số ĐKKD', scope: 'facility' },
-  { k: 'owner_tax_code', g: ['Mã số thuế'], l: 'Số MST', scope: 'facility', regKey: 'tax_code_number' },
+  { k: 'owner_cccd', g: ['Chủ sở hữu', 'Định danh/CCCD'], l: 'Số', scope: 'facility', regKey: 'owner_id_number' },
+  { k: 'owner_cccd_issue_date', g: ['Chủ sở hữu', 'Định danh/CCCD'], l: 'Ngày cấp', scope: 'facility', isDate: true, regKey: 'owner_id_issue_date' },
+  { k: 'owner_phone', g: ['Chủ sở hữu'], l: 'Điện thoại', scope: 'facility', regKey: 'owner_phone' },
+  { k: 'business_reg_number', g: ['Giấy ĐKKD'], l: 'Số ĐKKD', scope: 'facility', regKey: 'business_reg_number' },
+  { k: 'business_reg_issue_date', g: ['Giấy ĐKKD'], l: 'Ngày cấp', scope: 'facility', isDate: true, regKey: 'business_reg_issue_date' },
+  { k: 'owner_tax_code', g: ['Mã số doanh nghiệp/Mã số thuế'], l: 'Số MSDN/MST', scope: 'facility', regKey: 'tax_code_number' },
   { k: 'manager_name', g: ['Người quản lý'], l: 'Họ tên', scope: 'facility', regKey: 'manager_name' },
   { k: 'management_unit', g: ['Địa bàn & Quản lý'], l: 'Đơn vị quản lý', scope: 'facility', regKey: 'management_unit' },
   { k: 'village', g: ['Địa bàn & Quản lý', 'Hành chính'], l: 'Thôn/TDP', scope: 'facility', regKey: 'facility_village' },
   { k: 'commune', g: ['Địa bàn & Quản lý', 'Hành chính'], l: 'Xã/Phường', scope: 'facility', regKey: 'facility_commune' },
   // Species-level columns (1 row per species, facility columns merge vertically via rowSpan)
-  { k: 'species_vietnamese_name', g: ['Loài nuôi'], l: 'Tên Việt Nam', scope: 'species', regKey: 'species_vietnamese_name' },
-  { k: 'species_scientific_name', g: ['Loài nuôi'], l: 'Tên khoa học', scope: 'species', regKey: 'species_scientific_name' },
+  { k: 'species_vietnamese_name', g: ['Tên loài'], l: 'Tên Việt Nam', scope: 'species', regKey: 'species_vietnamese_name' },
+  { k: 'species_scientific_name', g: ['Tên loài'], l: 'Tên khoa học', scope: 'species', regKey: 'species_scientific_name' },
+  { k: 'species_farming_form', g: ['Tên loài'], l: 'Hình thức nuôi', scope: 'species' },
   { k: 'vn_classification', g: ['Phân loại'], l: 'Việt Nam', scope: 'species', regKey: 'vn_classification' },
   { k: 'vn_priority_label', g: ['Phân loại'], l: 'Ưu tiên bảo vệ', scope: 'species', regKey: 'vn_priority' },
   { k: 'cites_appendix', g: ['Phân loại'], l: 'CITES', scope: 'species', regKey: 'cites_classification' },
@@ -92,11 +120,11 @@ const DEFAULT_TEMPLATES: SavedTemplate[] = [
   { name: 'Đầy đủ', cols: BASE_COLS.map((c) => c.k) },
   {
     name: 'Pháp lý & mã số',
-    cols: ['facility_name', 'facility_code', 'code_issue_date', 'code_status_label', 'cites_code', 'owner_name', 'owner_cccd', 'business_reg_number', 'owner_tax_code']
+    cols: ['facility_name', 'facility_code', 'code_issue_date', 'code_status_label', 'cites_code', 'owner_name', 'owner_cccd', 'owner_cccd_issue_date', 'business_reg_number', 'business_reg_issue_date', 'owner_tax_code']
   },
   {
     name: 'Địa bàn & Loài nuôi',
-    cols: ['facility_name', 'management_unit', 'village', 'commune', 'species_vietnamese_name', 'species_scientific_name', 'bm_duc', 'bm_cai', 'k_duc', 'k_cai', 'k_cxd', 'species_total']
+    cols: ['facility_name', 'management_unit', 'village', 'commune', 'species_vietnamese_name', 'species_scientific_name', 'species_farming_form', 'bm_duc', 'bm_cai', 'k_duc', 'k_cai', 'k_cxd', 'species_total']
   },
   {
     name: 'Theo dõi vi phạm',
@@ -109,7 +137,18 @@ function loadSavedTemplates(): SavedTemplate[] {
     const raw = localStorage.getItem('wf_col_templates_v2');
     if (raw) {
       const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed) && parsed.length === 5) return parsed;
+      if (Array.isArray(parsed) && parsed.length === 5) {
+        return parsed.map((t: SavedTemplate, idx: number) => {
+          const cols = (t.cols || []).map((k) => (k === 'farming_forms_label' ? 'species_farming_form' : k));
+          // Ensure "Đầy đủ" (index 1) includes business_reg_issue_date right after business_reg_number
+          if (idx === 1 && !cols.includes('business_reg_issue_date')) {
+            const brIdx = cols.indexOf('business_reg_number');
+            if (brIdx >= 0) cols.splice(brIdx + 1, 0, 'business_reg_issue_date');
+            else cols.push('business_reg_issue_date');
+          }
+          return { ...t, cols };
+        });
+      }
     }
   } catch {
     // ignore
@@ -248,7 +287,8 @@ export const FacilitiesModule: React.FC<Props> = ({
       documents,
       transactions,
       purposes,
-      locations
+      locations,
+      activeVnDocs
     ] = await Promise.all([
       db.facilities.filter((f) => !f.is_deleted).toArray(),
       db.species.filter((s) => !s.is_deleted).toArray(),
@@ -262,8 +302,15 @@ export const FacilitiesModule: React.FC<Props> = ({
       db.documents.filter((d) => !d.is_deleted).toArray(),
       db.transactions.filter((t) => !t.is_deleted).toArray(),
       db.breeding_purposes.filter((p) => !p.is_deleted).toArray(),
-      db.locations.filter((l) => !l.is_deleted).toArray()
+      db.locations.filter((l) => !l.is_deleted).toArray(),
+      db.legal_documents
+        .filter((d) => !d.is_deleted && d.domain === 'VN_APPENDIX' && d.status === 'ACTIVE')
+        .toArray()
     ]);
+    const latestVnDoc = [...activeVnDocs].sort((a, b) =>
+      (b.effective_date || '').localeCompare(a.effective_date || '')
+    )[0];
+    const activeVnDocCode = latestVnDoc?.code || '85/2025/TT-BNNMT';
     return {
       facilities,
       species,
@@ -277,9 +324,13 @@ export const FacilitiesModule: React.FC<Props> = ({
       documents,
       transactions,
       purposes,
-      locations
+      locations,
+      activeVnDocCode
     };
   }, []);
+
+  const activeVnDocCode = raw?.activeVnDocCode || '85/2025/TT-BNNMT';
+  const usesSeparatePriority = usesSeparatePriorityField(activeVnDocCode);
 
   const { allCols, customFacFields, docCategories } = useMemo(() => {
     const reg = raw?.registry || [];
@@ -287,7 +338,12 @@ export const FacilitiesModule: React.FC<Props> = ({
     const spReg = reg.filter((r) => r.entity_type === 'species');
     const regMap = new Map([...facReg, ...spReg].map((r) => [r.key, r]));
 
+    const spNameReg = regMap.get('species_vietnamese_name');
+    const spNameTier = [spNameReg?.group_l1, spNameReg?.group_l2].filter(Boolean) as string[];
     const mappedBase: ColumnDef[] = BASE_COLS.map((c) => {
+      if (c.k === 'species_farming_form') {
+        return { ...c, g: spNameTier.length ? spNameTier : ['Tên loài'] };
+      }
       const r = c.regKey ? regMap.get(c.regKey) : regMap.get(c.k);
       if (!r) return c;
       const g = [r.group_l1, r.group_l2].filter(Boolean) as string[];
@@ -324,12 +380,16 @@ export const FacilitiesModule: React.FC<Props> = ({
         ? docCatField.options
         : ['CITES', 'Vận chuyển', 'Nguồn gốc', 'Giấy phép nuôi', 'Khác'];
 
+    const combinedCols = [...mappedBase, ...extraFacCols, ...extraSpCols].filter(
+      (c) => usesSeparatePriority || (c.k !== 'vn_priority_label' && c.regKey !== 'vn_priority')
+    );
+
     return {
-      allCols: [...mappedBase, ...extraFacCols, ...extraSpCols],
+      allCols: combinedCols,
       customFacFields: customFields,
       docCategories: cats
     };
-  }, [raw]);
+  }, [raw, usesSeparatePriority]);
 
   const currentTemplate = templates[tplIdx] || templates[0];
 
@@ -348,6 +408,38 @@ export const FacilitiesModule: React.FC<Props> = ({
     return clusterColumnsByTier(ordered);
   }, [allCols, currentTemplate]);
 
+  // Partition activeCols into contiguous top-level (L1) groups for 1-based group numbering & jump-to-position
+  const colGroupMeta = useMemo(() => {
+    const blocks: Array<{ blockId: string; keys: string[] }> = [];
+    const groupNumByKey = new Map<string, number>();
+    for (const c of activeCols) {
+      const l1 = c.g[0] || '';
+      const last = blocks[blocks.length - 1];
+      if (l1 && last && last.blockId === `L1::${l1}`) {
+        last.keys.push(c.k);
+      } else {
+        blocks.push({ blockId: l1 ? `L1::${l1}` : `COL::${c.k}`, keys: [c.k] });
+      }
+      groupNumByKey.set(c.k, blocks.length);
+    }
+    return { blocks, totalGroups: blocks.length, groupNumByKey };
+  }, [activeCols]);
+
+  const moveGroupToPosition = (colKey: string, rawTargetPos: number) => {
+    const { blocks } = colGroupMeta;
+    if (!blocks.length || !Number.isFinite(rawTargetPos)) return;
+    const oldIdx = blocks.findIndex((b) => b.keys.includes(colKey));
+    if (oldIdx < 0) return;
+    const clampedTarget = Math.max(1, Math.min(blocks.length, Math.round(rawTargetPos))) - 1;
+    if (clampedTarget === oldIdx) return;
+    const nextBlocks = [...blocks];
+    const [moved] = nextBlocks.splice(oldIdx, 1);
+    nextBlocks.splice(clampedTarget, 0, moved);
+    const nextKeys = nextBlocks.flatMap((b) => b.keys);
+    const nextTpls = templates.map((t, i) => (i === tplIdx ? { ...t, cols: nextKeys } : t));
+    saveTemplates(nextTpls);
+  };
+
   const enriched = useMemo(() => {
     if (!raw) return [];
     const spMap = new Map<string, Species>(raw.species.map((s) => [s.id, s]));
@@ -355,15 +447,20 @@ export const FacilitiesModule: React.FC<Props> = ({
     return raw.facilities.map((f) => {
       const invs = raw.inventories.filter((i) => i.facility_id === f.id);
       const totalAnimals = invs.reduce((sum, i) => sum + (i.total || 0), 0);
+      const facFsList = raw.facilitySpecies.filter((fs) => fs.facility_id === f.id);
       const speciesRows = invs.map((inv) => {
         const sp = spMap.get(inv.species_id);
+        const fsRec =
+          facFsList.find((fs) => fs.id === inv.facility_species_id) ||
+          facFsList.find((fs) => fs.species_id === inv.species_id);
         return {
           inv_id: inv.id,
           species_id: inv.species_id,
           species_vietnamese_name: sp?.vietnamese_name || 'Chưa xác định',
           species_scientific_name: sp?.scientific_name || '',
+          species_farming_form: fsRec?.farming_form || '',
           vn_classification: sp?.vn_classification || 'Thông thường',
-          vn_priority_label: sp?.vn_priority || sp?.vn_classification === 'Ưu tiên bảo vệ' ? 'Có' : 'Không',
+          vn_priority_label: isSpeciesPriorityForDoc(sp, activeVnDocCode) ? 'Có' : 'Không',
           cites_appendix: sp?.cites_appendix || 'Không',
           bm_duc: inv.bm_duc || 0,
           bm_cai: inv.bm_cai || 0,
@@ -414,6 +511,30 @@ export const FacilitiesModule: React.FC<Props> = ({
         commune: f.commune || (addrParts.length >= 2 ? addrParts[addrParts.length - 2] : f.address_full),
         code_status_label: codeStatusLabel,
         code_filter_tags: codeFilterTags,
+        breeding_purpose: (() => {
+          const purposeByCode = new Map(raw.purposes.map((p) => [p.code.trim().toUpperCase(), p.name]));
+          const rawTokens =
+            Array.isArray(f.breeding_purposes) && f.breeding_purposes.length > 0
+              ? f.breeding_purposes.map((x) => String(x || '').trim()).filter(Boolean)
+              : facFsList.flatMap((fs) =>
+                  String(fs.purpose || '')
+                    .split(/[,;/]+/)
+                    .map((t) => t.trim())
+                    .filter(Boolean)
+                );
+          return [...new Set(rawTokens.map((t) => purposeByCode.get(t.toUpperCase()) || t))].join(', ');
+        })(),
+        farming_forms_label: (() => {
+          const fromSpecies = [
+            ...new Set(
+              raw.facilitySpecies
+                .filter((fs) => fs.facility_id === f.id && fs.farming_form?.trim())
+                .map((fs) => fs.farming_form!.trim())
+            )
+          ];
+          const finalForms = fromSpecies.length ? fromSpecies : Array.isArray(f.farming_forms) ? f.farming_forms : [];
+          return finalForms.join(', ');
+        })(),
         total_animals: totalAnimals,
         species_rows: speciesRows,
         violations_list: vios,
@@ -443,6 +564,16 @@ export const FacilitiesModule: React.FC<Props> = ({
       { field: 'manager_name', label: 'Người quản lý', getVals: (f) => [f.manager_name] },
       { field: 'species_vietnamese_name', label: 'Tên loài', getVals: (f) => f.species_rows.map((s) => s.species_vietnamese_name) },
       { field: 'species_scientific_name', label: 'Tên khoa học', getVals: (f) => f.species_rows.map((s) => s.species_scientific_name) },
+      { field: 'species_farming_form', label: 'Hình thức nuôi', getVals: (f) => f.species_rows.map((s) => s.species_farming_form) },
+      {
+        field: 'breeding_purpose',
+        label: 'Mục đích nuôi',
+        getVals: (f) =>
+          String((f as any).breeding_purpose || '')
+            .split(/[,;/]+/)
+            .map((x) => x.trim())
+            .filter(Boolean)
+      },
       { field: 'vn_classification', label: 'Phân loại VN', getVals: (f) => f.species_rows.map((s) => s.vn_classification) },
       { field: 'cites_appendix', label: 'Phụ lục CITES', getVals: (f) => f.species_rows.map((s) => s.cites_appendix) },
       { field: 'violation_status', label: 'Vi phạm', getVals: (f) => [f.violation_status] },
@@ -493,7 +624,14 @@ export const FacilitiesModule: React.FC<Props> = ({
           ].join(' ');
           return norm(hay).includes(target);
         }
-        if (['species_vietnamese_name', 'species_scientific_name', 'vn_classification', 'cites_appendix'].includes(c.field)) {
+        if (c.field === 'vn_classification' && target === norm('Ưu tiên bảo vệ')) {
+          return f.species_rows.some((s) =>
+            usesSeparatePriority
+              ? s.vn_priority_label === 'Có' || norm(s.vn_classification) === target
+              : norm(s.vn_classification) === target
+          );
+        }
+        if (['species_vietnamese_name', 'species_scientific_name', 'species_farming_form', 'vn_classification', 'cites_appendix'].includes(c.field)) {
           return f.species_rows.some((s) => norm((s as any)[c.field]).includes(target));
         }
         if (c.field === 'code_filter_tags') return f.code_filter_tags.some((t) => norm(t) === target || norm(t).includes(target));
@@ -610,11 +748,58 @@ export const FacilitiesModule: React.FC<Props> = ({
       colCount: exportCols.length,
       centerColIndices: [0]
     });
+
+    // Build live Excel Data Validation dropdowns for every select/boolean column
+    const regByKey = new Map((raw?.registry || []).map((r) => [r.key, r]));
+    const unitNames = (raw?.units || []).map((u) => u.name).filter(Boolean);
+    const purposeNames = (raw?.purposes || []).map((p) => p.name).filter(Boolean);
+    const provinceNames = [...new Set((raw?.locations || []).map((l) => l.province).filter(Boolean))].sort();
+    const communeNames = [...new Set((raw?.locations || []).map((l) => l.commune).filter(Boolean))].sort();
+    const dropdowns: ExcelColumnDropdown[] = [];
+    const endRow = Math.max(aoa.length + 100, 300);
+
+    exportCols.forEach((col, cIdx) => {
+      if (col.k === '__stt') return;
+      const reg = (col.regKey ? regByKey.get(col.regKey) : undefined) || regByKey.get(col.k);
+      let opts: string[] = [];
+      if (col.k === 'management_unit' && unitNames.length) {
+        opts = unitNames;
+      } else if (col.k === 'province' || col.k === 'facility_province') {
+        opts = provinceNames;
+      } else if (col.k === 'commune' || col.k === 'facility_commune') {
+        opts = communeNames;
+      } else if (col.k === 'species_farming_form') {
+        opts = ['Nuôi sinh sản', 'Nuôi sinh trưởng', 'Trồng cấy nhân tạo', 'Cơ sở BTĐDSH'];
+      } else if (col.k === 'breeding_purpose' && purposeNames.length) {
+        opts = purposeNames;
+      } else if (col.k === 'vn_priority_label' || col.k === 'owner_is_manager' || reg?.data_type === 'boolean') {
+        opts = ['Có', 'Không'];
+      } else if (reg?.options && reg.options.length > 0) {
+        opts = reg.options;
+      } else if (col.k === 'code_status_label' || col.k === 'cites_code_status') {
+        opts = ['Hiện hành', 'Chưa cấp mã', 'Đã thu hồi'];
+      } else if (col.k === 'activity_status') {
+        opts = ['Đang hoạt động', 'Tạm ngừng hoạt động', 'Ngừng hoạt động', 'Đã dừng hoạt động'];
+      } else if (col.k === 'violation_status') {
+        opts = ['Chưa xử phạt', 'Đang xử lý', 'Đã xử phạt'];
+      }
+      if (opts.length > 0) {
+        dropdowns.push({
+          colIndex: cIdx,
+          startRow: depth + 1,
+          endRow,
+          label: col.l,
+          options: opts,
+          allowCustomMulti: col.k === 'breeding_purpose'
+        });
+      }
+    });
+
     writeStyledWorkbook(
-      [{ name: 'CoSoNuoi', ws }],
+      [{ name: 'CoSoNuoi', ws, dropdowns }],
       `danh_sach_co_so_nuoi_${formatDateForFilename()}.xlsx`
     );
-    showToast(`Đã xuất Excel kẻ khung viền, gộp tầng & gộp ô chuẩn (${filtered.length} cơ sở)!`);
+    showToast(`Đã xuất Excel kẻ khung viền, gộp tầng, gộp ô & danh sách chọn Dropdown (${filtered.length} cơ sở)!`);
   };
 
   const handleSoftDelete = async (fac: Facility) => {
@@ -989,7 +1174,7 @@ export const FacilitiesModule: React.FC<Props> = ({
           <div className="hidden md:block pt-3 border-t border-forest-200 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="text-xs font-semibold text-forest-900">
-                Thứ tự cột đang hiển thị (Kéo thả qua lại hoặc bấm ← / →; kéo sang tầng khác sẽ kéo nguyên khối tầng đó):
+                Thứ tự cột đang hiển thị (Kéo thả, bấm ← / →, hoặc sửa số thứ tự nhóm 1–{colGroupMeta.totalGroups} rồi Enter để di chuyển cả nhóm):
               </div>
               <button
                 onClick={() => setShowColPicker(false)}
@@ -1001,7 +1186,9 @@ export const FacilitiesModule: React.FC<Props> = ({
 
             {/* Horizontal ordered strip matching exact table order */}
             <div className="flex items-stretch gap-1.5 overflow-x-auto pb-2 scroll-thin">
-              {activeCols.map((c, idx) => (
+              {activeCols.map((c, idx) => {
+                const groupNum = colGroupMeta.groupNumByKey.get(c.k) ?? idx + 1;
+                return (
                 <div
                   key={c.k}
                   draggable
@@ -1016,18 +1203,51 @@ export const FacilitiesModule: React.FC<Props> = ({
                     dragColKey === c.k ? 'border-forest-600 opacity-50' : 'border-forest-200'
                   }`}
                 >
-                  <div className="flex items-start justify-between gap-1">
-                    <div className="min-w-0">
-                      {c.g.length > 0 && (
-                        <div className="text-[10px] text-forest-700 font-medium truncate" title={c.g.join(' › ')}>
-                          {c.g.join(' › ')}
-                        </div>
-                      )}
-                      <div className="text-xs font-semibold text-forest-950 truncate" title={c.l}>
-                        {c.l}
+                  <div className="flex items-center justify-between gap-1 pb-1 border-b border-forest-200/60">
+                    <label
+                      className="inline-flex items-center gap-1 text-[10px] font-semibold text-forest-800"
+                      title={`Số thứ tự nhóm cột (1–${colGroupMeta.totalGroups}). Sửa số và nhấn Enter hoặc bấm ra ngoài để di chuyển cả nhóm.`}
+                      onMouseDown={(e) => e.stopPropagation()}
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <span>Nhóm</span>
+                      <input
+                        key={`${c.k}-g${groupNum}`}
+                        type="number"
+                        min={1}
+                        max={colGroupMeta.totalGroups}
+                        defaultValue={groupNum}
+                        draggable={false}
+                        onMouseDown={(e) => e.stopPropagation()}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            const val = Number((e.currentTarget as HTMLInputElement).value);
+                            moveGroupToPosition(c.k, val);
+                            (e.currentTarget as HTMLInputElement).blur();
+                          }
+                        }}
+                        onBlur={(e) => {
+                          const val = Number(e.currentTarget.value);
+                          if (Number.isFinite(val) && val !== groupNum) {
+                            moveGroupToPosition(c.k, val);
+                          } else {
+                            e.currentTarget.value = String(groupNum);
+                          }
+                        }}
+                        className="w-10 h-5 px-1 text-center text-[11px] font-bold text-forest-900 bg-white border border-forest-300 rounded focus:border-forest-600 outline-none"
+                      />
+                    </label>
+                    <GripVertical className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                  </div>
+                  <div className="min-w-0">
+                    {c.g.length > 0 && (
+                      <div className="text-[10px] text-forest-700 font-medium truncate" title={c.g.join(' › ')}>
+                        {c.g.join(' › ')}
                       </div>
+                    )}
+                    <div className="text-xs font-semibold text-forest-950 truncate" title={c.l}>
+                      {c.l}
                     </div>
-                    <GripVertical className="w-3.5 h-3.5 text-slate-400 shrink-0 mt-0.5" />
                   </div>
                   <div className="flex items-center justify-between gap-1 pt-1 border-t border-forest-200/70">
                     <button
@@ -1062,39 +1282,37 @@ export const FacilitiesModule: React.FC<Props> = ({
                     </button>
                   </div>
                 </div>
-              ))}
+                );
+              })}
             </div>
 
-            {/* Toggle any core field on/off */}
-            <div className="pt-2 border-t border-forest-100">
-              <div className="text-[11px] font-semibold text-slate-600 mb-1.5">
-                Tích chọn thêm / bớt cột từ toàn bộ dữ liệu lõi ({allCols.length} trường):
-              </div>
-              <div className="flex flex-wrap gap-1.5 max-h-36 overflow-y-auto scroll-thin">
-                {allCols.map((c) => {
-                  const isVis = currentTemplate.cols.includes(c.k);
-                  return (
-                    <label
-                      key={c.k}
-                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-xs cursor-pointer transition ${
-                        isVis
-                          ? 'bg-forest-100 border-forest-400 text-forest-900 font-medium'
-                          : 'bg-white border-slate-200 text-slate-600 hover:bg-forest-50'
-                      }`}
-                    >
-                      <input
-                        type="checkbox"
-                        checked={isVis}
-                        disabled={c.k === 'facility_name'}
-                        onChange={() => toggleColInCurrentTemplate(c.k)}
-                        className="accent-[#2f7a47] w-3.5 h-3.5"
-                      />
-                      <span>{c.g.length ? `${c.g.join(' › ')} › ${c.l}` : c.l}</span>
-                    </label>
-                  );
-                })}
-              </div>
-            </div>
+            {/* Hidden columns quick-add strip (identical to Tab 6 Excel Template organizer) */}
+            {(() => {
+              const activeKeySet = new Set(activeCols.map((x) => x.k));
+              const hiddenCols = allCols.filter((x) => !activeKeySet.has(x.k));
+              if (!hiddenCols.length) return null;
+              return (
+                <div className="pt-2 border-t border-forest-100 space-y-1.5">
+                  <div className="text-[11px] font-semibold text-slate-600">
+                    Các cột đang ẩn ({hiddenCols.length} cột — bấm để thêm lại vào bảng):
+                  </div>
+                  <div className="flex flex-wrap gap-1.5 max-h-36 overflow-y-auto scroll-thin">
+                    {hiddenCols.map((c) => (
+                      <button
+                        key={c.k}
+                        type="button"
+                        onClick={() => toggleColInCurrentTemplate(c.k)}
+                        className="px-2.5 py-1 rounded-full border border-dashed border-forest-300 bg-white hover:bg-forest-50 text-[11px] text-forest-800 inline-flex items-center gap-1"
+                      >
+                        <Plus className="w-3 h-3 text-forest-600" />
+                        {c.g.length > 0 && <span className="text-slate-400">{c.g.join(' › ')} ·</span>}
+                        <span>{c.l}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              );
+            })()}
           </div>
         )}
       </div>
@@ -1320,6 +1538,7 @@ export const FacilitiesModule: React.FC<Props> = ({
           <div className="h-[480px] w-full relative">
             <MapContainer center={mapCenter} zoom={11} className="h-full w-full">
               <TileLayer attribution='&copy; OpenStreetMap' url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png" />
+              <FitBoundsToMarkers points={mapFacilities.map((f) => [Number(f.lat), Number(f.lng)])} />
               {mapFacilities.map((f) => (
                 <Marker key={f.id} position={[Number(f.lat), Number(f.lng)]} icon={createPinIcon(f.activity_status, f.code_status)}>
                   <Popup>

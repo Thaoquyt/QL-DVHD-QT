@@ -12,10 +12,14 @@ import {
   FileSpreadsheet,
   Plus,
   Trash2,
-  XCircle
+  XCircle,
+  Settings,
+  ChevronDown,
+  ChevronRight
 } from 'lucide-react';
 import {
   db,
+  type LegalDocumentRecord,
   type LegalDomain,
   type LegalRelationType,
   type LegalUpdateProposalRecord
@@ -31,8 +35,12 @@ import {
   getLastLegalCheckAt,
   getLegalRegistryUrl,
   getStoredDetectedLegalAlerts,
+  IMPORT_EXCEPTION_LABEL,
   importManualLegalProposal,
+  isImportExceptionSpecies,
   LEGAL_ALERTS_EVENT,
+  loadTT66OfficialAppendixProposal,
+  reconcileLegalStatesInDb,
   saveProposalDraftEntries,
   setAutoCheckLegalEnabled,
   setLegalRegistryUrl,
@@ -51,10 +59,72 @@ interface Props {
 const CHANGE_BADGE: Record<LegalChangeKind, { label: string; cls: string }> = {
   UPGRADED: { label: 'Nâng bậc bảo vệ', cls: 'bg-red-100 text-red-800 border-red-300' },
   DOWNGRADED: { label: 'Hạ bậc bảo vệ', cls: 'bg-blue-100 text-blue-800 border-blue-300' },
-  ADDED: { label: 'Loài mới bổ sung', cls: 'bg-emerald-100 text-emerald-800 border-emerald-300' },
-  RENAMED: { label: 'Đổi tên / Đồng nghĩa', cls: 'bg-amber-100 text-amber-900 border-amber-300' },
-  REMOVED: { label: 'Đưa ra khỏi phụ lục', cls: 'bg-slate-200 text-slate-700 border-slate-300' }
+  REMOVED: { label: 'Rút khỏi danh mục', cls: 'bg-slate-200 text-slate-700 border-slate-300' },
+  ADDED: { label: 'Bổ sung mới', cls: 'bg-emerald-100 text-emerald-800 border-emerald-300' },
+  TYPO_FIX: { label: 'Đính chính lỗi in tên KH', cls: 'bg-purple-100 text-purple-800 border-purple-300' },
+  SCI_RENAMED: { label: 'Đổi tên khoa học cũ → mới', cls: 'bg-indigo-100 text-indigo-800 border-indigo-300' },
+  PRIORITY_REMOVED: { label: 'Bỏ cờ Ưu tiên bảo vệ (Có → Không)', cls: 'bg-orange-100 text-orange-900 border-orange-300' },
+  NORMALIZED_PRIORITY: { label: 'Chuẩn hóa X+IB → Ưu tiên bảo vệ', cls: 'bg-teal-100 text-teal-900 border-teal-300' },
+  GENUS_UNCHANGED: { label: 'Khớp theo Giống — Giữ nguyên nhóm VN', cls: 'bg-amber-50 text-amber-900 border-amber-300' },
+  GENUS_SUGGESTED: { label: 'Khớp theo Giống — Đề xuất mới (cần rà soát)', cls: 'bg-sky-50 text-sky-900 border-sky-300' },
+  OLD_SCI_DUPLICATE: { label: 'Trùng tên khoa học cũ với bản ghi đã có', cls: 'bg-rose-50 text-rose-900 border-rose-300' },
+  PRIORITY_UPDATED: { label: 'Chuẩn hóa cờ Ưu tiên / Tên KH cũ', cls: 'bg-cyan-100 text-cyan-900 border-cyan-300' },
+  IMPORT_EXCEPTION_NOTE: { label: 'Lưu ý ngoại lệ NK CITES II', cls: 'bg-yellow-100 text-yellow-900 border-yellow-400' },
+  RENAMED: { label: 'Đổi tên tiếng Việt / Đồng nghĩa', cls: 'bg-amber-100 text-amber-900 border-amber-300' }
 };
+
+const STAT_CHIP_ORDER: Array<{ kind: LegalChangeKind; shortLabel: string }> = [
+  { kind: 'UPGRADED', shortLabel: 'Nâng bậc bảo vệ' },
+  { kind: 'DOWNGRADED', shortLabel: 'Hạ bậc bảo vệ' },
+  { kind: 'REMOVED', shortLabel: 'Rút khỏi danh mục' },
+  { kind: 'ADDED', shortLabel: 'Bổ sung mới' },
+  { kind: 'TYPO_FIX', shortLabel: 'Đính chính lỗi in tên KH' },
+  { kind: 'SCI_RENAMED', shortLabel: 'Đổi tên KH cũ → mới' },
+  { kind: 'PRIORITY_REMOVED', shortLabel: 'Bỏ cờ Ưu tiên bảo vệ' },
+  { kind: 'NORMALIZED_PRIORITY', shortLabel: 'Chuẩn hóa X+IB → Ưu tiên bảo vệ' },
+  { kind: 'GENUS_SUGGESTED', shortLabel: 'Khớp theo Giống — Đề xuất mới (cần rà soát)' },
+  { kind: 'OLD_SCI_DUPLICATE', shortLabel: 'Trùng tên khoa học cũ với bản ghi đã có' },
+  { kind: 'PRIORITY_UPDATED', shortLabel: 'Chuẩn hóa nền TT 85' },
+  { kind: 'IMPORT_EXCEPTION_NOTE', shortLabel: 'Lưu ý ngoại lệ NK CITES II' },
+  { kind: 'RENAMED', shortLabel: 'Đổi tên tiếng Việt' },
+  { kind: 'GENUS_UNCHANGED', shortLabel: 'Khớp theo Giống (giữ nguyên nhóm)' }
+];
+
+const OFFICIAL_REGISTRY_DOC_CODES = new Set([
+  '85/2025/TT-BNNMT',
+  '66/2026/TT-BNNMT',
+  'CITES-COP20',
+  'CITES-COP20-2027'
+]);
+
+const isPeriodicSpeciesPlusCode = (code?: string) =>
+  String(code || '').trim().toUpperCase().startsWith('CITES-SPECIESPLUS-');
+
+const isOfficialRegistryDoc = (doc: LegalDocumentRecord) => {
+  const codeUp = String(doc.code || '').trim().toUpperCase();
+  if (OFFICIAL_REGISTRY_DOC_CODES.has(codeUp)) return true;
+  if (Boolean(doc.source_url?.trim())) return true;
+  return (
+    doc.id === 'ldoc-85-2025' ||
+    doc.id === 'ldoc-66-2026' ||
+    doc.id === 'ldoc-cites-cop20' ||
+    doc.id === 'ldoc-cites-cop20-2027'
+  );
+};
+
+function pickChainMilestones(docs: LegalDocumentRecord[]): LegalDocumentRecord[] {
+  const officialDocs = docs.filter((d) => !isPeriodicSpeciesPlusCode(d.code));
+  const activeDoc = [...officialDocs]
+    .filter((d) => d.status === 'ACTIVE')
+    .sort((a, b) => (b.effective_date || '').localeCompare(a.effective_date || ''))[0];
+  const upcomingDoc = [...officialDocs]
+    .filter((d) => d.status === 'PENDING_EFFECTIVE' || d.status === 'READY_TO_APPLY')
+    .sort((a, b) => (a.effective_date || '').localeCompare(b.effective_date || ''))[0];
+  const out: LegalDocumentRecord[] = [];
+  if (activeDoc) out.push(activeDoc);
+  if (upcomingDoc && upcomingDoc.id !== activeDoc?.id) out.push(upcomingDoc);
+  return out;
+}
 
 const DOC_STATUS_BADGE: Record<string, { label: string; cls: string }> = {
   ACTIVE: { label: 'Đang áp dụng', cls: 'bg-emerald-100 text-emerald-800 border-emerald-300' },
@@ -86,11 +156,15 @@ export const LegalUpdateSubTab: React.FC<Props> = ({ onOpenFacility, showToast }
   const [onlyAffected, setOnlyAffected] = useState(false);
   const [checkedIds, setCheckedIds] = useState<Record<string, boolean>>({});
   const [expandedImpactId, setExpandedImpactId] = useState<string | null>(null);
+  const [showGlobalSpeciesPlus, setShowGlobalSpeciesPlus] = useState(false);
+  const [showSourceConfig, setShowSourceConfig] = useState(false);
   const [detectedAlerts, setDetectedAlerts] = useState<DetectedLegalAlert[]>(() =>
     getStoredDetectedLegalAlerts(false)
   );
 
   React.useEffect(() => {
+    // Reconcile any stuck already-ACTIVE 0-diff proposal (e.g. 85/2025/TT-BNNMT) immediately outside liveQuery
+    void reconcileLegalStatesInDb();
     const syncAlerts = () => setDetectedAlerts(getStoredDetectedLegalAlerts(false));
     window.addEventListener(LEGAL_ALERTS_EVENT, syncAlerts);
     return () => window.removeEventListener(LEGAL_ALERTS_EVENT, syncAlerts);
@@ -101,9 +175,29 @@ export const LegalUpdateSubTab: React.FC<Props> = ({ onOpenFacility, showToast }
       db.legal_documents.filter((d) => !d.is_deleted).toArray(),
       db.legal_update_proposals.filter((p) => !p.is_deleted).toArray()
     ]);
+    const activeDocCodes = new Set(
+      docs.filter((d) => d.status === 'ACTIVE').map((d) => d.code.trim().toLowerCase())
+    );
+    const visibleProposals = proposals
+      .filter((p) => {
+        // Periodic CITES-SPECIESPLUS-* packages ONLY show while PENDING_REVIEW; once APPLIED/DISMISSED they hide from tab bar
+        if (isPeriodicSpeciesPlusCode(p.doc_code) && p.status !== 'PENDING_REVIEW') return false;
+        // Hide already-closed baseline 85/2025 package (or 0-diff already-ACTIVE doc package)
+        if (p.id === 'lprop-85-2025-baseline' && p.status !== 'PENDING_REVIEW') return false;
+        if (activeDocCodes.has(p.doc_code.trim().toLowerCase()) && p.status === 'PENDING_REVIEW') {
+          try {
+            const arr = JSON.parse(p.changes_json || '[]');
+            if (!Array.isArray(arr) || arr.length === 0) return false;
+          } catch {
+            return false;
+          }
+        }
+        return true;
+      })
+      .sort((a, b) => (b.updated_at || '').localeCompare(a.updated_at || ''));
     return {
       docs: [...docs].sort((a, b) => (a.effective_date || '').localeCompare(b.effective_date || '')),
-      proposals: [...proposals].sort((a, b) => (b.updated_at || '').localeCompare(a.updated_at || ''))
+      proposals: visibleProposals
     };
   }, []);
 
@@ -116,6 +210,11 @@ export const LegalUpdateSubTab: React.FC<Props> = ({ onOpenFacility, showToast }
     );
   }, [data, selectedProposalId]);
 
+  const isSpeciesPlusProposal = useMemo(
+    () => Boolean(activeProposal?.doc_code?.toUpperCase().startsWith('CITES-SPECIESPLUS-')),
+    [activeProposal?.doc_code]
+  );
+
   const parsedEntries: LegalDiffEntry[] = useMemo(() => {
     if (!activeProposal?.changes_json) return [];
     try {
@@ -126,19 +225,50 @@ export const LegalUpdateSubTab: React.FC<Props> = ({ onOpenFacility, showToast }
     }
   }, [activeProposal]);
 
+  const kindCounts = useMemo(() => {
+    const map: Record<string, number> = {};
+    for (const e of parsedEntries) {
+      map[e.change_kind] = (map[e.change_kind] || 0) + 1;
+    }
+    return map;
+  }, [parsedEntries]);
+
   const filteredEntries = useMemo(() => {
     return parsedEntries.filter((e) => {
+      // Hide GENUS_UNCHANGED by default so the primary diff table stays crisp & focused; show when user selects it!
+      if (!kindFilter && e.change_kind === 'GENUS_UNCHANGED') return false;
       if (kindFilter && e.change_kind !== kindFilter) return false;
       if (onlyAffected && e.affected_facilities_count === 0) return false;
       return true;
     });
   }, [parsedEntries, kindFilter, onlyAffected]);
 
-  const isRowChecked = (id: string) => (id in checkedIds ? checkedIds[id] : true);
+  // For CITES-SPECIESPLUS-* proposals: main table shows ONLY species ALREADY in local db.species OR local classification_refs;
+  // global species not in local catalog go to a collapsed section and are UNCHECKED by default!
+  const isLocalEntry = (e: LegalDiffEntry) => Boolean(e.species_id || e.in_local_catalog);
+
+  const mainTableEntries = useMemo(
+    () => (isSpeciesPlusProposal ? filteredEntries.filter(isLocalEntry) : filteredEntries),
+    [filteredEntries, isSpeciesPlusProposal]
+  );
+
+  const globalSpeciesPlusEntries = useMemo(
+    () => (isSpeciesPlusProposal ? filteredEntries.filter((e) => !isLocalEntry(e)) : []),
+    [filteredEntries, isSpeciesPlusProposal]
+  );
+
+  const isRowChecked = (entry: LegalDiffEntry) => {
+    if (entry.id in checkedIds) return checkedIds[entry.id];
+    if (entry.default_unchecked) return false;
+    if (entry.change_kind === 'GENUS_SUGGESTED' || entry.change_kind === 'OLD_SCI_DUPLICATE') return false;
+    if (isSpeciesPlusProposal && !isLocalEntry(entry)) return false;
+    return true;
+  };
 
   const selectedEntries = useMemo(
-    () => parsedEntries.filter((e) => isRowChecked(e.id)),
-    [parsedEntries, checkedIds]
+    () => parsedEntries.filter((e) => isRowChecked(e)),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [parsedEntries, checkedIds, isSpeciesPlusProposal]
   );
 
   const handleCheckNow = async () => {
@@ -194,12 +324,18 @@ export const LegalUpdateSubTab: React.FC<Props> = ({ onOpenFacility, showToast }
 
   const handleApplyProposal = async () => {
     if (!activeProposal) return;
-    if (selectedEntries.length === 0) {
+    const isZeroDiffPackage = parsedEntries.length === 0;
+    if (!isZeroDiffPackage && selectedEntries.length === 0) {
       showToast('Vui lòng tích chọn ít nhất 1 loài để áp dụng!');
       return;
     }
     const todayISO = new Date().toISOString().slice(0, 10);
-    if (activeProposal.effective_date > todayISO) {
+    if (isZeroDiffPackage) {
+      const okZero = window.confirm(
+        `Xác nhận đã rà soát & chốt trạng thái áp dụng cho gói "${activeProposal.doc_code}" (0 biến động loài)?`
+      );
+      if (!okZero) return;
+    } else if (activeProposal.effective_date > todayISO) {
       const okEarly = window.confirm(
         `Văn bản ${activeProposal.doc_code} có hiệu lực từ ${formatDateVN(
           activeProposal.effective_date
@@ -215,11 +351,17 @@ export const LegalUpdateSubTab: React.FC<Props> = ({ onOpenFacility, showToast }
 
     setApplying(true);
     try {
-      const res = await applyLegalProposal(activeProposal, selectedEntries);
+      const res = await applyLegalProposal(
+        activeProposal,
+        isZeroDiffPackage ? [] : selectedEntries,
+        isZeroDiffPackage
+      );
       showToast(
-        `Đã sao lưu (${res.backupFileName}) và áp dụng ${res.appliedCount} loài từ ${activeProposal.doc_code}${
-          res.syncedDrive ? ' · Đã đồng bộ Google Drive!' : '!'
-        }`
+        res.backupFileName
+          ? `Đã sao lưu (${res.backupFileName}) và áp dụng ${res.appliedCount} loài từ ${activeProposal.doc_code}${
+              res.syncedDrive ? ' · Đã đồng bộ Google Drive!' : '!'
+            }`
+          : `Đã chốt xác nhận rà soát văn bản ${activeProposal.doc_code}!`
       );
     } catch (err: any) {
       showToast(err?.message || 'Lỗi áp dụng cập nhật pháp lý');
@@ -228,8 +370,14 @@ export const LegalUpdateSubTab: React.FC<Props> = ({ onOpenFacility, showToast }
     }
   };
 
-  const vnDocs = (data?.docs || []).filter((d) => d.domain === 'VN_APPENDIX');
-  const citesDocs = (data?.docs || []).filter((d) => d.domain === 'CITES_APPENDIX');
+  const vnDocs = useMemo(
+    () => pickChainMilestones((data?.docs || []).filter((d) => d.domain === 'VN_APPENDIX')),
+    [data?.docs]
+  );
+  const citesDocs = useMemo(
+    () => pickChainMilestones((data?.docs || []).filter((d) => d.domain === 'CITES_APPENDIX')),
+    [data?.docs]
+  );
 
   return (
     <div className="space-y-4">
@@ -253,74 +401,89 @@ export const LegalUpdateSubTab: React.FC<Props> = ({ onOpenFacility, showToast }
               onClick={() => setManualOpen(!manualOpen)}
               className="h-8 px-3 rounded-lg border border-blue-300 bg-blue-50 hover:bg-blue-100 text-blue-900 font-medium inline-flex items-center gap-1.5"
             >
-              <Upload className="w-3.5 h-3.5" /> Nhập thủ công (Excel / JSON)
+              <Upload className="w-3.5 h-3.5" /> Nhập Phụ lục mới (Excel / JSON)
             </button>
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 text-xs">
-          <input
-            value={registryUrl}
-            onChange={(e) => {
-              const v = e.target.value;
-              setRegistryUrl(v);
-              if (v.trim()) setLegalRegistryUrl(v);
-            }}
-            onBlur={() => {
-              const trimmed = registryUrl.trim();
-              if (trimmed) {
-                setLegalRegistryUrl(trimmed);
-                setRegistryUrl(trimmed);
-              }
-            }}
-            placeholder="URL nguồn kiểm tra pháp lý (VD: /data/legal_registry.json hoặc URL GitHub Raw/Pages)..."
-            className="flex-1 min-w-[240px] h-9 rounded-lg border border-slate-300 px-3"
-          />
-          <button
-            type="button"
-            onClick={() => {
-              const trimmed = registryUrl.trim();
-              if (!trimmed) {
-                showToast('Vui lòng nhập URL nguồn pháp lý hợp lệ!');
-                return;
-              }
-              setLegalRegistryUrl(trimmed);
-              setRegistryUrl(trimmed);
-              showToast(`Đã lưu cố định URL nguồn pháp lý: ${trimmed}`);
-            }}
-            className="h-9 px-3 rounded-lg border border-forest-300 bg-white hover:bg-forest-50 text-forest-800 font-medium"
-          >
-            Lưu URL
-          </button>
-          <button
-            type="button"
-            disabled={checking}
-            onClick={handleCheckNow}
-            className="h-9 px-3.5 rounded-lg bg-forest-600 hover:bg-forest-700 disabled:bg-slate-400 text-white font-semibold inline-flex items-center gap-1.5"
-          >
-            <RefreshCw className={`w-4 h-4 ${checking ? 'animate-spin' : ''}`} />
-            {checking ? 'Đang quét...' : 'Kiểm tra cập nhật ngay'}
-          </button>
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="flex flex-wrap items-center gap-3">
+            <button
+              type="button"
+              disabled={checking}
+              onClick={handleCheckNow}
+              className="h-9 px-3.5 rounded-lg bg-forest-600 hover:bg-forest-700 disabled:bg-slate-400 text-white font-semibold inline-flex items-center gap-1.5"
+            >
+              <RefreshCw className={`w-4 h-4 ${checking ? 'animate-spin' : ''}`} />
+              {checking ? 'Đang quét...' : 'Kiểm tra cập nhật ngay'}
+            </button>
+            <label className="inline-flex items-center gap-2 cursor-pointer text-slate-700">
+              <input
+                type="checkbox"
+                checked={autoCheck}
+                onChange={(e) => {
+                  setAutoCheck(e.target.checked);
+                  setAutoCheckLegalEnabled(e.target.checked);
+                }}
+                className="accent-[#2f7a47] w-4 h-4"
+              />
+              <span>Tự động kiểm tra 1 lần / 24 giờ</span>
+            </label>
+          </div>
+          <div className="flex flex-wrap items-center gap-3 text-slate-600">
+            <span>
+              Kiểm tra gần nhất:{' '}
+              <b>{getLastLegalCheckAt() ? formatDateTimeVN(getLastLegalCheckAt()) : 'Chưa kiểm tra'}</b>
+            </span>
+            <button
+              type="button"
+              onClick={() => setShowSourceConfig((prev) => !prev)}
+              className="h-8 px-2.5 rounded-lg border border-slate-300 bg-slate-50 hover:bg-slate-100 text-slate-700 font-medium inline-flex items-center gap-1"
+            >
+              <Settings className="w-3.5 h-3.5" />
+              Cấu hình nguồn dữ liệu
+              {showSourceConfig ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
+            </button>
+          </div>
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
-          <label className="inline-flex items-center gap-2 cursor-pointer">
+        {showSourceConfig && (
+          <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200 flex flex-wrap items-center gap-2 text-xs">
             <input
-              type="checkbox"
-              checked={autoCheck}
+              value={registryUrl}
               onChange={(e) => {
-                setAutoCheck(e.target.checked);
-                setAutoCheckLegalEnabled(e.target.checked);
+                const v = e.target.value;
+                setRegistryUrl(v);
+                if (v.trim()) setLegalRegistryUrl(v);
               }}
-              className="accent-[#2f7a47] w-4 h-4"
+              onBlur={() => {
+                const trimmed = registryUrl.trim();
+                if (trimmed) {
+                  setLegalRegistryUrl(trimmed);
+                  setRegistryUrl(trimmed);
+                }
+              }}
+              placeholder="URL nguồn kiểm tra pháp lý (VD: /data/legal_registry.json hoặc URL GitHub Raw/Pages)..."
+              className="flex-1 min-w-[240px] h-8 rounded-lg border border-slate-300 bg-white px-2.5"
             />
-            <span>Tự động kiểm tra văn bản mới khi mở app có mạng (giới hạn 1 lần / 24 giờ)</span>
-          </label>
-          <span>
-            Kiểm tra gần nhất:{' '}
-            <b>{getLastLegalCheckAt() ? formatDateTimeVN(getLastLegalCheckAt()) : 'Chưa kiểm tra'}</b>
-          </span>
-        </div>
+            <button
+              type="button"
+              onClick={() => {
+                const trimmed = registryUrl.trim();
+                if (!trimmed) {
+                  showToast('Vui lòng nhập URL nguồn pháp lý hợp lệ!');
+                  return;
+                }
+                setLegalRegistryUrl(trimmed);
+                setRegistryUrl(trimmed);
+                showToast(`Đã lưu cố định URL nguồn pháp lý: ${trimmed}`);
+              }}
+              className="h-8 px-3 rounded-lg border border-forest-300 bg-white hover:bg-forest-50 text-forest-800 font-medium"
+            >
+              Lưu URL
+            </button>
+          </div>
+        )}
 
         {/* Manual Offline Import Panel */}
         {manualOpen && (
@@ -490,20 +653,21 @@ export const LegalUpdateSubTab: React.FC<Props> = ({ onOpenFacility, showToast }
                           <span className={`text-[10px] font-semibold px-1.5 py-0.5 rounded border ${st.cls}`}>
                             {st.label}
                           </span>
-                          {(doc.status === 'PENDING_EFFECTIVE' || doc.status === 'READY_TO_APPLY') && (
-                            <button
-                              type="button"
-                              onClick={async () => {
-                                if (!window.confirm(`Xóa văn bản chờ hiệu lực "${doc.code}"?`)) return;
-                                await deletePendingLegalDocument(doc.id);
-                                showToast(`Đã xóa văn bản "${doc.code}"!`);
-                              }}
-                              className="w-6 h-6 grid place-items-center rounded hover:bg-red-50 text-red-600"
-                              title={`Xóa văn bản chờ hiệu lực ${doc.code}`}
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          )}
+                          {!isOfficialRegistryDoc(doc) &&
+                            (doc.status === 'PENDING_EFFECTIVE' || doc.status === 'READY_TO_APPLY') && (
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  if (!window.confirm(`Xóa văn bản chờ hiệu lực "${doc.code}"?`)) return;
+                                  await deletePendingLegalDocument(doc.id);
+                                  showToast(`Đã xóa văn bản "${doc.code}"!`);
+                                }}
+                                className="w-6 h-6 grid place-items-center rounded hover:bg-red-50 text-red-600"
+                                title={`Xóa văn bản thủ công ${doc.code}`}
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
                         </div>
                       </div>
                       <div className="text-[11px] text-slate-600 mt-1 line-clamp-2">{doc.title}</div>
@@ -602,7 +766,11 @@ export const LegalUpdateSubTab: React.FC<Props> = ({ onOpenFacility, showToast }
                       className="h-9 px-3.5 rounded-lg bg-forest-600 hover:bg-forest-700 disabled:bg-slate-400 text-white font-semibold border-2 border-red-600 ring-1 ring-red-500/40 inline-flex items-center gap-1.5"
                     >
                       <CheckCircle2 className="w-4 h-4" />
-                      {applying ? 'Đang sao lưu & áp dụng...' : `Áp dụng các nội dung đã chọn (${selectedEntries.length})`}
+                      {applying
+                        ? 'Đang sao lưu & áp dụng...'
+                        : parsedEntries.length === 0
+                          ? 'Xác nhận áp dụng / Đã rà soát'
+                          : `Đồng ý áp dụng (${selectedEntries.length})`}
                     </button>
                     <button
                       type="button"
@@ -624,7 +792,7 @@ export const LegalUpdateSubTab: React.FC<Props> = ({ onOpenFacility, showToast }
             </div>
 
             {/* Policy-level changes summary & Quick Upload Official Appendix I */}
-            {(activeProposal.policy_changes || parsedEntries.length === 0) && (
+            {(activeProposal.policy_changes || parsedEntries.length === 0 || activeProposal.doc_code === '66/2026/TT-BNNMT') && (
               <div className="p-3 rounded-lg bg-sky-50/70 border border-sky-200 text-xs flex flex-wrap items-center justify-between gap-3">
                 <div className="space-y-1 flex-1 min-w-[240px]">
                   <div className="font-semibold text-sky-950">Tóm tắt thay đổi cấp văn bản ({activeProposal.doc_code}):</div>
@@ -633,40 +801,109 @@ export const LegalUpdateSubTab: React.FC<Props> = ({ onOpenFacility, showToast }
                   </p>
                 </div>
                 {activeProposal.status !== 'APPLIED' && (
-                  <label className="h-9 px-3.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-semibold inline-flex items-center gap-1.5 cursor-pointer shrink-0">
-                    <Upload className="w-4 h-4" /> Nạp Phụ lục I chính thức (.xlsx/.json) để tự động đối chiếu từng loài
-                    <input
-                      type="file"
-                      accept=".xlsx,.xls,.json"
-                      className="hidden"
-                      onChange={async (e) => {
-                        const file = e.target.files?.[0];
-                        if (!file) return;
-                        try {
-                          const prop = await importManualLegalProposal(file, {
-                            code: activeProposal.doc_code,
-                            domain: activeProposal.domain,
-                            title: activeProposal.title || activeProposal.doc_code,
-                            issued_date: activeProposal.issued_date || new Date().toISOString().slice(0, 10),
-                            effective_date: activeProposal.effective_date,
-                            relation_type: activeProposal.relation_type || 'REPLACES',
-                            target_doc_code: activeProposal.target_doc_code
-                          });
-                          if (prop) {
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    {activeProposal.doc_code === '66/2026/TT-BNNMT' && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          try {
+                            const prop = await loadTT66OfficialAppendixProposal();
                             setSelectedProposalId(prop.id);
                             setCheckedIds({});
-                            showToast(`Đã đối chiếu xong Phụ lục ${prop.doc_code}: ${prop.diff_summary}!`);
-                          } else {
-                            showToast('File không có thay đổi nào so với Danh mục loài hiện hành.');
+                            setKindFilter('');
+                            showToast(`Đã quét lại toàn bộ 241 mục TT 66/2026: ${prop.diff_summary}!`);
+                          } catch (err: any) {
+                            showToast(err?.message || 'Không thể tải file tt66_2026_animals.json');
                           }
-                        } catch (err: any) {
-                          showToast(`Lỗi đọc file Phụ lục: ${err?.message || 'Kiểm tra lại định dạng'}`);
-                        } finally {
-                          e.target.value = '';
-                        }
-                      }}
-                    />
-                  </label>
+                        }}
+                        className="h-9 px-3 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white font-semibold inline-flex items-center gap-1.5"
+                      >
+                        <RefreshCw className="w-3.5 h-3.5" /> Đối chiếu sẵn 241 mục TT 66/2026
+                      </button>
+                    )}
+                    <label className="h-9 px-3.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-semibold inline-flex items-center gap-1.5 cursor-pointer">
+                      <Upload className="w-4 h-4" /> Nạp lại file cho gói này
+                      <input
+                        type="file"
+                        accept=".xlsx,.xls,.json"
+                        className="hidden"
+                        onChange={async (e) => {
+                          const file = e.target.files?.[0];
+                          if (!file) return;
+                          try {
+                            const prop = await importManualLegalProposal(file, {
+                              code: activeProposal.doc_code,
+                              domain: activeProposal.domain,
+                              title: activeProposal.title || activeProposal.doc_code,
+                              issued_date: activeProposal.issued_date || new Date().toISOString().slice(0, 10),
+                              effective_date: activeProposal.effective_date,
+                              relation_type: activeProposal.relation_type || 'REPLACES',
+                              target_doc_code: activeProposal.target_doc_code
+                            });
+                            if (prop) {
+                              setSelectedProposalId(prop.id);
+                              setCheckedIds({});
+                              showToast(`Đã đối chiếu xong Phụ lục ${prop.doc_code}: ${prop.diff_summary}!`);
+                            } else {
+                              showToast('File không có thay đổi nào so với Danh mục loài hiện hành.');
+                            }
+                          } catch (err: any) {
+                            showToast(`Lỗi đọc file Phụ lục: ${err?.message || 'Kiểm tra lại định dạng'}`);
+                          } finally {
+                            e.target.value = '';
+                          }
+                        }}
+                      />
+                    </label>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* 10-Category Clickable Summary Stats Bar (synced with dropdown filter) */}
+            {parsedEntries.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5 text-[11px] bg-slate-50 border border-slate-200 rounded-lg p-2">
+                <button
+                  type="button"
+                  onClick={() => setKindFilter('')}
+                  className={`px-2 py-1 rounded-md border font-semibold transition ${
+                    kindFilter === ''
+                      ? 'bg-forest-700 text-white border-forest-700'
+                      : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+                  }`}
+                >
+                  Biến động chính ({parsedEntries.filter((e) => e.change_kind !== 'GENUS_UNCHANGED').length})
+                </button>
+                {STAT_CHIP_ORDER.filter((c) => (kindCounts[c.kind] || 0) > 0).map((chip) => {
+                  const cnt = kindCounts[chip.kind] || 0;
+                  const active = kindFilter === chip.kind;
+                  const b = CHANGE_BADGE[chip.kind];
+                  const chipLabel =
+                    activeProposal.domain === 'CITES_APPENDIX' && chip.kind === 'UPGRADED'
+                      ? 'Bổ sung / Nâng bậc CITES'
+                      : chip.shortLabel;
+                  return (
+                    <button
+                      key={chip.kind}
+                      type="button"
+                      onClick={() => setKindFilter(active ? '' : chip.kind)}
+                      className={`px-2 py-1 rounded-md border font-semibold transition ${
+                        active ? 'ring-2 ring-forest-600 ' + b.cls : b.cls + ' opacity-90 hover:opacity-100'
+                      }`}
+                    >
+                      {chipLabel}: <b>{cnt}</b>
+                    </button>
+                  );
+                })}
+                {typeof activeProposal.total_scanned_count === 'number' && activeProposal.total_scanned_count > 0 && (
+                  <span className="px-2 py-1 rounded-md border border-slate-300 bg-white text-slate-700">
+                    Tổng loài đã quét: <b>{activeProposal.total_scanned_count}</b>
+                  </span>
+                )}
+                {typeof activeProposal.exact_unchanged_count === 'number' && activeProposal.exact_unchanged_count > 0 && (
+                  <span className="px-2 py-1 rounded-md border border-slate-200 bg-white text-slate-500">
+                    Khớp đích danh giữ nguyên: <b>{activeProposal.exact_unchanged_count}</b>
+                  </span>
                 )}
               </div>
             )}
@@ -679,12 +916,15 @@ export const LegalUpdateSubTab: React.FC<Props> = ({ onOpenFacility, showToast }
                   onChange={(e) => setKindFilter(e.target.value)}
                   className="h-8 rounded-lg border border-slate-300 px-2.5 bg-white"
                 >
-                  <option value="">Tất cả loại biến động ({parsedEntries.length})</option>
-                  <option value="UPGRADED">Nâng bậc bảo vệ</option>
-                  <option value="DOWNGRADED">Hạ bậc bảo vệ</option>
-                  <option value="ADDED">Loài mới bổ sung</option>
-                  <option value="RENAMED">Đổi tên / Đồng nghĩa</option>
-                  <option value="REMOVED">Đưa ra khỏi phụ lục</option>
+                  <option value="">Biến động chính ({parsedEntries.filter((e) => e.change_kind !== 'GENUS_UNCHANGED').length})</option>
+                  {STAT_CHIP_ORDER.map((c) => (
+                    <option key={c.kind} value={c.kind}>
+                      {activeProposal.domain === 'CITES_APPENDIX' && c.kind === 'UPGRADED'
+                        ? 'Bổ sung / Nâng bậc CITES'
+                        : c.shortLabel}{' '}
+                      ({kindCounts[c.kind] || 0})
+                    </option>
+                  ))}
                 </select>
                 <label className="inline-flex items-center gap-1.5 cursor-pointer font-medium text-slate-700">
                   <input
@@ -729,12 +969,14 @@ export const LegalUpdateSubTab: React.FC<Props> = ({ onOpenFacility, showToast }
                   type="button"
                   onClick={() => {
                     const next: Record<string, boolean> = {};
-                    parsedEntries.forEach((e) => (next[e.id] = true));
+                    parsedEntries.forEach((e) => {
+                      next[e.id] = isSpeciesPlusProposal ? isLocalEntry(e) : true;
+                    });
                     setCheckedIds(next);
                   }}
                   className="text-forest-700 hover:underline font-medium"
                 >
-                  Chọn tất cả
+                  {isSpeciesPlusProposal ? 'Chọn tất cả loài địa phương' : 'Chọn tất cả'}
                 </button>
                 <span className="text-slate-300">|</span>
                 <button
@@ -766,10 +1008,14 @@ export const LegalUpdateSubTab: React.FC<Props> = ({ onOpenFacility, showToast }
                   </tr>
                 </thead>
                 <tbody>
-                  {filteredEntries.map((entry) => {
-                    const badge = CHANGE_BADGE[entry.change_kind];
+                  {mainTableEntries.map((entry) => {
+                    const badge = CHANGE_BADGE[entry.change_kind] || CHANGE_BADGE.PRIORITY_UPDATED;
                     const isExpanded = expandedImpactId === entry.id;
                     const canEdit = activeProposal.status !== 'APPLIED';
+                    const effPriNew =
+                      entry.vn_priority_new !== undefined
+                        ? Boolean(entry.vn_priority_new)
+                        : entry.vn_group_new === 'Ưu tiên bảo vệ';
                     const patchEntry = async (patch: Partial<LegalDiffEntry>) => {
                       const next = parsedEntries.map((x) => (x.id === entry.id ? { ...x, ...patch } : x));
                       await saveProposalDraftEntries(activeProposal.id, next);
@@ -781,7 +1027,7 @@ export const LegalUpdateSubTab: React.FC<Props> = ({ onOpenFacility, showToast }
                           <td className="px-2 py-2 text-center">
                             <input
                               type="checkbox"
-                              checked={isRowChecked(entry.id)}
+                              checked={isRowChecked(entry)}
                               onChange={(e) =>
                                 setCheckedIds((prev) => ({ ...prev, [entry.id]: e.target.checked }))
                               }
@@ -794,8 +1040,8 @@ export const LegalUpdateSubTab: React.FC<Props> = ({ onOpenFacility, showToast }
                                 <input
                                   value={entry.vietnamese_name_new}
                                   onChange={(e) => void patchEntry({ vietnamese_name_new: e.target.value })}
-                                  placeholder="Tên tiếng Việt..."
-                                  className="w-full h-7 px-1.5 rounded border border-slate-200 focus:border-forest-400 font-semibold text-forest-950 outline-none"
+                                  placeholder="Chưa có tên tiếng Việt..."
+                                  className="w-full h-7 px-1.5 rounded border border-slate-200 focus:border-forest-400 font-semibold text-forest-950 outline-none placeholder:italic placeholder:font-normal placeholder:text-slate-400"
                                 />
                                 <input
                                   value={entry.scientific_name}
@@ -803,6 +1049,32 @@ export const LegalUpdateSubTab: React.FC<Props> = ({ onOpenFacility, showToast }
                                   placeholder="Tên khoa học..."
                                   className="w-full h-7 px-1.5 rounded border border-slate-200 focus:border-forest-400 italic text-slate-700 outline-none"
                                 />
+                                {entry.scientific_name_old && (
+                                  <div className="text-[10px] text-blue-700 italic">
+                                    Tên KH cũ: {entry.scientific_name_old} → <b>{entry.scientific_name}</b>
+                                  </div>
+                                )}
+                                {entry.match_badge_label && (
+                                  <div
+                                    className={`inline-block text-[10px] font-semibold px-1.5 py-0.5 rounded border ${
+                                      entry.match_tier === 'genus_rule'
+                                        ? 'bg-amber-50 text-amber-900 border-amber-300'
+                                        : entry.match_tier === 'species_old_name'
+                                          ? 'bg-blue-50 text-blue-900 border-blue-300'
+                                          : 'bg-slate-100 text-slate-700 border-slate-300'
+                                    }`}
+                                  >
+                                    {entry.match_badge_label}
+                                  </div>
+                                )}
+                                {entry.genus_rule_source && (
+                                  <div className="text-[10px] text-amber-800">Nhóm loài gốc: {entry.genus_rule_source}</div>
+                                )}
+                                {isImportExceptionSpecies(entry.scientific_name, entry.has_import_exception) && (
+                                  <div className="text-[10px] font-medium text-amber-900 bg-amber-50 border border-amber-200 rounded px-1.5 py-0.5">
+                                    ⚠️ {entry.import_exception_note || IMPORT_EXCEPTION_LABEL}
+                                  </div>
+                                )}
                                 <input
                                   value={entry.note}
                                   onChange={(e) => void patchEntry({ note: e.target.value })}
@@ -812,7 +1084,11 @@ export const LegalUpdateSubTab: React.FC<Props> = ({ onOpenFacility, showToast }
                               </>
                             ) : (
                               <>
-                                <div className="font-semibold text-forest-950">{entry.vietnamese_name_new}</div>
+                                {entry.vietnamese_name_new?.trim() ? (
+                                  <div className="font-semibold text-forest-950">{entry.vietnamese_name_new}</div>
+                                ) : (
+                                  <div className="italic text-slate-400">Chưa có tên tiếng Việt</div>
+                                )}
                                 <div className="italic text-slate-500">{entry.scientific_name}</div>
                                 {entry.note && <div className="text-[11px] text-slate-600 mt-0.5">{entry.note}</div>}
                               </>
@@ -820,41 +1096,67 @@ export const LegalUpdateSubTab: React.FC<Props> = ({ onOpenFacility, showToast }
                           </td>
                           <td className="px-2 py-2 text-center whitespace-nowrap">
                             <span className={`px-2 py-0.5 rounded border font-semibold text-[11px] ${badge.cls}`}>
-                              {badge.label}
+                              {activeProposal.domain === 'CITES_APPENDIX' && entry.change_kind === 'UPGRADED'
+                                ? 'Bổ sung / Nâng bậc CITES'
+                                : badge.label}
                             </span>
                           </td>
                           <td className="px-2.5 py-2 text-center">
-                            <div className="text-[11px] text-slate-700">VN: <b>{entry.vn_group_old}</b></div>
-                            <div className="text-[11px] text-slate-600">CITES: <b>{entry.cites_old}</b></div>
+                            <div className="text-[11px] text-slate-700">VN: <b>{entry.vn_group_old || 'Không thuộc nhóm VN'}</b></div>
+                            <div className="text-[11px] text-slate-600">
+                              Ưu tiên: <b className={entry.vn_priority_old ? 'text-amber-700' : 'text-slate-500'}>{entry.vn_priority_old ? 'Có' : 'Không'}</b>
+                            </div>
+                            <div className="text-[10px] text-slate-500">CITES: {entry.cites_old}</div>
                             {entry.vietnamese_name_old && entry.vietnamese_name_old !== '—' && entry.vietnamese_name_old !== entry.vietnamese_name_new && (
-                              <div className="text-[10px] text-slate-400">{entry.vietnamese_name_old}</div>
+                              <div className="text-[10px] text-slate-400">Tên cũ: {entry.vietnamese_name_old}</div>
                             )}
                           </td>
                           <td className="px-2.5 py-1.5">
                             {canEdit ? (
-                              <div className="grid grid-cols-2 gap-1.5">
+                              <div className="grid grid-cols-3 gap-1">
                                 <div>
-                                  <label className="block text-[10px] text-slate-500 mb-0.5">Nhóm VN mới</label>
+                                  <label className="block text-[10px] text-slate-500 mb-0.5">Nhóm VN</label>
                                   <select
-                                    value={entry.vn_group_new || 'Thông thường'}
-                                    onChange={(e) => void patchEntry({ vn_group_new: e.target.value })}
+                                    value={entry.vn_group_new ?? ''}
+                                    onChange={(e) => {
+                                      const nextG = e.target.value;
+                                      void patchEntry({
+                                        vn_group_new: nextG,
+                                        vn_priority_new: nextG === 'Ưu tiên bảo vệ'
+                                      });
+                                    }}
                                     className="w-full h-7 rounded border border-slate-300 bg-white px-1 text-[11px] font-semibold text-forest-900"
                                   >
+                                    <option value="">Không thuộc VN</option>
                                     <option value="—">— (Giữ nguyên)</option>
+                                    <option value="Ưu tiên bảo vệ">Ưu tiên bảo vệ</option>
                                     <option value="IB">IB</option>
                                     <option value="IIB">IIB</option>
-                                    <option value="Ưu tiên bảo vệ">Ưu tiên bảo vệ</option>
                                     <option value="Thông thường">Thông thường</option>
                                   </select>
                                 </div>
                                 <div>
-                                  <label className="block text-[10px] text-slate-500 mb-0.5">Phụ lục CITES</label>
+                                  <label className="block text-[10px] text-slate-500 mb-0.5">Ưu tiên BV</label>
                                   <select
-                                    value={entry.cites_new || 'Không'}
-                                    onChange={(e) => void patchEntry({ cites_new: e.target.value })}
-                                    className="w-full h-7 rounded border border-slate-300 bg-white px-1 text-[11px] font-semibold text-forest-900"
+                                    disabled={activeProposal.domain === 'CITES_APPENDIX'}
+                                    value={effPriNew ? 'yes' : 'no'}
+                                    onChange={(e) => void patchEntry({ vn_priority_new: e.target.value === 'yes' })}
+                                    className="w-full h-7 rounded border border-slate-300 bg-white disabled:bg-slate-100 px-1 text-[11px] font-semibold text-amber-800"
                                   >
-                                    <option value="—">— (Giữ nguyên)</option>
+                                    <option value="yes">Có</option>
+                                    <option value="no">Không</option>
+                                  </select>
+                                </div>
+                                <div>
+                                  <label className="block text-[10px] text-slate-500 mb-0.5">CITES</label>
+                                  <select
+                                    disabled={activeProposal.domain === 'VN_APPENDIX'}
+                                    value={activeProposal.domain === 'VN_APPENDIX' ? '—' : entry.cites_new || 'Không'}
+                                    onChange={(e) => void patchEntry({ cites_new: e.target.value })}
+                                    className="w-full h-7 rounded border border-slate-300 bg-white disabled:bg-slate-100 disabled:text-slate-400 px-1 text-[11px] font-semibold text-forest-900"
+                                    title={activeProposal.domain === 'VN_APPENDIX' ? 'Nhánh Việt Nam không tác động cột Phụ lục CITES' : undefined}
+                                  >
+                                    <option value="—">—</option>
                                     <option value="I">I</option>
                                     <option value="II">II</option>
                                     <option value="III">III</option>
@@ -864,8 +1166,9 @@ export const LegalUpdateSubTab: React.FC<Props> = ({ onOpenFacility, showToast }
                               </div>
                             ) : (
                               <div className="text-center">
-                                <div className="font-bold text-forest-900">VN: {entry.vn_group_new}</div>
-                                <div className="font-bold text-forest-800">CITES: {entry.cites_new}</div>
+                                <div className="font-bold text-forest-900">VN: {entry.vn_group_new || 'Không thuộc nhóm VN'}</div>
+                                <div className="text-[11px] font-semibold text-amber-800">Ưu tiên: {effPriNew ? 'Có' : 'Không'}</div>
+                                <div className="text-[10px] text-slate-500">CITES: {entry.cites_new}</div>
                               </div>
                             )}
                           </td>
@@ -888,6 +1191,7 @@ export const LegalUpdateSubTab: React.FC<Props> = ({ onOpenFacility, showToast }
                               <button
                                 type="button"
                                 onClick={async () => {
+                                  if (!window.confirm(`Xác nhận xóa dòng thay đổi "${entry.vietnamese_name_new || entry.vietnamese_name_old || entry.scientific_name}" khỏi bản nháp?`)) return;
                                   const next = parsedEntries.filter((x) => x.id !== entry.id);
                                   await saveProposalDraftEntries(activeProposal.id, next);
                                 }}
@@ -934,18 +1238,77 @@ export const LegalUpdateSubTab: React.FC<Props> = ({ onOpenFacility, showToast }
                       </React.Fragment>
                     );
                   })}
-                  {filteredEntries.length === 0 && (
+                  {mainTableEntries.length === 0 && (
                     <tr>
                       <td colSpan={activeProposal.status !== 'APPLIED' ? 7 : 6} className="p-6 text-center text-slate-500">
-                        {parsedEntries.length === 0
-                          ? 'Chưa có danh sách loài chi tiết — hãy bấm "Nạp Phụ lục I chính thức (.xlsx/.json)" hoặc "+ Thêm dòng thay đổi" ở trên.'
-                          : 'Không có loài thay đổi nào khớp bộ lọc đang chọn.'}
+                        {isSpeciesPlusProposal && globalSpeciesPlusEntries.length > 0
+                          ? `Không có loài nào trong Danh mục loài hiện hành của địa phương bị thay đổi trong đợt quét ${activeProposal.doc_code} (các loài ngoại lai toàn cầu được ẩn gọn bên dưới và mặc định KHÔNG chọn).`
+                          : parsedEntries.length === 0
+                            ? 'Chưa có danh sách loài chi tiết — hãy bấm "Nạp Phụ lục I chính thức (.xlsx/.json)" hoặc "+ Thêm dòng thay đổi" ở trên.'
+                            : 'Không có loài thay đổi nào khớp bộ lọc đang chọn.'}
                       </td>
                     </tr>
                   )}
                 </tbody>
               </table>
             </div>
+
+            {/* Collapsible Global CITES Species+ section (UNCHECKED by default — never auto-imports!) */}
+            {isSpeciesPlusProposal && globalSpeciesPlusEntries.length > 0 && (
+              <div className="border border-slate-200 rounded-lg bg-slate-50/70 overflow-hidden text-xs">
+                <button
+                  type="button"
+                  onClick={() => setShowGlobalSpeciesPlus((v) => !v)}
+                  className="w-full px-3.5 py-2.5 flex items-center justify-between text-left hover:bg-slate-100/80 transition"
+                >
+                  <span className="font-semibold text-slate-700">
+                    Loài CITES toàn cầu chưa có trong danh mục địa phương ({globalSpeciesPlusEntries.length} loài · mặc định bỏ chọn)
+                  </span>
+                  <span className="text-[11px] text-forest-700 font-medium">
+                    {showGlobalSpeciesPlus ? 'Thu gọn ▲' : 'Mở xem ▼'}
+                  </span>
+                </button>
+                {showGlobalSpeciesPlus && (
+                  <div className="border-t border-slate-200 max-h-80 overflow-y-auto scroll-thin bg-white">
+                    <table className="min-w-full text-xs">
+                      <thead className="bg-slate-100 sticky top-0">
+                        <tr>
+                          <th className="px-2 py-1.5 text-center w-12">Chọn</th>
+                          <th className="px-2.5 py-1.5 text-left">Tên khoa học &amp; Ghi chú</th>
+                          <th className="px-2.5 py-1.5 text-center w-28">Phụ lục CITES</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {globalSpeciesPlusEntries.map((entry) => (
+                          <tr key={entry.id} className="border-t border-slate-100 hover:bg-slate-50">
+                            <td className="px-2 py-1.5 text-center">
+                              <input
+                                type="checkbox"
+                                checked={isRowChecked(entry)}
+                                onChange={(e) =>
+                                  setCheckedIds((prev) => ({ ...prev, [entry.id]: e.target.checked }))
+                                }
+                                className="accent-[#2f7a47] w-4 h-4"
+                              />
+                            </td>
+                            <td className="px-2.5 py-1.5">
+                              <div className="italic font-medium text-slate-800">{entry.scientific_name}</div>
+                              <div className="text-[11px] text-slate-400">
+                                {entry.vietnamese_name_new?.trim() || 'Chưa có tên tiếng Việt'}
+                                {entry.note ? ` · ${entry.note}` : ''}
+                              </div>
+                            </td>
+                            <td className="px-2.5 py-1.5 text-center font-semibold text-amber-800">
+                              {entry.cites_new}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         )}
       </div>

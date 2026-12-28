@@ -1,5 +1,9 @@
 import * as XLSX from 'xlsx';
-import { buildStyledWorksheet, writeStyledWorkbook } from '../utils/excelStyleHelper';
+import {
+  buildStyledWorksheet,
+  writeStyledWorkbook,
+  type ExcelColumnDropdown
+} from '../utils/excelStyleHelper';
 
 export type DataType = 'text' | 'number' | 'date' | 'coord' | 'select' | 'multiselect' | 'boolean';
 
@@ -38,11 +42,20 @@ export interface RowError {
   message: string;
 }
 
+export interface RowWarning {
+  row: number;
+  key: string;
+  label: string;
+  rawValue: string;
+  message: string;
+}
+
 export interface ImportPreviewResult {
   rows: Record<string, any>[];
   violations: ViolationRow[];
   newColumns: NewColumnSuggestion[];
   errors: RowError[];
+  warnings: RowWarning[];
   mapped: Record<number, string>;
   total: number;
 }
@@ -153,11 +166,21 @@ export async function parseThreeTierExcel(file: File, registry: FieldRegistryIte
   const cellAt = (r: number, c: number): unknown => (ws[XLSX.utils.encode_cell({ r, c })] as XLSX.CellObject | undefined)?.v;
 
   const mm = new Map<string, unknown>();
+  const bodyMergeVal = new Map<string, unknown>();
   for (const m of ws['!merges'] ?? []) {
     const v = cellAt(m.s.r, m.s.c);
     for (let r = m.s.r; r <= Math.min(m.e.r, H0 + HR - 1); r++) for (let c = m.s.c; c <= m.e.c; c++) mm.set(`${r},${c}`, v);
+    if (m.e.r >= H0 + HR) {
+      for (let r = Math.max(m.s.r, H0 + HR); r <= m.e.r; r++) {
+        for (let c = m.s.c; c <= m.e.c; c++) bodyMergeVal.set(`${r},${c}`, v);
+      }
+    }
   }
   const hv = (r: number, c: number): string => clean(mm.get(`${r},${c}`) ?? cellAt(r, c));
+  const bodyCellAt = (r: number, c: number): unknown => {
+    const direct = cellAt(r, c);
+    return !empty(direct) ? direct : bodyMergeVal.get(`${r},${c}`);
+  };
 
   const tiers: Map<string, FieldRegistryItem[]>[] = [new Map(), new Map(), new Map()];
   const add = (t: number, n: string, f: FieldRegistryItem): void => {
@@ -205,6 +228,8 @@ export async function parseThreeTierExcel(file: File, registry: FieldRegistryIte
   const rows: Record<string, any>[] = [];
   const violations: ViolationRow[] = [];
   const errors: RowError[] = [];
+  const warnings: RowWarning[] = [];
+  const OPTIONAL_AUTO_KEYS = new Set(['vn_classification', 'cites_classification', 'vn_priority']);
   const vcols = cols.filter((x) => x.f.is_violation);
   const keyOf = (n: { header: string }, i: number): string => {
     const base = slug(n.header);
@@ -219,18 +244,37 @@ export async function parseThreeTierExcel(file: File, registry: FieldRegistryIte
 
     for (const { c, f } of cols) {
       if (f.is_violation) continue;
-      const raw = cellAt(r, c);
+      const raw = bodyCellAt(r, c);
       if (empty(raw)) {
-        if (f.required) errors.push({ row: rn, key: f.key, message: 'Thiếu trường bắt buộc' });
+        if (f.required && !OPTIONAL_AUTO_KEYS.has(f.key)) {
+          warnings.push({
+            row: rn,
+            key: f.key,
+            label: f.label,
+            rawValue: '',
+            message: 'Thiếu trường bắt buộc — cần kiểm tra/bổ sung'
+          });
+        }
         continue;
       }
       const x = conv(f, raw);
-      if (x.err) errors.push({ row: rn, key: f.key, message: x.err });
-      else row[f.key] = x.v;
+      if (x.err) {
+        // Keep raw value & surface as a verifiable warning instead of hard-blocking import
+        row[f.key] = raw instanceof Date ? parseDate(raw) ?? String(raw) : String(raw).trim();
+        warnings.push({
+          row: rn,
+          key: f.key,
+          label: f.label,
+          rawValue: String(row[f.key]),
+          message: x.err
+        });
+      } else {
+        row[f.key] = x.v;
+      }
     }
 
     nc.forEach((n, i) => {
-      const raw = cellAt(r, n.c);
+      const raw = bodyCellAt(r, n.c);
       if (empty(raw)) return;
       const s = raw instanceof Date ? parseDate(raw) ?? '' : String(raw).trim();
       row[ncKeys[i]] = s;
@@ -279,7 +323,7 @@ export async function parseThreeTierExcel(file: File, registry: FieldRegistryIte
     samples: n.vals.slice(0, 5),
   }));
 
-  return { rows, violations, newColumns, errors, mapped, total: rows.length };
+  return { rows, violations, newColumns, errors, warnings, mapped, total: rows.length };
 }
 
 const cell = (v: any): any =>
@@ -321,9 +365,9 @@ export function exportThreeTierTemplate(registry: FieldRegistryItem[], rows: Rec
   const SPECIES_KEYS = new Set([
     'species_vietnamese_name',
     'species_scientific_name',
+    'species_farming_form',
     'vn_classification',
     'cites_classification',
-    'breeding_purpose',
     'quantity_total',
     'quantity_parent_male',
     'quantity_parent_female',
@@ -365,7 +409,12 @@ export function exportThreeTierTemplate(registry: FieldRegistryItem[], rows: Rec
     i = j;
   }
 
-  const aoa = [...grid, ...body];
+  // For blank template exports, include 20 crisp empty input rows & attach Excel dropdown validation up to row 300
+  const isBlankTemplate = rows.length === 0;
+  const blankRows: any[][] = isBlankTemplate
+    ? Array.from({ length: 20 }, () => Array<string>(sorted.length).fill(''))
+    : [];
+  const aoa = [...grid, ...body, ...blankRows];
   const sttIdx = sorted.findIndex((f) => f.key === 'stt');
   const ws = buildStyledWorksheet({
     aoa,
@@ -377,5 +426,28 @@ export function exportThreeTierTemplate(registry: FieldRegistryItem[], rows: Rec
     colCount: sorted.length,
     centerColIndices: sttIdx >= 0 ? [sttIdx] : []
   });
-  writeStyledWorkbook([{ name: SHEET, ws }], 'mau_nhap_lieu.xlsx');
+
+  const dropdowns: ExcelColumnDropdown[] = [];
+  if (isBlankTemplate) {
+    sorted.forEach((f, colIdx) => {
+      const opts =
+        f.data_type === 'boolean'
+          ? ['Có', 'Không']
+          : Array.isArray(f.options) && f.options.length > 0
+            ? f.options
+            : [];
+      if (opts.length > 0) {
+        dropdowns.push({
+          colIndex: colIdx,
+          startRow: 4, // 1-based Excel row right below 3-tier header
+          endRow: 300,
+          label: f.label,
+          options: opts,
+          allowCustomMulti: f.key === 'breeding_purpose' || f.data_type === 'multiselect'
+        });
+      }
+    });
+  }
+
+  writeStyledWorkbook([{ name: SHEET, ws, dropdowns }], 'mau_nhap_lieu.xlsx');
 }

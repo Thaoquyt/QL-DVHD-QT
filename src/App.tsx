@@ -57,6 +57,7 @@ import {
   checkLegalRegistryUpdates,
   getLegalBannerAlerts,
   LEGAL_ALERTS_EVENT,
+  reconcileLegalStatesInDb,
   shouldRunScheduledLegalCheck
 } from './engines/legalUpdateEngine';
 import { MODULES, type ModuleId } from './types/navigation';
@@ -68,6 +69,7 @@ import { ReportsModule } from './modules/ReportsModule';
 import { ExcelModule } from './modules/ExcelModule';
 import { AuditRegistryModule } from './modules/AuditRegistryModule';
 import { SyncBackupModule } from './modules/SyncBackupModule';
+import { InfoModule } from './modules/InfoModule';
 
 export const App: React.FC = () => {
   const [activeModule, setActiveModule] = useState<ModuleId>('dashboard');
@@ -188,7 +190,8 @@ export const App: React.FC = () => {
       syncMeta,
       branding,
       legalBatches,
-      firstRef,
+      activeVnLegalDocs,
+      firstVnRef,
       facCount,
       mergePreviewSnap,
       pendingUploadsCount,
@@ -199,7 +202,10 @@ export const App: React.FC = () => {
       db.sync_metadata.get('sync-primary'),
       db.app_settings.get('branding'),
       db.legal_update_batches.filter((b) => !b.is_deleted && b.scope === 'VN' && b.status === 'completed').toArray(),
-      db.classification_refs.toCollection().first(),
+      db.legal_documents.filter((d) => !d.is_deleted && d.domain === 'VN_APPENDIX' && d.status === 'ACTIVE').toArray(),
+      db.classification_refs
+        .filter((r) => !r.is_deleted && Boolean(r.vn_document_ref) && !String(r.vn_document_ref).toUpperCase().startsWith('CITES'))
+        .first(),
       db.facilities.filter((f) => !f.is_deleted).count(),
       db.import_snapshots.get('merge_preview_snapshot'),
       db.pending_uploads.count(),
@@ -212,10 +218,14 @@ export const App: React.FC = () => {
     ]);
     const pendingRecordsCount = (pendingPerTable as number[]).reduce((sum, n) => sum + (n || 0), 0);
     const today = new Date().toISOString().slice(0, 10);
+    const activeVnDoc = [...activeVnLegalDocs].sort((a, b) =>
+      (b.effective_date || '').localeCompare(a.effective_date || '')
+    )[0];
     const activeBatch = [...legalBatches]
-      .filter((b) => b.effective_date <= today)
+      .filter((b) => b.effective_date <= today && !String(b.document_name || '').toUpperCase().startsWith('CITES'))
       .sort((a, b) => b.effective_date.localeCompare(a.effective_date))[0];
-    const activeCircular = activeBatch?.document_name || firstRef?.vn_document_ref || 'TT 85/2025';
+    const activeCircular =
+      activeVnDoc?.code || activeBatch?.document_name || firstVnRef?.vn_document_ref || '85/2025/TT-BNNMT';
     return {
       openWarnings,
       lastSyncedAt: syncMeta?.last_synced_at || '',
@@ -293,6 +303,12 @@ export const App: React.FC = () => {
       setReconnectingDrive(false);
     }
   };
+
+  // Reconcile due legal docs & already-ACTIVE 0-diff proposals safely outside useLiveQuery
+  useEffect(() => {
+    if (bootstrapping) return;
+    void reconcileLegalStatesInDb();
+  }, [bootstrapping]);
 
   // Auto-sync triggers: (1) app open online, (2) back online, (3) 8s debounce after edits, (4) every 5 minutes
   useEffect(() => {
@@ -573,25 +589,35 @@ export const App: React.FC = () => {
           sidebarCollapsed ? 'w-20' : 'w-64'
         }`}
       >
-        <div className="h-14 px-3.5 border-b border-forest-200 flex items-center gap-2.5">
+        <div
+          className={`border-b border-forest-200 bg-gradient-to-br from-forest-50 via-white to-emerald-50/70 flex items-center gap-3 ${
+            sidebarCollapsed ? 'justify-center px-2 py-3' : 'px-3.5 py-3.5'
+          }`}
+        >
           {liveBadges?.logoBase64 ? (
             <img
               src={liveBadges.logoBase64}
               alt="Logo"
-              className="w-9 h-9 rounded-lg object-cover border border-forest-200 shrink-0 bg-white"
+              className={`${
+                sidebarCollapsed ? 'w-11 h-11' : 'w-[54px] h-[54px]'
+              } rounded-xl object-cover border border-forest-200 ring-2 ring-forest-100 shrink-0 bg-white shadow-sm`}
             />
           ) : (
-            <div className="w-9 h-9 rounded-lg bg-forest-600 text-white grid place-items-center shrink-0 shadow-sm">
-              <Trees className="w-5 h-5" />
+            <div
+              className={`${
+                sidebarCollapsed ? 'w-11 h-11' : 'w-[54px] h-[54px]'
+              } rounded-xl bg-gradient-to-br from-forest-700 to-emerald-600 text-white grid place-items-center shrink-0 ring-2 ring-forest-100 shadow-sm`}
+            >
+              <Trees className={sidebarCollapsed ? 'w-6 h-6' : 'w-7 h-7'} />
             </div>
           )}
           {!sidebarCollapsed && (
-            <div className="min-w-0 flex-1">
-              <div className="font-semibold text-forest-900 text-sm leading-tight truncate">
+            <div className="min-w-0 flex-1 space-y-1">
+              <div className="font-bold text-forest-950 text-[13.5px] leading-snug break-words">
                 {liveBadges?.appName || 'QL Cơ sở nuôi ĐVHD'}
               </div>
-              <div className="text-[11px] text-slate-500 truncate">
-                {liveBadges?.appSubtitle || 'Offline-first · Kiểm lâm VN'}
+              <div className="inline-flex items-center px-1.5 py-0.5 rounded bg-forest-100/80 border border-forest-200/70 text-[10.5px] font-medium text-forest-800 leading-tight max-w-full">
+                <span className="truncate">{liveBadges?.appSubtitle || 'Kiểm lâm Việt Nam'}</span>
               </div>
             </div>
           )}
@@ -1019,6 +1045,15 @@ export const App: React.FC = () => {
                   showToast={showToast}
                 />
               )}
+              {activeModule === 'info' && (
+                <InfoModule
+                  appName={liveBadges?.appName || 'QL Cơ sở nuôi ĐVHD'}
+                  appSubtitle={liveBadges?.appSubtitle || 'Kiểm lâm Việt Nam'}
+                  logoBase64={liveBadges?.logoBase64 || undefined}
+                  activeCircular={liveBadges?.activeCircular}
+                  facCount={liveBadges?.facCount}
+                />
+              )}
             </>
           )}
         </main>
@@ -1264,9 +1299,9 @@ export const App: React.FC = () => {
                 <div className="font-semibold text-forest-900 mb-1">3. Cơ sở nuôi, Bộ lọc thẻ chip, 5 mẫu cột &amp; Bản đồ độc lập</div>
                 <ul className="text-xs text-slate-600 list-disc pl-4 space-y-1">
                   <li>Thanh tìm kiếm tự gợi ý chi tiết mọi trường lõi tạo thành <b>thẻ lọc (filter chips)</b> dùng chung cho cả Bảng và Bản đồ.</li>
-                  <li>Cơ sở nuôi nhiều loài hiển thị mỗi loài 1 dòng và <b>gộp ô (rowSpan)</b> thông tin chung của cơ sở. Hỗ trợ đổi tên, thêm/bớt, đổi vị trí cột cho <b>5 mẫu cột</b> và nút <b>Xuất Excel</b> giữ nguyên gộp tầng &amp; gộp ô.</li>
-                  <li>Trong Hồ sơ chi tiết: tách riêng <b>Chủ sở hữu</b> &amp; <b>Người quản lý trực tiếp</b> (có ô tick copy nhanh và ô tick đổi sang chủ cũ), tách riêng <b>Giấy ĐKKD</b> &amp; <b>Mã số thuế</b>, nút <b>Chuyển mã vào lịch sử</b>, nút <b>Xem</b> tải ảnh/file lên Drive, và click tên loài để sửa đồng bộ về Danh mục loài.</li>
-                  <li>Chế độ Bản đồ hỗ trợ <b>Xuất bản đồ HTML độc lập</b> (mở offline), <b>Xuất KML (Google Earth)</b> và danh sách cơ sở thiếu/sai tọa độ.</li>
+                  <li>Cơ sở nuôi nhiều loài hiển thị mỗi loài 1 dòng và <b>gộp ô (rowSpan)</b> thông tin chung của cơ sở. Hỗ trợ <b>5 mẫu cột</b>, kéo-thả / mũi tên <code>← →</code> / <b>sửa số thứ tự nhóm cột</b>, thêm nhanh từ <b>Các cột đang ẩn</b>, và nút <b>Xuất Excel</b> tự tạo sẵn <b>Dropdown chọn giá trị</b>.</li>
+                  <li>Trong Hồ sơ chi tiết: chọn nhiều <b>Mục đích nuôi của cơ sở</b>, khai báo <b>Hình thức nuôi</b> theo từng loài (tự tổng hợp cho cơ sở), quản lý <b>Lịch sử Giấy ĐKKD</b> (kèm ảnh/PDF), tách riêng <b>Chủ sở hữu</b> &amp; <b>Người quản lý trực tiếp</b>, <b>Chuyển mã vào lịch sử</b>, xem/thay đổi mọi ảnh &amp; PDF đính kèm.</li>
+                  <li>Chế độ Bản đồ tự động căn tỷ lệ hiển thị toàn bộ cơ sở nuôi, hỗ trợ <b>Xuất bản đồ HTML độc lập</b> (mở offline), <b>Xuất KML (Google Earth)</b> và danh sách cơ sở thiếu/sai tọa độ.</li>
                 </ul>
               </div>
 
@@ -1287,16 +1322,16 @@ export const App: React.FC = () => {
               <div className="p-3 rounded-lg bg-white border border-forest-200">
                 <div className="font-semibold text-forest-900 mb-1">6. Xuất/Nhập Excel, Phân loại VN/CITES &amp; Cây địa danh</div>
                 <ul className="text-xs text-slate-600 list-disc pl-4 space-y-1">
-                  <li>Mục <b>Thông tin cơ sở nuôi</b>: khi nhập file Excel có cột mới chưa có trong dữ liệu lõi, hệ thống cho chọn <b>Thêm mới trường lõi</b> hoặc <b>Gộp vào trường có sẵn</b>, kèm nút <b>Hoàn tác lần nhập gần nhất</b>.</li>
-                  <li>Mục <b>Phân loại</b> (tách riêng Việt Nam &amp; CITES): có đủ 3 chức năng <i>Xuất biểu mẫu chuẩn</i>, <i>Xem và chỉnh sửa danh sách</i>, và <i>Nhập biểu mẫu</i> (văn bản có ngày hiệu lực tương lai được lưu chờ và tự thông báo khi đến ngày).</li>
-                  <li><b>Cây địa danh 3 cấp</b> cho phép thêm/sửa/xóa đủ cả cấp Tỉnh/TP, Xã/Phường và Thôn/TDP.</li>
+                  <li>Mục <b>Thông tin cơ sở nuôi</b>: hỗ trợ <b>Tùy chỉnh cột mẫu trống</b> (kéo-thả, mũi tên, sửa số thứ tự nhóm, đồng bộ 1-1 theo Tab 2) và tự gắn <b>Dropdown chọn sẵn</b> trong file Excel mẫu trống; khi nhập Excel có cột mới sẽ đề xuất <b>Thêm mới</b> hoặc <b>Gộp vào trường sẵn có</b>, kèm <b>Hoàn tác lần nhập gần nhất</b>.</li>
+                  <li>Mục <b>Phân loại</b> (tách riêng Việt Nam &amp; CITES — hiện hành: <code>{liveBadges?.activeCircular || '85/2025/TT-BNNMT'}</code>): có đủ 3 chức năng <i>Xuất biểu mẫu chuẩn</i>, <i>Xem và chỉnh sửa danh sách</i>, và <i>Nhập biểu mẫu</i>.</li>
+                  <li><b>Cây địa danh 3 cấp</b> cho phép thêm/sửa/xóa đủ cả cấp Tỉnh/TP, Xã/Phường và Thôn/TDP (mọi thao tác Xóa đều yêu cầu xác nhận lại).</li>
                 </ul>
               </div>
 
               <div className="p-3 rounded-lg bg-white border border-forest-200">
-                <div className="font-semibold text-forest-900 mb-1">7. Báo cáo định kỳ phân tầng ngang</div>
+                <div className="font-semibold text-forest-900 mb-1">7. Báo cáo định kỳ (Mẫu 40, Mẫu 41 &amp; Báo cáo tùy chỉnh)</div>
                 <p className="text-xs text-slate-600">
-                  Mỗi báo cáo hiển thị thành 1 thẻ riêng (chỉnh sửa lịch nộp, nhập biểu mẫu Excel &amp; ánh xạ cột, lọc theo <b>Đơn vị quản lý</b>). Có <b>bảng xem trước chỉnh sửa trực tiếp</b> mà không ảnh hưởng dữ liệu gốc, sau đó xuất <b>Excel (.xlsx)</b>, <b>Word (.docx)</b> hoặc <b>PDF (.pdf)</b> giữ đúng cấu trúc phân tầng ngang: <code>A, B, C...</code> (Xã/phường) → <code>I., II., III...</code> (Thôn/TDP) → <code>1, 2, 3...</code> (Cơ sở nuôi).
+                  Hỗ trợ đầy đủ <b>Báo cáo Mẫu số 40</b> và <b>Báo cáo Mẫu số 41</b> (Thông tư 65/2026/TT-BNNMT) cùng các thẻ báo cáo tùy chỉnh theo <b>Đơn vị quản lý</b> hoặc từng cơ sở riêng. Mọi báo cáo đều tổng hợp 100% từ dữ liệu thật, cho phép <b>xem trước &amp; chỉnh sửa trực tiếp</b> không ảnh hưởng dữ liệu gốc, sau đó xuất <b>Excel (.xlsx)</b> (tự đo cỡ chữ căn sát nội dung), <b>Word (.docx)</b> hoặc <b>PDF (.pdf)</b> chuẩn A4.
                 </p>
               </div>
 

@@ -25,6 +25,31 @@
   }
 }
 
+/* Global <select> vertical centering & strictly 1 single native arrow (no double arrows, pixel-balanced top/bottom padding) */
+select {
+  box-sizing: border-box !important;
+  vertical-align: middle !important;
+  background-image: none !important;
+  height: auto !important;
+  min-height: 2.25rem;
+  padding-top: 0.52rem !important;
+  padding-bottom: 0.52rem !important;
+  line-height: 1.25 !important;
+  white-space: nowrap;
+}
+
+select.h-7 {
+  min-height: 1.75rem;
+  padding-top: 0.25rem !important;
+  padding-bottom: 0.25rem !important;
+}
+
+select.h-8 {
+  min-height: 2rem;
+  padding-top: 0.38rem !important;
+  padding-bottom: 0.38rem !important;
+}
+
 .scroll-thin::-webkit-scrollbar {
   height: 8px;
   width: 8px;

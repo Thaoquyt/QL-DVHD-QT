@@ -350,14 +350,21 @@ export function buildFacilityFolderName(
  */
 export const DOC_TYPE_FOLDER_MAP: Record<string, string> = {
   owner_cccd: 'CCCD Chủ sở hữu',
+  owner_cccd_doc: 'CCCD Chủ sở hữu',
   manager_cccd: 'CCCD Người quản lý',
+  manager_cccd_doc: 'CCCD Người quản lý',
   dkkd: 'Giấy ĐKKD',
   business_reg: 'Giấy ĐKKD',
+  business_reg_doc: 'Giấy ĐKKD',
   mst: 'Mã số thuế',
   tax_code: 'Mã số thuế',
+  tax_code_doc: 'Mã số thuế',
   farming_code: 'Mã số nuôi trồng',
   facility_code: 'Mã số nuôi trồng',
+  breeding_code_doc: 'Mã số nuôi trồng',
   cites_code: 'Mã CITES BTĐDSH',
+  cites_code_doc: 'Mã CITES BTĐDSH',
+  cites_secretariat_doc: 'Mã số Ban Thư ký CITES',
   violation_decision: 'Quyết định xử phạt',
   violation: 'Quyết định xử phạt',
   cites_permit: 'Giấy phép CITES',
@@ -373,13 +380,34 @@ export function buildDocCategoryFolderName(keyOrCategory: string): string {
   const low = raw.toLowerCase();
   if (DOC_TYPE_FOLDER_MAP[low]) return DOC_TYPE_FOLDER_MAP[low];
 
-  if (low.includes('người quản lý') && low.includes('cccd')) return DOC_TYPE_FOLDER_MAP.manager_cccd;
-  if (low.includes('cccd')) return DOC_TYPE_FOLDER_MAP.owner_cccd;
-  if (low.includes('đkkd') || low.includes('dkkd') || low.includes('kinh doanh')) return DOC_TYPE_FOLDER_MAP.dkkd;
-  if (low.includes('thuế') || low === 'mst') return DOC_TYPE_FOLDER_MAP.mst;
-  if (low.includes('nuôi trồng') || low.includes('mã cơ sở')) return DOC_TYPE_FOLDER_MAP.farming_code;
-  if (low.includes('btđdsh') || low.includes('mã cites')) return DOC_TYPE_FOLDER_MAP.cites_code;
-  if (low.startsWith('violation') || low.includes('xử phạt') || low.includes('vi phạm')) {
+  if (low.startsWith('manager_cccd') || (low.includes('người quản lý') && low.includes('cccd'))) {
+    return DOC_TYPE_FOLDER_MAP.manager_cccd;
+  }
+  if (low.startsWith('owner_cccd') || low.includes('cccd')) return DOC_TYPE_FOLDER_MAP.owner_cccd;
+  if (low.startsWith('business_reg') || low.includes('đkkd') || low.includes('dkkd') || low.includes('kinh doanh')) {
+    return DOC_TYPE_FOLDER_MAP.dkkd;
+  }
+  if (
+    low.startsWith('tax_code') ||
+    low.includes('thuế') ||
+    low.includes('mã số doanh nghiệp') ||
+    low === 'mst' ||
+    low === 'msdn'
+  ) {
+    return DOC_TYPE_FOLDER_MAP.mst;
+  }
+  if (
+    low.startsWith('breeding_code') ||
+    low.startsWith('code_hist_') ||
+    low.includes('nuôi trồng') ||
+    low.includes('mã cơ sở')
+  ) {
+    return DOC_TYPE_FOLDER_MAP.farming_code;
+  }
+  if (low.startsWith('cites_code') || low.includes('btđdsh') || low.includes('mã cites')) {
+    return DOC_TYPE_FOLDER_MAP.cites_code;
+  }
+  if (low.startsWith('vio_') || low.startsWith('violation') || low.includes('xử phạt') || low.includes('vi phạm')) {
     return DOC_TYPE_FOLDER_MAP.violation_decision;
   }
   if (low.includes('giấy phép cites') || low === 'cites') return DOC_TYPE_FOLDER_MAP.cites_permit;
@@ -823,12 +851,98 @@ export async function downloadBinaryFromDrive(accessToken: string, driveFileId: 
  * Moves a Google Drive file or folder to Google Drive Trash (`trashed: true`).
  */
 export async function trashDriveFileOrFolder(accessToken: string, fileOrFolderId: string): Promise<void> {
-  if (!fileOrFolderId) return;
+  if (!fileOrFolderId || fileOrFolderId.startsWith('pending:')) return;
   await req(accessToken, `${API}${fileOrFolderId}`, {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ trashed: true })
   });
+}
+
+/**
+ * Safely renames and/or moves an existing document leaf folder on Google Drive in-place
+ * (preventing duplicate parallel folders when doc_number, doc_category, or CCCD number is edited).
+ */
+export async function renameOrMoveDocumentLeafFolderOnDrive(
+  accessToken: string,
+  hoSoFolderId: string,
+  leafFolderId: string,
+  newMeta: PendingUploadFolderMeta,
+  existingFacilityFolderId?: string
+): Promise<{
+  unitFolderId: string;
+  facilityFolderId: string;
+  facilityFolderUrl: string;
+  leafFolderId: string;
+  leafFolderUrl: string;
+}> {
+  const unitFolder = await findOrCreateFolder(accessToken, hoSoFolderId, newMeta.management_unit);
+  const unitFolderId = unitFolder.id;
+  let facilityFolderId = existingFacilityFolderId || '';
+  if (facilityFolderId) {
+    try {
+      const checkRes = await req(accessToken, `${API}${encodeURIComponent(facilityFolderId)}?fields=id,trashed`);
+      const check = await checkRes.json();
+      if (!check?.id || check.trashed) facilityFolderId = '';
+    } catch {
+      facilityFolderId = '';
+    }
+  }
+  if (!facilityFolderId) {
+    const facFolder = await findOrCreateFolder(accessToken, unitFolderId, newMeta.facility_folder);
+    facilityFolderId = facFolder.id;
+  }
+  const normalizedCategory = buildDocCategoryFolderName(newMeta.doc_category_folder);
+  const targetCategoryFolder = await findOrCreateFolder(accessToken, facilityFolderId, normalizedCategory);
+  const targetCategoryFolderId = targetCategoryFolder.id;
+  const newLeafName = sanitizeFolderName(newMeta.doc_item_folder, 60);
+
+  if (leafFolderId) {
+    try {
+      const leafRes = await req(
+        accessToken,
+        `${API}${encodeURIComponent(leafFolderId)}?fields=id,name,parents,trashed`
+      );
+      const leafInfo = await leafRes.json();
+      if (leafInfo?.id && !leafInfo.trashed) {
+        const prevParents: string[] = Array.isArray(leafInfo.parents) ? leafInfo.parents : [];
+        const needMoveParent = !prevParents.includes(targetCategoryFolderId);
+        const needRename = leafInfo.name !== newLeafName;
+
+        if (needMoveParent || needRename) {
+          const qs = new URLSearchParams();
+          if (needMoveParent) {
+            qs.set('addParents', targetCategoryFolderId);
+            if (prevParents.length > 0) qs.set('removeParents', prevParents.join(','));
+          }
+          const url = `${API}${encodeURIComponent(leafFolderId)}${qs.toString() ? `?${qs.toString()}` : ''}`;
+          await req(accessToken, url, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ name: newLeafName })
+          });
+        }
+        return {
+          unitFolderId,
+          facilityFolderId,
+          facilityFolderUrl: `https://drive.google.com/drive/folders/${facilityFolderId}`,
+          leafFolderId,
+          leafFolderUrl: `https://drive.google.com/drive/folders/${leafFolderId}`
+        };
+      }
+    } catch {
+      // Fall through if leaf folder no longer exists
+    }
+  }
+
+  const ensuredLeaf = await findOrCreateFolder(accessToken, targetCategoryFolderId, newLeafName);
+  return {
+    unitFolderId,
+    facilityFolderId,
+    facilityFolderUrl: `https://drive.google.com/drive/folders/${facilityFolderId}`,
+    leafFolderId: ensuredLeaf.id,
+    leafFolderUrl: ensuredLeaf.url
+  };
 }
 
 // ============================================================================

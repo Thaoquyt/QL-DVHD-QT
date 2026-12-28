@@ -26,7 +26,11 @@ import { formatDateVN } from '../utils/formatters';
 import { DateInputVN } from '../components/DateInputVN';
 import { useCoreData } from '../hooks/useCoreData';
 import { syncVnOptionsFromData } from '../db/seed';
-import { deletePendingLegalDocument } from '../engines/legalUpdateEngine';
+import {
+  computeVnPriorityForDoc,
+  deletePendingLegalDocument,
+  getActiveVnDocCodeFromDb
+} from '../engines/legalUpdateEngine';
 
 interface Props {
   showToast: (msg: string) => void;
@@ -37,6 +41,7 @@ export const ClassificationSubTab: React.FC<Props> = ({ showToast }) => {
   const [scope, setScope] = useState<'VN' | 'CITES'>('VN');
   const [search, setSearch] = useState('');
   const [showList, setShowList] = useState(true);
+  const [showGenusRules, setShowGenusRules] = useState(true);
   const [editingRef, setEditingRef] = useState<ClassificationRef | null>(null);
 
   // Import modal state (no hardcoded fictional future doc)
@@ -77,11 +82,24 @@ export const ClassificationSubTab: React.FC<Props> = ({ showToast }) => {
 
   const todayISO = new Date().toISOString().slice(0, 10);
 
+  const { singleSpeciesCount, genusRulesCount } = useMemo(() => {
+    const refs = data?.refs || [];
+    let single = 0;
+    let genus = 0;
+    for (const r of refs) {
+      if (r.taxon_rank === 'genus' || /\bspp?\.?$/i.test(r.scientific_name || '')) genus++;
+      else single++;
+    }
+    return { singleSpeciesCount: single, genusRulesCount: genus };
+  }, [data?.refs]);
+
   const filteredRefs = useMemo(() => {
     if (!data) return [];
     const q = search.trim().toLowerCase();
     return data.refs
       .filter((r) => {
+        const isGenus = r.taxon_rank === 'genus' || /\bspp?\.?$/i.test(r.scientific_name || '');
+        if (!showGenusRules && isGenus) return false;
         if (scope === 'CITES' && (!r.cites_appendix || r.cites_appendix === 'Không') && !q) {
           return true; // show all but user can search
         }
@@ -95,8 +113,8 @@ export const ClassificationSubTab: React.FC<Props> = ({ showToast }) => {
           r.cites_appendix.toLowerCase().includes(q)
         );
       })
-      .slice(0, 120);
-  }, [data, search, scope]);
+      .slice(0, 150);
+  }, [data, search, scope, showGenusRules]);
 
   const scopeBatches = useMemo(
     () => (data?.batches || []).filter((b) => b.scope === scope && b.status !== 'completed'),
@@ -250,6 +268,7 @@ export const ClassificationSubTab: React.FC<Props> = ({ showToast }) => {
     if (!targetItem) return;
 
     if (decision === 'approved') {
+      const activeVnDocCode = await getActiveVnDocCodeFromDb();
       const sciLower = targetItem.scientific_name.toLowerCase();
       const activeSp = await db.species
         .filter((s) => !s.is_deleted && s.scientific_name.toLowerCase() === sciLower)
@@ -257,7 +276,12 @@ export const ClassificationSubTab: React.FC<Props> = ({ showToast }) => {
       if (activeSp) {
         const patch =
           batch.scope === 'VN'
-            ? { vn_classification: targetItem.new_value, legal_source: batch.document_name, effective_date: batch.effective_date }
+            ? {
+                vn_classification: targetItem.new_value,
+                vn_priority: computeVnPriorityForDoc(targetItem.new_value, activeVnDocCode, activeSp.vn_priority),
+                legal_source: batch.document_name,
+                effective_date: batch.effective_date
+              }
             : { cites_appendix: targetItem.new_value, legal_source: batch.document_name, effective_date: batch.effective_date };
         await db.species.update(activeSp.id, {
           ...patch,
@@ -273,7 +297,11 @@ export const ClassificationSubTab: React.FC<Props> = ({ showToast }) => {
       if (existingRef) {
         await db.classification_refs.update(existingRef.id, {
           ...(batch.scope === 'VN'
-            ? { vn_group: targetItem.new_value, vn_document_ref: batch.document_name }
+            ? {
+                vn_group: targetItem.new_value,
+                vn_priority: computeVnPriorityForDoc(targetItem.new_value, activeVnDocCode, existingRef.vn_priority),
+                vn_document_ref: batch.document_name
+              }
             : { cites_appendix: targetItem.new_value }),
           updated_at: new Date().toISOString(),
           version: (existingRef.version || 1) + 1
@@ -286,7 +314,10 @@ export const ClassificationSubTab: React.FC<Props> = ({ showToast }) => {
           other_names: [],
           old_scientific_names: [],
           vn_group: batch.scope === 'VN' ? targetItem.new_value : 'Thông thường',
-          vn_priority: false,
+          vn_priority:
+            batch.scope === 'VN'
+              ? computeVnPriorityForDoc(targetItem.new_value, activeVnDocCode, false)
+              : false,
           cites_appendix: batch.scope === 'CITES' ? targetItem.new_value : 'Không',
           vn_document_ref: batch.document_name
         });
@@ -438,11 +469,24 @@ export const ClassificationSubTab: React.FC<Props> = ({ showToast }) => {
         <div className="bg-white rounded-xl border border-forest-200 overflow-hidden">
           <div className="px-4 py-2.5 bg-forest-100 border-b border-forest-200 flex flex-wrap items-center justify-between gap-2">
             <span className="font-semibold text-forest-900 text-sm">
-              Danh sách Phân loại {scope === 'VN' ? 'Việt Nam' : 'CITES'} (Tổng {data.refs.length} loài · đang hiện {filteredRefs.length})
+              Danh sách Phân loại {scope === 'VN' ? 'Việt Nam' : 'CITES'} ({singleSpeciesCount} loài{genusRulesCount > 0 ? ` + ${genusRulesCount} quy tắc cấp Giống` : ''} · đang hiện {filteredRefs.length})
             </span>
-            <div className="relative">
-              <Search className="w-4 h-4 absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
-              <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Tìm tên Việt Nam, tên khoa học, nhóm..." className="h-8 pl-8 pr-3 rounded border border-forest-300 bg-white text-xs w-64" />
+            <div className="flex flex-wrap items-center gap-2">
+              {genusRulesCount > 0 && (
+                <label className="inline-flex items-center gap-1.5 text-xs font-medium text-amber-900 bg-amber-50 border border-amber-200 rounded px-2 py-1 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={showGenusRules}
+                    onChange={(e) => setShowGenusRules(e.target.checked)}
+                    className="accent-amber-600"
+                  />
+                  Hiện quy tắc cấp Giống ({genusRulesCount})
+                </label>
+              )}
+              <div className="relative">
+                <Search className="w-4 h-4 absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
+                <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Tìm tên VN, tên khác, tên KH, nhóm..." className="h-8 pl-8 pr-3 rounded border border-forest-300 bg-white text-xs w-64" />
+              </div>
             </div>
           </div>
           <div className="overflow-x-auto max-h-[500px] scroll-thin">
@@ -457,25 +501,48 @@ export const ClassificationSubTab: React.FC<Props> = ({ showToast }) => {
                 </tr>
               </thead>
               <tbody>
-                {filteredRefs.map((r) => (
-                  <tr key={r.id} className="border-b border-forest-100 hover:bg-forest-50/40">
-                    <td className="px-3 py-2">
-                      <div className="font-medium text-forest-900">{r.vietnamese_name}</div>
-                      {r.other_names?.length > 0 && <div className="text-[11px] text-slate-500">Tên khác: {r.other_names.join(', ')}</div>}
-                    </td>
-                    <td className="px-3 py-2">
-                      <div className="italic">{r.scientific_name}</div>
-                      {r.old_scientific_names?.length > 0 && <div className="text-[11px] italic text-slate-400">KH cũ: {r.old_scientific_names.join(', ')}</div>}
-                    </td>
-                    <td className="px-3 py-2 text-center font-semibold text-forest-800">
-                      {scope === 'VN' ? r.vn_group : r.cites_appendix}
-                    </td>
-                    <td className="px-3 py-2 text-center text-slate-600">{r.vn_document_ref}</td>
-                    <td className="px-3 py-2 text-center">
-                      <button onClick={() => setEditingRef({ ...r })} className="w-7 h-7 inline-grid place-items-center rounded hover:bg-forest-100 text-forest-700"><Pencil className="w-3.5 h-3.5" /></button>
-                    </td>
-                  </tr>
-                ))}
+                {filteredRefs.map((r) => {
+                  const isCitesCodeInVn = String(r.vn_document_ref || '').trim().toUpperCase().startsWith('CITES');
+                  const vnBasisDisplay = isCitesCodeInVn ? '—' : r.vn_document_ref || '—';
+                  const citesBasisDisplay =
+                    r.cites_document_ref || (isCitesCodeInVn ? r.vn_document_ref : 'CITES-CoP20');
+                  const isGenus = r.taxon_rank === 'genus' || /\bspp?\.?$/i.test(r.scientific_name || '');
+                  return (
+                    <tr key={r.id} className={`border-b border-forest-100 ${isGenus ? 'bg-amber-50/40 hover:bg-amber-50/70' : 'hover:bg-forest-50/40'}`}>
+                      <td className="px-3 py-2">
+                        {r.vietnamese_name?.trim() ? (
+                          <div className="font-medium text-forest-900 flex flex-wrap items-center gap-1.5">
+                            {r.vietnamese_name}
+                            {isGenus && (
+                              <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-300">
+                                Quy tắc cấp Giống
+                              </span>
+                            )}
+                          </div>
+                        ) : (
+                          <div className="italic text-slate-400">Chưa có tên tiếng Việt</div>
+                        )}
+                        {r.other_names?.length > 0 && <div className="text-[11px] text-slate-500">Tên khác: {r.other_names.join(', ')}</div>}
+                        {r.genus_rule_label && <div className="text-[10px] text-amber-800 italic">{r.genus_rule_label}</div>}
+                      </td>
+                      <td className="px-3 py-2">
+                        <div className="italic">{r.scientific_name}</div>
+                        {r.old_scientific_names?.length > 0 && <div className="text-[11px] italic text-slate-400">KH cũ: {r.old_scientific_names.join(', ')}</div>}
+                      </td>
+                      <td className="px-3 py-2 text-center font-semibold text-forest-800">
+                        {scope === 'VN'
+                          ? r.vn_group?.trim() || <span className="font-normal text-slate-400">Không thuộc nhóm VN</span>
+                          : r.cites_appendix || 'Không'}
+                      </td>
+                      <td className="px-3 py-2 text-center text-slate-600">
+                        {scope === 'VN' ? vnBasisDisplay : citesBasisDisplay}
+                      </td>
+                      <td className="px-3 py-2 text-center">
+                        <button onClick={() => setEditingRef({ ...r })} className="w-7 h-7 inline-grid place-items-center rounded hover:bg-forest-100 text-forest-700"><Pencil className="w-3.5 h-3.5" /></button>
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -490,6 +557,11 @@ export const ClassificationSubTab: React.FC<Props> = ({ showToast }) => {
               e.preventDefault();
               await db.classification_refs.put({
                 ...editingRef,
+                vn_priority: computeVnPriorityForDoc(
+                  editingRef.vn_group,
+                  coreData?.activeVnDocCode,
+                  editingRef.vn_priority
+                ),
                 updated_at: new Date().toISOString(),
                 version: (editingRef.version || 1) + 1
               });

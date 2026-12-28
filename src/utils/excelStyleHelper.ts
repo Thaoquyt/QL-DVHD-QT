@@ -1,4 +1,5 @@
 import ExcelJS from 'exceljs';
+import { applyCanvasAutoFitToWorksheet, buildMatchingUnderline } from './excelCanvasMeasure';
 import { normalizeDateIfISO } from './formatters';
 import {
   computeMau40Table12FromDraft,
@@ -279,8 +280,17 @@ function computeA4Layout(opts: StyledSheetOptions): {
   return { colWidths, orientation, autoItalicCols, autoDateCols };
 }
 
+export interface ExcelColumnDropdown {
+  colIndex: number; // 0-based column index on the target sheet
+  startRow: number; // 1-based Excel row (e.g. 4)
+  endRow: number;   // 1-based Excel row (e.g. 300)
+  label: string;
+  options: string[];
+  allowCustomMulti?: boolean; // true for multi-value fields like Mục đích nuôi (allows comma-separated values)
+}
+
 export async function writeStyledWorkbook(
-  sheets: Array<{ name: string; ws: StyledSheetSpec }>,
+  sheets: Array<{ name: string; ws: StyledSheetSpec; dropdowns?: ExcelColumnDropdown[] }>,
   fileName: string
 ): Promise<void> {
   const wb = new ExcelJS.Workbook();
@@ -540,9 +550,50 @@ export async function writeStyledWorkbook(
       }
     }
 
-    // Apply final heights
+    // Apply final heights, then always refine with real canvas.measureText() across ALL Excel exports
     for (let r = 0; r < normalizedGrid.length; r++) {
       ws.getRow(r + 1).height = computedHeights[r];
+    }
+
+    applyCanvasAutoFitToWorksheet(ws, {
+      colCount: ws.columnCount || 10,
+      singleLineRowHeight: 19,
+      maxColWidthBoost: 3
+    });
+
+    // Attach Excel Data Validation dropdown lists via hidden sheet `_DanhMucChon` (avoids 255-char Excel limit)
+    const validDropdowns = (s.dropdowns || []).filter((d) => d.options && d.options.length > 0);
+    if (validDropdowns.length > 0) {
+      const refSheetName = '_DanhMucChon';
+      const refWs =
+        wb.getWorksheet(refSheetName) ||
+        wb.addWorksheet(refSheetName, { state: 'hidden' });
+      let nextRefCol = (refWs.columnCount || 0) + 1;
+      for (const dd of validDropdowns) {
+        const cleanOpts = [...new Set(dd.options.map((x) => String(x || '').trim()).filter(Boolean))];
+        if (!cleanOpts.length) continue;
+        const refCol = nextRefCol++;
+        const colLetter = toAlphaLetter(refCol - 1);
+        refWs.getCell(1, refCol).value = dd.label || `Col_${refCol}`;
+        cleanOpts.forEach((opt, i) => {
+          refWs.getCell(i + 2, refCol).value = opt;
+        });
+        const formula = `'${refSheetName}'!$${colLetter}$2:$${colLetter}$${cleanOpts.length + 1}`;
+        for (let rr = dd.startRow; rr <= dd.endRow; rr++) {
+          ws.getCell(rr, dd.colIndex + 1).dataValidation = {
+            type: 'list',
+            allowBlank: true,
+            showInputMessage: true,
+            showErrorMessage: !dd.allowCustomMulti,
+            errorStyle: dd.allowCustomMulti ? 'information' : 'error',
+            promptTitle: dd.label || 'Chọn giá trị',
+            prompt: dd.allowCustomMulti
+              ? 'Bấm mũi tên để chọn 1 mục đích, hoặc nhập nhiều mục đích cách nhau bằng dấu phẩy (,)'
+              : 'Bấm mũi tên để chọn giá trị hợp lệ từ danh mục',
+            formulae: [formula]
+          };
+        }
+      }
     }
   }
 
@@ -897,22 +948,33 @@ export async function exportMau40ReportExcel(
   });
 
   const mottoText = 'Độc lập - Tự do - Hạnh phúc';
+  const mottoFontSize = useCustomFmt ? fitSingleLineFontSize(mottoText, rightHdrW, 13, { bold: true }) : 11;
   ws.mergeCells('H2:O2');
   ws.getCell('H2').value = mottoText;
   styleRange(2, 8, 2, 15, {
-    font: { size: useCustomFmt ? fitSingleLineFontSize(mottoText, rightHdrW, 13, { bold: true }) : 11, bold: true },
+    font: { size: mottoFontSize, bold: true },
     alignment: { horizontal: 'center' }
   });
   ws.getRow(2).height = useCustomFmt ? 19 : 20;
   if (useCustomFmt) preserveRows.add(2);
 
   ws.mergeCells('A3:E3');
-  ws.getCell('A3').value = '-------------------';
-  styleRange(3, 1, 3, 5, { font: { size: useCustomFmt ? 11 : 10 }, alignment: { horizontal: 'center' } });
+  ws.getCell('A3').value = '──────────';
+  styleRange(3, 1, 3, 5, {
+    font: { size: useCustomFmt ? 11 : 10, color: { argb: 'FF000000' } },
+    alignment: { horizontal: 'center' }
+  });
 
   ws.mergeCells('H3:O3');
-  ws.getCell('H3').value = '---------------';
-  styleRange(3, 8, 3, 15, { font: { size: useCustomFmt ? 11 : 10 }, alignment: { horizontal: 'center' } });
+  ws.getCell('H3').value = buildMatchingUnderline(mottoText, {
+    fontName: 'Times New Roman',
+    fontSizePt: mottoFontSize,
+    bold: true
+  });
+  styleRange(3, 8, 3, 15, {
+    font: { size: mottoFontSize, color: { argb: 'FF000000' } },
+    alignment: { horizontal: 'center' }
+  });
   ws.getRow(3).height = useCustomFmt ? 12 : 15;
   preserveRows.add(3);
 
@@ -954,30 +1016,39 @@ export async function exportMau40ReportExcel(
 
   ws.mergeCells('A7:O7');
   ws.getCell('A7').value = draft.report_subtitle;
+  const longestSubLine = (draft.report_subtitle || '')
+    .split(/\r?\n/)
+    .reduce((a, b) => (b.length > a.length ? b : a), '');
   styleRange(7, 1, 7, 15, {
     font: {
-      size: useCustomFmt ? fitSingleLineFontSize(draft.report_subtitle || '', totalTableW, 13, { bold: true }) : 11.5,
+      size: useCustomFmt ? fitSingleLineFontSize(longestSubLine, totalTableW, 13, { bold: true }) : 11.5,
       bold: true
     },
     alignment: { horizontal: 'center' }
   });
   ws.getRow(7).height = 38;
 
-  // Merge full table width A8:O8 so the divider line is centered identically to "BÁO CÁO" (A6:O6) & "Kính gửi" (A9:O9)
+  // Merge full table width A8:O8 so the solid black divider line is centered identically to "BÁO CÁO" & "Kính gửi"
   ws.mergeCells('A8:O8');
-  ws.getCell('A8').value = '-----------------';
-  styleRange(8, 1, 8, 15, { font: { size: useCustomFmt ? 11 : 10 }, alignment: { horizontal: 'center', vertical: 'middle' } });
-  ws.getRow(8).height = useCustomFmt ? 12 : 15;
+  ws.getCell('A8').value = '──────────────';
+  styleRange(8, 1, 8, 15, {
+    font: { size: useCustomFmt ? 11 : 10, color: { argb: 'FF000000' } },
+    alignment: { horizontal: 'center', vertical: 'middle' }
+  });
+  ws.getRow(8).height = useCustomFmt ? 18 : 20;
   preserveRows.add(8);
 
   const recipientText = draft.recipient || 'Kính gửi: Chi cục Kiểm lâm thành phố Hải Phòng';
+  const recipientLines = recipientText.split(/\r?\n/);
+  const longestRecipLine = recipientLines.reduce((a, b) => (b.length > a.length ? b : a), '');
   ws.mergeCells('A9:O9');
   ws.getCell('A9').value = recipientText;
   styleRange(9, 1, 9, 15, {
-    font: { size: useCustomFmt ? fitSingleLineFontSize(recipientText, totalTableW, 13) : 11 },
-    alignment: { horizontal: 'center' }
+    font: { size: useCustomFmt ? fitSingleLineFontSize(longestRecipLine, totalTableW, 13) : 11 },
+    alignment: { horizontal: 'center', vertical: 'bottom', wrapText: true }
   });
-  ws.getRow(9).height = 22;
+  ws.getRow(9).height = recipientLines.length > 1 ? Math.max(38, recipientLines.length * 18 + 6) : 25;
+  preserveRows.add(9);
   ws.getRow(10).height = useCustomFmt ? 6 : 8;
   preserveRows.add(10);
 
@@ -1538,7 +1609,7 @@ export async function exportMau40ReportExcel(
   // ======================== CHÂN TRANG & KHỐI CHỮ KÝ (BỎ dòng "Ký, ghi rõ họ tên và đóng dấu") ========================
   // Đặt "Nơi nhận" tại cột 2 (cột B) — sát ngay cạnh bên phải của cột TT (cột A)
   const sigStart = r;
-  (draft.recipients_lines || ['Nơi nhận:', '- Chi cục Kiểm lâm;', '- Lưu: VT']).forEach((line, idx) => {
+  (draft.recipients_lines || ['Nơi nhận:', '- Như trên;', '- Lưu: VT.']).forEach((line, idx) => {
     const targetRow = sigStart + idx;
     ws.mergeCells(targetRow, 2, targetRow, 8);
     const cell = ws.getCell(targetRow, 2);
@@ -1568,10 +1639,17 @@ export async function exportMau40ReportExcel(
     wrapText: !applyPatchV2
   };
 
-  if (draft.signer_role === 'head') {
-    // Hạt trưởng: Row 1 = HẠT TRƯỞNG (NO KT, NO "(Ký, ghi rõ họ tên và đóng dấu)") -> 4 blank rows -> Name
+  const sigTitleLines = (
+    draft.signer_title_text ||
+    (draft.signer_role === 'head' ? 'HẠT TRƯỞNG' : 'KT. HẠT TRƯỞNG\nPHÓ HẠT TRƯỞNG')
+  )
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+
+  if (sigTitleLines.length <= 1) {
     ws.mergeCells(sigStart, sigColStart, sigStart, sigColEnd);
-    ws.getCell(sigStart, sigColStart).value = 'HẠT TRƯỞNG';
+    ws.getCell(sigStart, sigColStart).value = sigTitleLines[0] || 'HẠT TRƯỞNG';
     styleRange(sigStart, sigColStart, sigStart, sigColEnd, {
       font: { size: sigTitleSize, bold: true },
       alignment: sigAlign
@@ -1592,40 +1670,43 @@ export async function exportMau40ReportExcel(
     ws.getRow(sigStart + 5).height = 22;
     if (applyPatchV2) preserveRows.add(sigStart + 5);
   } else {
-    // Phó Hạt trưởng: Row 1 = KT. HẠT TRƯỞNG -> Row 2 = PHÓ HẠT TRƯỞNG (NO "(Ký...)") -> 4 blank rows -> Name
-    ws.mergeCells(sigStart, sigColStart, sigStart, sigColEnd);
-    ws.getCell(sigStart, sigColStart).value = 'KT. HẠT TRƯỞNG';
-    styleRange(sigStart, sigColStart, sigStart, sigColEnd, {
-      font: { size: sigTitleSize, bold: true },
-      alignment: sigAlign
+    sigTitleLines.forEach((line, li) => {
+      const rr = sigStart + li;
+      ws.mergeCells(rr, sigColStart, rr, sigColEnd);
+      ws.getCell(rr, sigColStart).value = line;
+      styleRange(rr, sigColStart, rr, sigColEnd, {
+        font: { size: sigTitleSize, bold: true },
+        alignment: sigAlign
+      });
+      ws.getRow(rr).height = 20;
     });
-    ws.getRow(sigStart).height = 20;
 
-    ws.mergeCells(sigStart + 1, sigColStart, sigStart + 1, sigColEnd);
-    ws.getCell(sigStart + 1, sigColStart).value = 'PHÓ HẠT TRƯỞNG';
-    styleRange(sigStart + 1, sigColStart, sigStart + 1, sigColEnd, {
-      font: { size: sigTitleSize, bold: true },
-      alignment: sigAlign
-    });
-    ws.getRow(sigStart + 1).height = 20;
-
-    for (let k = 2; k <= 5; k++) {
-      ws.getRow(sigStart + k).height = 18;
-      preserveRows.add(sigStart + k);
+    const blankBase = sigStart + sigTitleLines.length;
+    for (let k = 0; k < 4; k++) {
+      ws.getRow(blankBase + k).height = 18;
+      preserveRows.add(blankBase + k);
     }
 
-    ws.mergeCells(sigStart + 6, sigColStart, sigStart + 6, sigColEnd);
-    ws.getCell(sigStart + 6, sigColStart).value = signerNameText;
-    styleRange(sigStart + 6, sigColStart, sigStart + 6, sigColEnd, {
+    const nameRow = blankBase + 4;
+    ws.mergeCells(nameRow, sigColStart, nameRow, sigColEnd);
+    ws.getCell(nameRow, sigColStart).value = signerNameText;
+    styleRange(nameRow, sigColStart, nameRow, sigColEnd, {
       font: { size: sigNameSize, bold: true },
       alignment: sigAlign
     });
-    ws.getRow(sigStart + 6).height = 22;
-    if (applyPatchV2) preserveRows.add(sigStart + 6);
+    ws.getRow(nameRow).height = 22;
+    if (applyPatchV2) preserveRows.add(nameRow);
   }
 
   // Run universal autoFitRowHeight across the entire worksheet (snug fit: zero clipping, zero wasted whitespace)
   autoFitRowHeight(ws, colWidths, { preserveRows, headerRows, minDataRowHeight: 18 });
+
+  applyCanvasAutoFitToWorksheet(ws, {
+    colCount: 15,
+    singleLineRowHeight: 19.5,
+    preserveRows,
+    maxColWidthBoost: 2.5
+  });
 
   const buffer = await wb.xlsx.writeBuffer();
   const blob = new Blob([buffer], {
