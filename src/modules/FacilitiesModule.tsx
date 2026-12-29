@@ -23,11 +23,7 @@ import 'leaflet/dist/leaflet.css';
 import { db, createBaseMeta, logAudit, type Facility, type Species } from '../db/database';
 import { runDataAudit } from '../db/seed';
 import { exportFacilitiesKML, exportStandaloneOfflineMapHTML } from '../utils/mapExport';
-import {
-  buildStyledWorksheet,
-  writeStyledWorkbook,
-  type ExcelColumnDropdown
-} from '../utils/excelStyleHelper';
+import type { ExcelColumnDropdown } from '../utils/excelStyleHelper';
 import {
   formatDateVN,
   formatDateForFilename,
@@ -768,7 +764,7 @@ export const FacilitiesModule: React.FC<Props> = ({
   }, [activeCols]);
 
   // Export filtered table directly to Excel preserving multi-tier headers, vertical rowSpan merges & real Excel borders!
-  const handleExportFilteredExcel = () => {
+  const handleExportFilteredExcel = async () => {
     const exportCols: ColumnDef[] = [
       { k: '__stt', g: [], l: 'STT', scope: 'facility' },
       ...activeCols
@@ -839,6 +835,7 @@ export const FacilitiesModule: React.FC<Props> = ({
     });
 
     const aoa = [...grid, ...body];
+    const { buildStyledWorksheet, writeStyledWorkbook } = await import('../utils/excelStyleHelper');
     const ws = buildStyledWorksheet({
       aoa,
       merges,
@@ -896,7 +893,7 @@ export const FacilitiesModule: React.FC<Props> = ({
       }
     });
 
-    writeStyledWorkbook(
+    await writeStyledWorkbook(
       [
         {
           name: 'CoSoNuoi',

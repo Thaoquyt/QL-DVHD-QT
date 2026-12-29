@@ -9,6 +9,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: repo-bot-push
+  cancel-in-progress: false
+
 jobs:
   build-cites-index:
     runs-on: ubuntu-latest
@@ -16,10 +20,10 @@ jobs:
       - name: Tai ma nguon kho luu tru
         uses: actions/checkout@v4
 
-      - name: Thiet lap Node.js 20
+      - name: Thiet lap Node.js 22
         uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '22'
 
       - name: Chay kich ban tao chi muc nen CITES
         env:
@@ -35,5 +39,13 @@ jobs:
             echo "Khong co thay doi moi trong cites_index_compact.json."
           else
             git commit -m "chore(cites): cap nhat chi muc nen cites_index_compact.json ($(date +'%d/%m/%Y'))"
-            git push
+            for attempt in 1 2 3; do
+              if git pull --rebase origin main && git push; then
+                exit 0
+              fi
+              echo "Push lan $attempt that bai, thu lai sau 3 giay..."
+              sleep 3
+            done
+            echo "Khong the push sau 3 lan thu."
+            exit 1
           fi

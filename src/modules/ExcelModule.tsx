@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { useConfirm } from '../components/ConfirmProvider';
 import { useLiveQuery } from 'dexie-react-hooks';
 import * as XLSX from 'xlsx';
 import {
@@ -196,6 +197,7 @@ interface Props {
 }
 
 export const ExcelModule: React.FC<Props> = ({ showToast }) => {
+  const confirm = useConfirm();
   const [subTab, setSubTab] = useState<'main' | 'classification' | 'units' | 'purposes' | 'locations'>('main');
   const [preview, setPreview] = useState<ImportPreviewResult | null>(null);
   const [fileName, setFileName] = useState('');
@@ -707,7 +709,7 @@ export const ExcelModule: React.FC<Props> = ({ showToast }) => {
     });
   };
 
-  const handleCaptureUnitGPS = () => {
+  const handleCaptureUnitGPS = async () => {
     if (!unitModal) return;
     if (!navigator.geolocation) {
       showToast('Thiết bị không hỗ trợ GPS');
@@ -715,9 +717,11 @@ export const ExcelModule: React.FC<Props> = ({ showToast }) => {
     }
     if (unitModal.lat !== null && unitModal.lat !== undefined && unitModal.lng !== null && unitModal.lng !== undefined) {
       if (
-        !window.confirm(
-          `Đơn vị này đã có tọa độ GPS (${unitModal.lat}, ${unitModal.lng}). Bạn có muốn ghi đè bằng tọa độ GPS mới không?`
-        )
+        !(await confirm({
+          title: 'Ghi đè tọa độ GPS',
+          message: `Đơn vị này đã có tọa độ GPS (${unitModal.lat}, ${unitModal.lng}). Bạn có muốn ghi đè bằng tọa độ GPS mới không?`,
+          tone: 'warning'
+        }))
       ) {
         return;
       }
@@ -1884,9 +1888,13 @@ export const ExcelModule: React.FC<Props> = ({ showToast }) => {
   const handleUndoLastImport = async () => {
     const snap = data?.lastSnapshot;
     if (!snap) return;
-    const ok = window.confirm(
-      `Xác nhận HOÀN TÁC lần nhập file "${snap.file_name}" (${snap.imported_rows} dòng, lúc ${new Date(snap.created_at).toLocaleString('vi-VN')})?\nToàn bộ dữ liệu cơ sở, loài, tồn kho, vi phạm và Field Registry sẽ trở về nguyên trạng trước khi nhập.`
-    );
+    const ok = await confirm({
+      title: 'Hoàn tác lần nhập Excel',
+      message: `Xác nhận HOÀN TÁC lần nhập file "${snap.file_name}" (${snap.imported_rows} dòng, lúc ${new Date(snap.created_at).toLocaleString('vi-VN')})?`,
+      detail: 'Toàn bộ dữ liệu cơ sở, loài, tồn kho, vi phạm và Field Registry sẽ trở về nguyên trạng trước khi nhập.',
+      tone: 'warning',
+      confirmLabel: 'Xác nhận hoàn tác'
+    });
     if (!ok) return;
 
     const restored = JSON.parse(snap.snapshot_json);
@@ -2016,9 +2024,13 @@ export const ExcelModule: React.FC<Props> = ({ showToast }) => {
       return;
     }
     if (
-      !window.confirm(
-        `Xác nhận XÓA TOÀN BỘ ${data.units.length} Đơn vị quản lý hiện có để nạp lại từ đầu?\n(Hệ thống sẽ tự lưu 1 bản snapshot tạm và ghi Nhật ký thao tác trước khi xóa).`
-      )
+      !(await confirm({
+        title: 'Xóa toàn bộ Đơn vị quản lý',
+        message: `Xác nhận XÓA TOÀN BỘ ${data.units.length} Đơn vị quản lý hiện có để nạp lại từ đầu?`,
+        detail: 'Hệ thống sẽ tự lưu 1 bản snapshot tạm và ghi Nhật ký thao tác trước khi xóa.',
+        tone: 'danger',
+        confirmLabel: 'Xác nhận xóa tất cả'
+      }))
     ) {
       return;
     }
@@ -2155,9 +2167,13 @@ export const ExcelModule: React.FC<Props> = ({ showToast }) => {
       return;
     }
     if (
-      !window.confirm(
-        `Xác nhận XÓA TOÀN BỘ ${data.locations.length} địa danh trong Cây Địa danh 3 cấp để nạp lại từ đầu?\n(Hệ thống sẽ tự lưu 1 bản snapshot tạm và ghi Nhật ký thao tác trước khi xóa).`
-      )
+      !(await confirm({
+        title: 'Xóa toàn bộ Cây Địa danh 3 cấp',
+        message: `Xác nhận XÓA TOÀN BỘ ${data.locations.length} địa danh trong Cây Địa danh 3 cấp để nạp lại từ đầu?`,
+        detail: 'Hệ thống sẽ tự lưu 1 bản snapshot tạm và ghi Nhật ký thao tác trước khi xóa.',
+        tone: 'danger',
+        confirmLabel: 'Xác nhận xóa tất cả'
+      }))
     ) {
       return;
     }
@@ -3328,7 +3344,7 @@ export const ExcelModule: React.FC<Props> = ({ showToast }) => {
                       </button>
                       <button
                         onClick={async () => {
-                          if (!window.confirm(`Xóa mềm đơn vị "${u.name}"?`)) return;
+                          if (!(await confirm(`Xóa mềm đơn vị "${u.name}"?`))) return;
                           await db.management_units.update(u.id, {
                             is_deleted: true,
                             updated_at: new Date().toISOString(),
@@ -3395,7 +3411,7 @@ export const ExcelModule: React.FC<Props> = ({ showToast }) => {
                       <button onClick={() => setPurposeModal(p)} className="w-8 h-8 inline-grid place-items-center rounded hover:bg-forest-100 text-forest-700"><Pencil className="w-4 h-4" /></button>
                       <button
                         onClick={async () => {
-                          if (!window.confirm(`Xác nhận xóa mục đích nuôi "[${p.code}] ${p.name}"?`)) return;
+                          if (!(await confirm(`Xác nhận xóa mục đích nuôi "[${p.code}] ${p.name}"?`))) return;
                           await db.breeding_purposes.update(p.id, {
                             is_deleted: true,
                             updated_at: new Date().toISOString(),
@@ -3495,7 +3511,7 @@ export const ExcelModule: React.FC<Props> = ({ showToast }) => {
                       </button>
                       <button
                         onClick={async () => {
-                          if (!window.confirm(`Xóa mềm toàn bộ Tỉnh/TP "${pNode.province}" cùng các xã/phường và thôn/TDP trực thuộc?`)) return;
+                          if (!(await confirm(`Xóa mềm toàn bộ Tỉnh/TP "${pNode.province}" cùng các xã/phường và thôn/TDP trực thuộc?`))) return;
                           const targets = data.locations.filter((l) => l.province === pNode.province);
                           const now = new Date().toISOString();
                           await Promise.all(
@@ -3579,9 +3595,9 @@ export const ExcelModule: React.FC<Props> = ({ showToast }) => {
                                 <button
                                   onClick={async () => {
                                     if (
-                                      !window.confirm(
+                                      !(await confirm(
                                         `Xóa mềm toàn bộ Xã/Phường "${cNode.commune}" (thuộc ${pNode.province}) cùng ${cNode.villages.length} thôn/TDP trực thuộc?`
-                                      )
+                                      ))
                                     ) {
                                       return;
                                     }
@@ -3633,7 +3649,7 @@ export const ExcelModule: React.FC<Props> = ({ showToast }) => {
                                     </button>
                                     <button
                                       onClick={async () => {
-                                        if (!window.confirm(`Xác nhận xóa thôn/TDP "${v.village || v.commune}"?`)) return;
+                                        if (!(await confirm(`Xác nhận xóa thôn/TDP "${v.village || v.commune}"?`))) return;
                                         await db.locations.update(v.id, {
                                           is_deleted: true,
                                           updated_at: new Date().toISOString(),

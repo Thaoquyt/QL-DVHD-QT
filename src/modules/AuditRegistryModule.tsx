@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { useConfirm } from '../components/ConfirmProvider';
 import { useLiveQuery } from 'dexie-react-hooks';
 import * as XLSX from 'xlsx';
 import {
@@ -75,6 +76,7 @@ interface Props {
 }
 
 export const AuditRegistryModule: React.FC<Props> = ({ onOpenFacility, onNavigate, initialSubTab, showToast }) => {
+  const confirm = useConfirm();
   const [confirmSkipState, setConfirmSkipState] = useState<ConfirmSkipState | null>(null);
   const [subTab, setSubTab] = useState<'warnings' | 'registry' | 'logs' | 'legal'>(initialSubTab || 'warnings');
 
@@ -488,7 +490,7 @@ export const AuditRegistryModule: React.FC<Props> = ({ onOpenFacility, onNavigat
         return;
       }
     }
-    if (!window.confirm(`Xác nhận xóa trường dữ liệu lõi "${f.label}" (${f.key})?`)) return;
+    if (!(await confirm(`Xác nhận xóa trường dữ liệu lõi "${f.label}" (${f.key})?`))) return;
     await db.field_registry.update(f.id, {
       is_deleted: true,
       updated_at: new Date().toISOString(),
@@ -645,9 +647,13 @@ export const AuditRegistryModule: React.FC<Props> = ({ onOpenFacility, onNavigat
   const handleResetEntityLabels = async () => {
     const label = ENTITIES.find((e) => e.id === selectedEntity)?.label;
     if (
-      !window.confirm(
-        `Khôi phục tên hiển thị gốc và xóa tên cũ (legacy_names) cho thực thể "${label}"?\n(Các aliases do bạn tự khai báo vẫn được GIỮ NGUYÊN).`
-      )
+      !(await confirm({
+        title: 'Khôi phục tên hiển thị gốc',
+        message: `Khôi phục tên hiển thị gốc và xóa tên cũ (legacy_names) cho thực thể "${label}"?`,
+        detail: 'Các aliases do bạn tự khai báo vẫn được GIỮ NGUYÊN.',
+        tone: 'warning',
+        confirmLabel: 'Xác nhận khôi phục'
+      }))
     ) {
       return;
     }
@@ -1227,8 +1233,8 @@ export const AuditRegistryModule: React.FC<Props> = ({ onOpenFacility, onNavigat
                       {!editingField.is_system_locked && (
                         <button
                           type="button"
-                          onClick={() => {
-                            if (!window.confirm(`Xác nhận xóa giá trị lựa chọn "${opt}"?`)) return;
+                          onClick={async () => {
+                            if (!(await confirm(`Xác nhận xóa giá trị lựa chọn "${opt}"?`))) return;
                             setFieldForm({
                               ...fieldForm,
                               options: fieldForm.options.filter((_, i) => i !== idx)

@@ -18,6 +18,7 @@ import {
   type ManagementUnitRecord,
   type BreedingPurposeRecord
 } from './database';
+import { resolvePublicUrl } from '../utils/publicUrl';
 
 export interface StorageStatus {
   persisted: boolean;
@@ -140,7 +141,7 @@ export async function seedDefaultReferenceData(): Promise<{
     .count();
 
   if (existingFacFields === 0) {
-    const res = await fetch('/data/field_registry_default.json');
+    const res = await fetch(resolvePublicUrl('/data/field_registry_default.json'));
     if (res.ok) {
       const rawList: any[] = await res.json();
       const records: FieldRegistryRecord[] = rawList.map((item, idx) => ({
@@ -211,7 +212,7 @@ export async function seedDefaultReferenceData(): Promise<{
   // 3. Seed classification_refs (951 species)
   const refCount = await db.classification_refs.count();
   if (refCount === 0) {
-    const res = await fetch('/data/classification_refs.json');
+    const res = await fetch(resolvePublicUrl('/data/classification_refs.json'));
     if (res.ok) {
       const rawRefs: any[] = await res.json();
       const records: ClassificationRef[] = rawRefs.map((item, idx) => ({
@@ -909,7 +910,7 @@ function enrichFullFacilitySample(f: any, idx: number, facRegistry: FieldRegistr
 }
 
 export async function loadSampleTestingData(): Promise<Record<string, number>> {
-  const res = await fetch('/data/wildlife_management_sample.json');
+  const res = await fetch(resolvePublicUrl('/data/wildlife_management_sample.json'));
   if (!res.ok) {
     throw new Error('Không thể tải file dữ liệu mẫu /data/wildlife_management_sample.json');
   }

@@ -14,9 +14,10 @@ export interface ConfirmActionState {
 interface Props {
   state: ConfirmActionState | null;
   onCancel: () => void;
+  closeOnConfirm?: boolean;
 }
 
-export const ConfirmActionModal: React.FC<Props> = ({ state, onCancel }) => {
+export const ConfirmActionModal: React.FC<Props> = ({ state, onCancel, closeOnConfirm = true }) => {
   const [busy, setBusy] = useState(false);
   if (!state) return null;
 
@@ -85,10 +86,11 @@ export const ConfirmActionModal: React.FC<Props> = ({ state, onCancel }) => {
             type="button"
             disabled={busy}
             onClick={async () => {
+              if (busy) return;
               setBusy(true);
               try {
                 const fn = state.onConfirm;
-                onCancel();
+                if (closeOnConfirm) onCancel();
                 await fn();
               } finally {
                 setBusy(false);

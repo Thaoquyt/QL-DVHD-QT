@@ -519,6 +519,62 @@ async function renderHeavyPdfToCompressedJpegPages(
   return { pages, totalPages };
 }
 
+const DEFAULT_OFFLINE_CACHE_MAX_BYTES = 150 * 1024 * 1024; // 150 MB LRU cap for mobile/iPad safety (P2-3)
+
+/**
+ * Dọn bộ đệm xem ảnh/PDF offline theo cơ chế LRU (`last_accessed_at` cũ nhất)
+ * khi tổng dung lượng vượt quá `maxBytes` (mặc định 150 MB).
+ */
+export async function pruneOfflinePreviewCache(
+  maxBytes: number = DEFAULT_OFFLINE_CACHE_MAX_BYTES
+): Promise<{ deletedCount: number; freedBytes: number }> {
+  try {
+    const all = await db.offline_preview_cache.toArray();
+    let totalBytes = all.reduce((s, r) => s + (r.size_bytes || 0), 0);
+    if (totalBytes <= maxBytes) return { deletedCount: 0, freedBytes: 0 };
+
+    // Sort oldest last_accessed_at first (LRU)
+    const sorted = [...all].sort((a, b) =>
+      String(a.last_accessed_at || '').localeCompare(String(b.last_accessed_at || ''))
+    );
+    const toDelete: string[] = [];
+    let freedBytes = 0;
+    for (const item of sorted) {
+      if (totalBytes - freedBytes <= maxBytes) break;
+      toDelete.push(item.drive_file_id);
+      freedBytes += item.size_bytes || 0;
+    }
+    if (toDelete.length > 0) {
+      await db.offline_preview_cache.bulkDelete(toDelete);
+    }
+    return { deletedCount: toDelete.length, freedBytes };
+  } catch {
+    return { deletedCount: 0, freedBytes: 0 };
+  }
+}
+
+/**
+ * Thu hồi an toàn các `blob:` ObjectURL đã tạo bởi `resolveAttachmentForViewing` (P2-2).
+ */
+export function revokeResolvedAttachmentUrls(resolved?: {
+  objectUrl?: string | null;
+  pageUrls?: string[];
+} | null): void {
+  if (!resolved) return;
+  const seen = new Set<string>();
+  const list = [resolved.objectUrl, ...(resolved.pageUrls || [])];
+  for (const url of list) {
+    if (url && url.startsWith('blob:') && !seen.has(url)) {
+      seen.add(url);
+      try {
+        URL.revokeObjectURL(url);
+      } catch {
+        // ignore
+      }
+    }
+  }
+}
+
 export async function saveToOfflinePreviewCache(
   driveFileId: string,
   fileName: string,
@@ -541,6 +597,7 @@ export async function saveToOfflinePreviewCache(
           size_bytes: sourceBlob.size,
           last_accessed_at: new Date().toISOString()
         });
+        await pruneOfflinePreviewCache();
         return sourceBlob.size;
       }
 
@@ -559,6 +616,7 @@ export async function saveToOfflinePreviewCache(
             size_bytes: totalBytes,
             last_accessed_at: new Date().toISOString()
           });
+          await pruneOfflinePreviewCache();
           return totalBytes;
         }
       } catch (err) {
@@ -578,6 +636,7 @@ export async function saveToOfflinePreviewCache(
       size_bytes: cachedBlob.size,
       last_accessed_at: new Date().toISOString()
     });
+    await pruneOfflinePreviewCache();
     return cachedBlob.size;
   } catch {
     return 0;

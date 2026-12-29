@@ -6,6 +6,7 @@ import {
   type Mau41FacilityReportDraft
 } from '../engines/reportDataEngine';
 import { sortFacilitiesABC } from './facilitySort';
+import { resolvePublicUrl } from './publicUrl';
 
 const FONT_NAME = 'Tinos';
 const FONT_FILES = {
@@ -35,14 +36,13 @@ function arrayBufferToBase64(buffer: ArrayBuffer): string {
 async function ensureTinosPdfFonts(): Promise<void> {
   if (tinosLoadedPromise) return tinosLoadedPromise;
   tinosLoadedPromise = (async () => {
-    const baseUrl = (import.meta.env.BASE_URL || '/').replace(/\/?$/, '/');
     const vfs: Record<string, string> = { ...((pdfMake as any).vfs || {}) };
     const entries = Object.values(FONT_FILES);
 
     await Promise.all(
       entries.map(async (fileName) => {
         if (vfs[fileName]) return;
-        const res = await fetch(`${baseUrl}fonts/${fileName}`);
+        const res = await fetch(resolvePublicUrl(`fonts/${fileName}`));
         if (!res.ok) {
           throw new Error(`Không thể tải font PDF "${fileName}" (HTTP ${res.status})`);
         }

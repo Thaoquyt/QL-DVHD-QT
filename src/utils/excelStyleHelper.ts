@@ -1,5 +1,6 @@
 import ExcelJS from 'exceljs';
 import { applyCanvasAutoFitToWorksheet, buildMatchingUnderline } from './excelCanvasMeasure';
+import { sortFacilitiesABC } from './facilitySort';
 import { normalizeDateIfISO } from './formatters';
 import {
   computeMau40Table12FromDraft,
@@ -1236,8 +1237,15 @@ export async function exportMau40ReportExcel(
       ws.getRow(r).height = 19.5;
       r++;
 
+      const sortedFacGroups = sortFacilitiesABC(
+        [...facGroupMap.values()].map((facRows) => ({
+          owner_name: facRows[0]?.owner_and_address || '',
+          facility_name: facRows[0]?.owner_and_address || '',
+          facRows
+        }))
+      );
       let facStt = 1;
-      for (const facRows of facGroupMap.values()) {
+      for (const { facRows } of sortedFacGroups) {
         const startFacRow = r;
         const endFacRow = r + facRows.length - 1;
         const first = facRows[0];

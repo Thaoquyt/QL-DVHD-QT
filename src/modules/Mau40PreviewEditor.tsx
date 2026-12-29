@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { useConfirm } from '../components/ConfirmProvider';
 import { Check, Download, FileText, Plus, RotateCcw, Trash2, ShieldCheck, Undo2 } from 'lucide-react';
 import type { ManagementUnitRecord } from '../db/database';
 import { logAudit } from '../db/database';
@@ -17,9 +18,7 @@ import {
   type Mau40Table11Row,
   type SignerRole
 } from '../engines/reportDataEngine';
-import { exportMau40ReportExcel } from '../utils/excelStyleHelper';
-import { exportMau40Word } from '../utils/mau40WordHelper';
-import { exportMau40Pdf } from '../utils/reportPdfPrintHelper';
+// Export helpers (excelStyleHelper, mau40WordHelper, reportPdfPrintHelper) are loaded via dynamic import() on click for faster startup (P2-1)
 import { formatDateForFilename } from '../utils/formatters';
 import { DateInputVN } from '../components/DateInputVN';
 import { getBuiltinReportDueDates, setBuiltinReportDueDate } from '../utils/offlineGuard';
@@ -30,6 +29,7 @@ interface Props {
 }
 
 export const Mau40PreviewEditor: React.FC<Props> = ({ units, showToast }) => {
+  const confirm = useConfirm();
   const [unitId, setUnitId] = useState<string>('__ALL__');
   const [reportDate, setReportDate] = useState<string>(() => new Date().toISOString().slice(0, 10));
   const [dueDate, setDueDate] = useState<string>(() => {
@@ -190,8 +190,8 @@ export const Mau40PreviewEditor: React.FC<Props> = ({ units, showToast }) => {
     setIsDirty(true);
   };
 
-  const removeTable11Row = (rowId: string) => {
-    if (!window.confirm('Xác nhận xóa dòng này khỏi bản nháp Bảng 1.1?')) return;
+  const removeTable11Row = async (rowId: string) => {
+    if (!(await confirm('Xác nhận xóa dòng này khỏi bản nháp Bảng 1.1?'))) return;
     setDraft((prev) => {
       if (!prev) return prev;
       return { ...prev, table11_rows: prev.table11_rows.filter((r) => r.id !== rowId) };
@@ -243,6 +243,7 @@ export const Mau40PreviewEditor: React.FC<Props> = ({ units, showToast }) => {
         .replace(/[^a-zA-Z0-9\u00C0-\u1EF9]+/g, '_')
         .slice(0, 35);
       const fileName = `Bao_cao_Mau_so_40_${safeUnit}_${formatDateForFilename()}.xlsx`;
+      const { exportMau40ReportExcel } = await import('../utils/excelStyleHelper');
       await exportMau40ReportExcel({ ...draft, test_v3_enabled: testV3Active }, fileName);
       await logAudit(
         'EXPORT_MAU_40',
@@ -270,6 +271,7 @@ export const Mau40PreviewEditor: React.FC<Props> = ({ units, showToast }) => {
         .replace(/[^a-zA-Z0-9]+/g, '_')
         .slice(0, 35);
       const fname = `Bao_cao_Mau_40_${unitSlug}_${formatDateForFilename()}.docx`;
+      const { exportMau40Word } = await import('../utils/mau40WordHelper');
       await exportMau40Word(draft, fname, {
         testWord13AndT12: testWord13Active,
         testV3: testV3Active,
@@ -355,7 +357,8 @@ export const Mau40PreviewEditor: React.FC<Props> = ({ units, showToast }) => {
                     .slice(0, 35);
                   const yearTag = reportDate?.slice(0, 4) || String(new Date().getFullYear());
                   const pdfName = `Mau_40_${unitSlug}_${yearTag}_${formatDateForFilename()}.pdf`;
-                  await exportMau40Pdf(draft, pdfName, {
+                  const { exportMau40Pdf } = await import('../utils/reportPdfPrintHelper');
+      await exportMau40Pdf(draft, pdfName, {
                     testWord13AndT12: testWord13Active,
                     testV3: testV3Active,
                     testPageNum: testPageNumActive
@@ -1034,8 +1037,8 @@ export const Mau40PreviewEditor: React.FC<Props> = ({ units, showToast }) => {
                     <td className="border border-slate-300 p-1 text-center">
                       <button
                         type="button"
-                        onClick={() => {
-                          if (!window.confirm('Xác nhận xóa dòng này khỏi Mục II?')) return;
+                        onClick={async () => {
+                          if (!(await confirm('Xác nhận xóa dòng này khỏi Mục II?'))) return;
                           updateDraft({ section2_rows: draft.section2_rows.filter((x) => x.id !== r.id) });
                         }}
                         className="text-red-500 hover:text-red-700"
@@ -1120,8 +1123,8 @@ export const Mau40PreviewEditor: React.FC<Props> = ({ units, showToast }) => {
                     <td className="border border-slate-300 p-1 text-center">
                       <button
                         type="button"
-                        onClick={() => {
-                          if (!window.confirm('Xác nhận xóa dòng này khỏi Mục III?')) return;
+                        onClick={async () => {
+                          if (!(await confirm('Xác nhận xóa dòng này khỏi Mục III?'))) return;
                           updateDraft({ section3_rows: draft.section3_rows.filter((x) => x.id !== r.id) });
                         }}
                         className="text-red-500 hover:text-red-700"

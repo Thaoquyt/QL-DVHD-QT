@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { useConfirm } from '../components/ConfirmProvider';
 import { useLiveQuery } from 'dexie-react-hooks';
 import * as XLSX from 'xlsx';
 import {
@@ -38,6 +39,7 @@ interface Props {
 }
 
 export const ClassificationSubTab: React.FC<Props> = ({ showToast }) => {
+  const confirm = useConfirm();
   const [confirmSkipState, setConfirmSkipState] = useState<ConfirmSkipState | null>(null);
   const coreData = useCoreData();
   const [scope, setScope] = useState<'VN' | 'CITES'>('VN');
@@ -53,7 +55,7 @@ export const ClassificationSubTab: React.FC<Props> = ({ showToast }) => {
   const [reviewBatch, setReviewBatch] = useState<LegalUpdateBatchRecord | null>(null);
 
   const handleDeleteBatch = async (batch: LegalUpdateBatchRecord) => {
-    if (!window.confirm(`Xóa văn bản chờ áp dụng "${batch.document_name}"?`)) return;
+    if (!(await confirm(`Xóa văn bản chờ áp dụng "${batch.document_name}"?`))) return;
     await db.legal_update_batches.update(batch.id, {
       is_deleted: true,
       updated_at: new Date().toISOString(),
@@ -270,6 +272,13 @@ export const ClassificationSubTab: React.FC<Props> = ({ showToast }) => {
     if (!targetItem) return;
 
     if (decision === 'approved') {
+      const ok = await confirm({
+        title: 'Xác nhận chấp thuận thay đổi phân loại',
+        message: `Chấp thuận cập nhật loài "${targetItem.vietnamese_name}" (${targetItem.scientific_name}) sang "${targetItem.new_value}" theo "${batch.document_name}"?`,
+        tone: 'primary',
+        confirmLabel: 'Xác nhận chấp thuận'
+      });
+      if (!ok) return;
       const activeVnDocCode = await getActiveVnDocCodeFromDb();
       const sciLower = targetItem.scientific_name.toLowerCase();
       const activeSp = await db.species
@@ -429,7 +438,7 @@ export const ClassificationSubTab: React.FC<Props> = ({ showToast }) => {
               <button
                 type="button"
                 onClick={async () => {
-                  if (!window.confirm(`Xóa văn bản chờ hiệu lực "${d.code}"?`)) return;
+                  if (!(await confirm(`Xóa văn bản chờ hiệu lực "${d.code}"?`))) return;
                   await deletePendingLegalDocument(d.id);
                   showToast(`Đã xóa văn bản "${d.code}"!`);
                 }}

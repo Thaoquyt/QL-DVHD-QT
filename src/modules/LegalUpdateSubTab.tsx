@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { useConfirm } from '../components/ConfirmProvider';
 import { useLiveQuery } from 'dexie-react-hooks';
 import {
   Scale,
@@ -138,6 +139,7 @@ const DOC_STATUS_BADGE: Record<string, { label: string; cls: string }> = {
 };
 
 export const LegalUpdateSubTab: React.FC<Props> = ({ onOpenFacility, showToast }) => {
+  const confirm = useConfirm();
   const [confirmSkipState, setConfirmSkipState] = useState<ConfirmSkipState | null>(null);
   const [confirmAction, setConfirmAction] = useState<ConfirmActionState | null>(null);
   const [registryUrl, setRegistryUrl] = useState<string>(getLegalRegistryUrl);
@@ -703,7 +705,7 @@ export const LegalUpdateSubTab: React.FC<Props> = ({ onOpenFacility, showToast }
                               <button
                                 type="button"
                                 onClick={async () => {
-                                  if (!window.confirm(`Xóa văn bản chờ hiệu lực "${doc.code}"?`)) return;
+                                  if (!(await confirm(`Xóa văn bản chờ hiệu lực "${doc.code}"?`))) return;
                                   await deletePendingLegalDocument(doc.id);
                                   showToast(`Đã xóa văn bản "${doc.code}"!`);
                                 }}
@@ -1243,7 +1245,7 @@ export const LegalUpdateSubTab: React.FC<Props> = ({ onOpenFacility, showToast }
                               <button
                                 type="button"
                                 onClick={async () => {
-                                  if (!window.confirm(`Xác nhận xóa dòng thay đổi "${entry.vietnamese_name_new || entry.vietnamese_name_old || entry.scientific_name}" khỏi bản nháp?`)) return;
+                                  if (!(await confirm(`Xác nhận xóa dòng thay đổi "${entry.vietnamese_name_new || entry.vietnamese_name_old || entry.scientific_name}" khỏi bản nháp?`))) return;
                                   const next = parsedEntries.filter((x) => x.id !== entry.id);
                                   await saveProposalDraftEntries(activeProposal.id, next);
                                 }}

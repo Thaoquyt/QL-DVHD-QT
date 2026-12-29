@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { useConfirm } from '../components/ConfirmProvider';
 import { useLiveQuery } from 'dexie-react-hooks';
 import * as XLSX from 'xlsx';
 import {
@@ -180,6 +181,7 @@ interface Props {
 }
 
 export const ReportsModule: React.FC<Props> = ({ onOpenFacility, showToast }) => {
+  const confirm = useConfirm();
   const [selectedTemplateId, setSelectedTemplateId] = useState<string>('mau-40');
   const [unitFilter, setUnitFilter] = useState<string>('');
   const [periodFromDate, setPeriodFromDate] = useState<string>('');
@@ -1565,7 +1567,7 @@ export const ReportsModule: React.FC<Props> = ({ onOpenFacility, showToast }) =>
                   </button>
                   <button
                     onClick={async () => {
-                      if (!window.confirm(`Xóa mềm thẻ báo cáo "${t.name}"?`)) return;
+                      if (!(await confirm(`Xóa mềm thẻ báo cáo "${t.name}"?`))) return;
                       await db.report_templates.update(t.id, { is_deleted: true, updated_at: new Date().toISOString() });
                       showToast(`Đã xóa thẻ báo cáo "${t.name}"`);
                     }}
@@ -1918,8 +1920,8 @@ export const ReportsModule: React.FC<Props> = ({ onOpenFacility, showToast }) =>
                         <td className="border border-forest-200 p-1 text-center align-middle">
                           <button
                             type="button"
-                            onClick={() => {
-                              if (!window.confirm('Xác nhận bỏ dòng này khỏi bản báo cáo (không ảnh hưởng dữ liệu gốc)?')) return;
+                            onClick={async () => {
+                              if (!(await confirm('Xác nhận bỏ dòng này khỏi bản báo cáo (không ảnh hưởng dữ liệu gốc)?'))) return;
                               deletePreviewRow(row.rowId);
                             }}
                             className="text-red-500 hover:text-red-700 p-0.5"

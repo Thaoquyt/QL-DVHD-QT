@@ -1,4 +1,5 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
+import { useConfirm } from './components/ConfirmProvider';
 import { useLiveQuery } from 'dexie-react-hooks';
 import {
   Trees,
@@ -42,6 +43,7 @@ import {
 import { formatDateTimeVN } from './utils/formatters';
 import {
   DriveAuthExpiredError,
+  loadPendingConflictsFromDb,
   requestGoogleDriveAccessToken,
   SYNC_TABLES,
   type ConflictItem,
@@ -66,13 +68,24 @@ import { DashboardModule } from './modules/DashboardModule';
 import { FacilitiesModule } from './modules/FacilitiesModule';
 import { InventoryModule } from './modules/InventoryModule';
 import { SpeciesModule } from './modules/SpeciesModule';
-import { ReportsModule } from './modules/ReportsModule';
-import { ExcelModule } from './modules/ExcelModule';
-import { AuditRegistryModule } from './modules/AuditRegistryModule';
-import { SyncBackupModule } from './modules/SyncBackupModule';
 import { InfoModule } from './modules/InfoModule';
 
+// P2-1: Code-splitting các Tab nặng (Tab 5, 6, 7, 8) để giảm kích thước bundle khởi động
+const ReportsModule = lazy(() =>
+  import('./modules/ReportsModule').then((m) => ({ default: m.ReportsModule }))
+);
+const ExcelModule = lazy(() =>
+  import('./modules/ExcelModule').then((m) => ({ default: m.ExcelModule }))
+);
+const AuditRegistryModule = lazy(() =>
+  import('./modules/AuditRegistryModule').then((m) => ({ default: m.AuditRegistryModule }))
+);
+const SyncBackupModule = lazy(() =>
+  import('./modules/SyncBackupModule').then((m) => ({ default: m.SyncBackupModule }))
+);
+
 export const App: React.FC = () => {
+  const confirm = useConfirm();
   const [activeModule, setActiveModule] = useState<ModuleId>('dashboard');
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -142,6 +155,13 @@ export const App: React.FC = () => {
   useEffect(() => {
     return initMultiTabBroadcast((info) => {
       setOtherTabSaved(info);
+    });
+  }, []);
+
+  // Restore unresolved sync conflicts persisted in IndexedDB across app restarts
+  useEffect(() => {
+    loadPendingConflictsFromDb().then((saved) => {
+      if (saved.length > 0) setConflicts(saved);
     });
   }, []);
 
@@ -493,11 +513,14 @@ export const App: React.FC = () => {
 
   const handleRestoreFromSBest = async () => {
     if (
-      !window.confirm(
-        `Khôi phục dữ liệu từ bản dự phòng S_best (${sBestMeta?.facilitiesCount || 0} cơ sở, lưu lúc ${formatDateTimeVN(
+      !(await confirm({
+        title: 'Khôi phục bản dự phòng S_best',
+        message: `Khôi phục dữ liệu từ bản dự phòng S_best (${sBestMeta?.facilitiesCount || 0} cơ sở, lưu lúc ${formatDateTimeVN(
           sBestMeta?.savedAt
-        )})?`
-      )
+        )})?`,
+        tone: 'warning',
+        confirmLabel: 'Xác nhận khôi phục'
+      }))
     ) {
       return;
     }
@@ -1025,33 +1048,35 @@ export const App: React.FC = () => {
                   showToast={showToast}
                 />
               )}
-              {activeModule === 'reports' && (
-                <ReportsModule onOpenFacility={handleOpenFacility} showToast={showToast} />
-              )}
-              {activeModule === 'excel' && <ExcelModule showToast={showToast} />}
-              {activeModule === 'audit' && (
-                <AuditRegistryModule
-                  onOpenFacility={handleOpenFacility}
-                  onNavigate={handleNavigate}
-                  initialSubTab={auditInitialSubTab}
-                  showToast={showToast}
-                />
-              )}
-              {activeModule === 'sync' && (
-                <SyncBackupModule
-                  storageStatus={storageStatus}
-                  onLoadSample={handleLoadSample}
-                  loadingSample={loadingSample}
-                  installPromptEvent={installPromptEvent}
-                  onInstallPWA={handleInstallPWA}
-                  conflicts={conflicts}
-                  setConflicts={setConflicts}
-                  peerDevices={peerDevices}
-                  setPeerDevices={setPeerDevices}
-                  onSafeSyncAndClose={handleSafeSyncAndClose}
-                  showToast={showToast}
-                />
-              )}
+              <Suspense fallback={<div className="p-6 text-sm text-slate-500">Đang tải phân hệ...</div>}>
+                {activeModule === 'reports' && (
+                  <ReportsModule onOpenFacility={handleOpenFacility} showToast={showToast} />
+                )}
+                {activeModule === 'excel' && <ExcelModule showToast={showToast} />}
+                {activeModule === 'audit' && (
+                  <AuditRegistryModule
+                    onOpenFacility={handleOpenFacility}
+                    onNavigate={handleNavigate}
+                    initialSubTab={auditInitialSubTab}
+                    showToast={showToast}
+                  />
+                )}
+                {activeModule === 'sync' && (
+                  <SyncBackupModule
+                    storageStatus={storageStatus}
+                    onLoadSample={handleLoadSample}
+                    loadingSample={loadingSample}
+                    installPromptEvent={installPromptEvent}
+                    onInstallPWA={handleInstallPWA}
+                    conflicts={conflicts}
+                    setConflicts={setConflicts}
+                    peerDevices={peerDevices}
+                    setPeerDevices={setPeerDevices}
+                    onSafeSyncAndClose={handleSafeSyncAndClose}
+                    showToast={showToast}
+                  />
+                )}
+              </Suspense>
               {activeModule === 'info' && (
                 <InfoModule
                   appName={liveBadges?.appName || 'QL Cơ sở nuôi ĐVHD'}

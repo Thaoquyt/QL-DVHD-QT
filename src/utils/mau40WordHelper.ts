@@ -20,6 +20,7 @@ import {
   type Mau40DraftState
 } from '../engines/reportDataEngine';
 import { buildMatchingUnderline } from './excelCanvasMeasure';
+import { sortFacilitiesABC } from './facilitySort';
 
 const FONT = 'Times New Roman';
 
@@ -313,15 +314,22 @@ export async function exportMau40Word(
             ]
           })
         );
-        // Group consecutive rows of same facility & merge facility-level columns [1, 2, 11, 12, 13, 15] vertically!
+        // Group rows of same facility & sort identically with PDF/Excel via sortFacilitiesABC
         const byFac = new Map<string, typeof rows>();
         for (const r of rows) {
           const fid = r.facility_id || r.id;
           if (!byFac.has(fid)) byFac.set(fid, []);
           byFac.get(fid)!.push(r);
         }
+        const sortedFacGroups = sortFacilitiesABC(
+          [...byFac.values()].map((facRows) => ({
+            owner_name: facRows[0]?.owner_and_address || '',
+            facility_name: facRows[0]?.owner_and_address || '',
+            facRows
+          }))
+        );
         let facStt = 0;
-        for (const facRows of byFac.values()) {
+        for (const { facRows } of sortedFacGroups) {
           facStt++;
           const first = facRows[0];
           const isMulti = facRows.length > 1;

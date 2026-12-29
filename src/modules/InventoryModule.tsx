@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { useConfirm } from '../components/ConfirmProvider';
 import { ConfirmSkipModal, type ConfirmSkipState } from '../components/ConfirmSkipModal';
 import { useLiveQuery } from 'dexie-react-hooks';
 import * as XLSX from 'xlsx';
@@ -56,7 +57,7 @@ import {
   resolveAttachmentForViewing
 } from '../engines/localMirrorEngine';
 import { getSessionDriveToken } from '../utils/offlineGuard';
-import { buildStyledWorksheet, writeStyledWorkbook } from '../utils/excelStyleHelper';
+// excelStyleHelper is loaded via dynamic import() on export click (P2-1)
 import { formatDateVN, formatDateForFilename } from '../utils/formatters';
 import { DateInputVN } from '../components/DateInputVN';
 import { AutocompleteInput } from '../components/AutocompleteInput';
@@ -220,6 +221,7 @@ interface Props {
 }
 
 export const InventoryModule: React.FC<Props> = ({ showToast }) => {
+  const confirm = useConfirm();
   const [confirmSkipState, setConfirmSkipState] = useState<ConfirmSkipState | null>(null);
   const [subTab, setSubTab] = useState<'list' | 'period' | 'ledger' | 'charts'>('list');
   const [facFilter, setFacFilter] = useState('');
@@ -284,12 +286,45 @@ export const InventoryModule: React.FC<Props> = ({ showToast }) => {
           source: res.source,
           mime: res.mimeType
         });
+      } else {
+        if (res.objectUrl && res.objectUrl.startsWith('blob:')) URL.revokeObjectURL(res.objectUrl);
+        if (Array.isArray(res.pageUrls)) {
+          for (const p of res.pageUrls) {
+            if (p && p.startsWith('blob:') && p !== res.objectUrl) URL.revokeObjectURL(p);
+          }
+        }
       }
     })();
     return () => {
       cancelled = true;
     };
   }, [docViewer]);
+
+  // P2-2: Thu hồi ObjectURL khi đóng/đổi chứng từ hoặc unmount
+  React.useEffect(() => {
+    const url = docViewerResolved?.url;
+    const pages = docViewerResolved?.pageUrls;
+    return () => {
+      if (url && url.startsWith('blob:')) {
+        try {
+          URL.revokeObjectURL(url);
+        } catch {
+          // ignore
+        }
+      }
+      if (Array.isArray(pages)) {
+        for (const pUrl of pages) {
+          if (pUrl && pUrl.startsWith('blob:') && pUrl !== url) {
+            try {
+              URL.revokeObjectURL(pUrl);
+            } catch {
+              // ignore
+            }
+          }
+        }
+      }
+    };
+  }, [docViewerResolved?.url, docViewerResolved?.pageUrls]);
 
   // Linked-Document Audit Modal (Rà soát giấy tờ trùng nhau -> đề xuất biến động liên kết)
   const [linkAuditModal, setLinkAuditModal] = useState<
@@ -613,11 +648,14 @@ export const InventoryModule: React.FC<Props> = ({ showToast }) => {
   const handleToggleConfirmTx = async (tx: TransactionRecord) => {
     const curStatus = tx.status || 'confirmed';
     const nextStatus = curStatus === 'confirmed' ? 'cancelled' : 'confirmed';
-    const ok = window.confirm(
-      nextStatus === 'cancelled'
-        ? `Hủy giao dịch ${tx.tx_code} sẽ hoàn ngược tồn kho 5 nhóm liên quan. Tiếp tục?`
-        : `Xác nhận lại giao dịch ${tx.tx_code} và áp dụng vào tồn kho?`
-    );
+    const ok = await confirm({
+      title: nextStatus === 'cancelled' ? 'Hủy giao dịch biến động' : 'Xác nhận lại giao dịch',
+      message:
+        nextStatus === 'cancelled'
+          ? `Hủy giao dịch ${tx.tx_code} sẽ hoàn ngược tồn kho 5 nhóm liên quan. Tiếp tục?`
+          : `Xác nhận lại giao dịch ${tx.tx_code} và áp dụng vào tồn kho?`,
+      tone: nextStatus === 'cancelled' ? 'warning' : 'primary'
+    });
     if (!ok) return;
 
     const res = await applyTxEffect(tx, nextStatus === 'cancelled' ? -1 : 1);
@@ -645,11 +683,14 @@ export const InventoryModule: React.FC<Props> = ({ showToast }) => {
   const handleDeleteTx = async (tx: TransactionRecord) => {
     const isConfirmed = (tx.status || 'confirmed') === 'confirmed';
     if (
-      !window.confirm(
-        isConfirmed
+      !(await confirm({
+        title: isConfirmed ? 'Cảnh báo xóa giao dịch ảnh hưởng tồn kho' : 'Xóa mềm giao dịch',
+        message: isConfirmed
           ? `CẢNH BÁO TỒN KHO: Xóa giao dịch ${tx.tx_code} sẽ tự tính lại và hoàn ngược tồn kho 5 nhóm. Bạn chắc chắn xóa?`
-          : `Xác nhận xóa mềm giao dịch ${tx.tx_code}?`
-      )
+          : `Xác nhận xóa mềm giao dịch ${tx.tx_code}?`,
+        tone: 'danger',
+        confirmLabel: 'Xác nhận xóa'
+      }))
     )
       return;
 
@@ -1043,6 +1084,13 @@ export const InventoryModule: React.FC<Props> = ({ showToast }) => {
   };
 
   const handleAcceptLinkedSuggestion = async (item: NonNullable<typeof linkAuditModal>[number]) => {
+    const ok = await confirm({
+      title: 'Xác nhận liên kết chứng từ',
+      message: `Chấp nhận liên kết giao dịch ${item.tx.tx_code} theo chứng từ "${item.docNumber}" với cơ sở "${facMap.get(item.matchedFacilityId) || item.matchedFacilityId}"?`,
+      tone: 'primary',
+      confirmLabel: 'Xác nhận liên kết'
+    });
+    if (!ok) return;
     const patch: Partial<TransactionRecord> =
       item.direction === 'add_inc'
         ? { increase_facility_id: item.matchedFacilityId }
@@ -1064,7 +1112,7 @@ export const InventoryModule: React.FC<Props> = ({ showToast }) => {
     showToast(`Đã liên kết giao dịch ${item.tx.tx_code} với "${facMap.get(item.matchedFacilityId)}"!`);
   };
 
-  const handleExportLedgerExcel = () => {
+  const handleExportLedgerExcel = async () => {
     const headers = [
       'STT',
       'Ngày giao dịch',
@@ -1100,6 +1148,7 @@ export const InventoryModule: React.FC<Props> = ({ showToast }) => {
       r.note || ''
     ]);
     const aoa = [headers, ...body];
+    const { buildStyledWorksheet, writeStyledWorkbook } = await import('../utils/excelStyleHelper');
     const ws = buildStyledWorksheet({
       aoa,
       headerStartRow: 0,
@@ -1109,7 +1158,7 @@ export const InventoryModule: React.FC<Props> = ({ showToast }) => {
       colCount: headers.length,
       centerColIndices: [0, 1, 2, 7, 8, 9, 10, 11, 12]
     });
-    writeStyledWorkbook(
+    await writeStyledWorkbook(
       [{ name: 'SoBienDong', ws }],
       `so_bien_dong_dvhd_${formatDateForFilename()}.xlsx`
     );
@@ -1587,8 +1636,8 @@ export const InventoryModule: React.FC<Props> = ({ showToast }) => {
                         {speciesLines.length > 1 && (
                           <button
                             type="button"
-                            onClick={() => {
-                              if (!window.confirm('Xác nhận xóa dòng loài này khỏi giao dịch?')) return;
+                            onClick={async () => {
+                              if (!(await confirm('Xác nhận xóa dòng loài này khỏi giao dịch?'))) return;
                               removeSpeciesLine(line.rowId);
                             }}
                             className="h-8 w-8 grid place-items-center rounded-lg border border-red-200 text-red-600 hover:bg-red-50"
@@ -1694,7 +1743,7 @@ export const InventoryModule: React.FC<Props> = ({ showToast }) => {
                         <button
                           type="button"
                           onClick={async () => {
-                            if (!window.confirm('Xóa ảnh/file chứng từ đang đính kèm?')) return;
+                            if (!(await confirm('Xóa ảnh/file chứng từ đang đính kèm?'))) return;
                             await cleanupAttachmentStorageEverywhere({
                               oldDriveFileId: txAttachment.drive_file_id,
                               oldLocalRelPath: txAttachment.local_rel_path,

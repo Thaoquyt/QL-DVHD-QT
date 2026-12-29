@@ -23,6 +23,7 @@ export interface VnGenusRuleLike {
   excluded_taxa?: string[];
 }
 import { formatDateForFilename } from '../utils/formatters';
+import { resolvePublicUrl } from '../utils/publicUrl';
 
 export const CITES_INDEX_URL = '/data/cites_index_compact.json';
 export const UNVERIFIED_CLASSIFICATION_LABEL = 'Chưa xác định (Cần đối chiếu)';
@@ -182,7 +183,7 @@ export async function loadActiveVnCatalogJson(activeVnDocCode: string): Promise<
   if (vnCatalogMemCache.has(url)) return vnCatalogMemCache.get(url)!;
   if (typeof fetch === 'undefined') return [];
   try {
-    const res = await fetch(url);
+    const res = await fetch(resolvePublicUrl(url));
     if (!res.ok) return [];
     const j = await res.json();
     const arr = Array.isArray(j) ? j : Array.isArray(j?.entries) ? j.entries : Array.isArray(j?.animals) ? j.animals : [];
@@ -205,7 +206,7 @@ export async function ensureCitesIndexCached(): Promise<CitesIndexCacheRecord | 
   }
 
   try {
-    const res = await fetch(CITES_INDEX_URL, { cache: 'no-cache' });
+    const res = await fetch(resolvePublicUrl(CITES_INDEX_URL), { cache: 'no-cache' });
     if (!res.ok) return existing || null;
     const contentType = res.headers.get('content-type') || '';
     if (!contentType.includes('json') && !contentType.includes('text/plain')) {

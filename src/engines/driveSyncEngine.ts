@@ -1,4 +1,4 @@
-import type { PendingUploadFolderMeta } from '../db/database';
+import { db, createBaseMeta, type PendingUploadFolderMeta } from '../db/database';
 import {
   buildDeviceSyncFileName,
   detectDeviceType,
@@ -12,6 +12,8 @@ import {
   type DeviceType
 } from '../utils/offlineGuard';
 import { formatDateVN } from '../utils/formatters';
+
+export const SYNC_SCHEMA_VERSION = 6;
 
 export const SYNC_TABLES = [
   'facilities',
@@ -999,6 +1001,175 @@ function parseDeviceInfoFromFileName(fileName: string, fileId: string, modifiedT
 }
 
 /**
+ * So sánh bản ghi giữa các peer theo thứ tự ưu tiên nghiêm ngặt:
+ * 1) So `version` trước (version cao hơn LUÔN thắng, bất kể đồng hồ lệch).
+ * 2) Chỉ so `updated_at` khi `version` bằng nhau.
+ */
+export function shouldPeerRecordWin(candidate: SyncRecord, current: SyncRecord): boolean {
+  const cVer = Number(candidate?.version || 0);
+  const pVer = Number(current?.version || 0);
+  if (cVer !== pVer) return cVer > pVer;
+  return tm(candidate?.updated_at) > tm(current?.updated_at);
+}
+
+/**
+ * Adapter đọc tương thích ngược cho `DongBo_*.json` và file backup cũ chưa có `__schema_version`.
+ */
+export function parseSyncPayload(raw: unknown): {
+  schemaVersion: number;
+  deviceMeta?: Record<string, any>;
+  tables: Record<string, SyncRecord[]>;
+} {
+  let obj: any = raw;
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) return { schemaVersion: 1, tables: {} };
+    obj = JSON.parse(trimmed);
+  }
+  if (!obj || typeof obj !== 'object') {
+    return { schemaVersion: 1, tables: {} };
+  }
+
+  const schemaVersion = Number(obj.__schema_version) || 1;
+  const deviceMeta =
+    obj.__device_meta && typeof obj.__device_meta === 'object' ? obj.__device_meta : undefined;
+
+  // Hỗ trợ cả định dạng phẳng ({ facilities: [...] }) lẫn định dạng backup lồng ({ tables: { facilities: [...] } })
+  const sourceTables: Record<string, unknown> =
+    obj.tables && typeof obj.tables === 'object' && !Array.isArray(obj.tables) ? obj.tables : obj;
+
+  const tables: Record<string, SyncRecord[]> = {};
+  for (const [table, recs] of Object.entries(sourceTables)) {
+    if (table.startsWith('__') || !Array.isArray(recs)) continue;
+    tables[table] = recs
+      .filter((r: any) => r && typeof r === 'object' && typeof r.id === 'string' && r.id.trim() !== '')
+      .map((r: any) => ({
+        ...r,
+        version: Number(r.version) || 1,
+        is_deleted: Boolean(r.is_deleted),
+        updated_at: r.updated_at || new Date(0).toISOString()
+      }));
+  }
+
+  return { schemaVersion, deviceMeta, tables };
+}
+
+/**
+ * Gộp 1 bảng giữa dữ liệu local và cloudCombined:
+ * - Khi có xung đột thực sự (`lc && cc` và khác trường): GIỮ NGUYÊN bản local trong `out`
+ *   (tuyệt đối không tạm ghi đè bản cloud làm mất sửa đổi cục bộ khi đóng app).
+ */
+export function mergeTableRecords(
+  table: string,
+  localRecords: SyncRecord[],
+  cloudMap: Map<string, { rec: SyncRecord; deviceName: string; deviceType: DeviceType }>,
+  base: Record<string, number>
+): { out: SyncRecord[]; conflicts: ConflictItem[]; conflictKeys: string[] } {
+  const L = new Map((localRecords ?? []).map((r) => [r.id, r]));
+  const C = cloudMap ?? new Map();
+  const out: SyncRecord[] = [];
+  const conflicts: ConflictItem[] = [];
+  const conflictKeys: string[] = [];
+
+  for (const id of new Set([...L.keys(), ...C.keys()])) {
+    const l = L.get(id);
+    const cEntry = C.get(id);
+    const c = cEntry?.rec;
+    if (l && !c) out.push(l);
+    else if (c && !l) out.push(c);
+    else if (l && c) {
+      if (eq(l, c)) out.push(c);
+      else if (l.resolved_against === c.version) out.push(l);
+      else {
+        const b = base[`${table}:${id}`] ?? 0;
+        const lc = l.version > b;
+        const cc = c.version > b;
+        if (lc && cc) {
+          const d = diff(l, c);
+          if (!d.length) {
+            out.push({ ...(tm(l.updated_at) >= tm(c.updated_at) ? l : c), version: Math.max(l.version, c.version) });
+          } else {
+            conflicts.push({
+              table,
+              id,
+              local: l,
+              cloud: c,
+              diffFields: d,
+              suggestedAction: suggest(l, c),
+              cloudDeviceName: cEntry?.deviceName,
+              cloudDeviceType: cEntry?.deviceType
+            });
+            conflictKeys.push(`${table}:${id}`);
+            // Giữ nguyên bản local trong out cho tới khi người dùng chủ động duyệt xung đột
+            out.push(l);
+          }
+        } else if (lc) {
+          out.push(l);
+        } else if (cc) {
+          out.push(c);
+        } else {
+          const localWins =
+            (l.version || 0) > (c.version || 0) ||
+            ((l.version || 0) === (c.version || 0) && tm(l.updated_at) >= tm(c.updated_at));
+          out.push(localWins ? l : c);
+        }
+      }
+    }
+  }
+
+  return { out, conflicts, conflictKeys };
+}
+
+const PENDING_CONFLICTS_META_ID = 'sync-meta-pending-conflicts';
+const PENDING_CONFLICTS_META_KEY = 'pending_conflicts';
+
+/**
+ * Lưu snapshot xung đột chưa giải quyết vào IndexedDB (`sync_metadata`)
+ * để khi người dùng đóng và mở lại app, các xung đột vẫn còn nguyên chờ duyệt.
+ */
+export async function savePendingConflictsToDb(conflicts: ConflictItem[]): Promise<void> {
+  try {
+    if (!db?.sync_metadata) return;
+    const now = new Date().toISOString();
+    const existing = await db.sync_metadata.get(PENDING_CONFLICTS_META_ID);
+    await db.sync_metadata.put({
+      ...createBaseMeta({
+        id: PENDING_CONFLICTS_META_ID,
+        created_at: existing?.created_at || now,
+        updated_at: now,
+        version: (existing?.version || 0) + 1,
+        sync_status: 'synced'
+      }),
+      key: PENDING_CONFLICTS_META_KEY,
+      drive_file_id: existing?.drive_file_id || '',
+      drive_folder_id: existing?.drive_folder_id || '',
+      last_synced_at: now,
+      last_modified_time: now,
+      device_name: existing?.device_name || '',
+      auto_sync: existing?.auto_sync ?? true,
+      pending_conflicts_json: JSON.stringify(conflicts || [])
+    });
+  } catch {
+    // Non-fatal in non-browser/test environments
+  }
+}
+
+/**
+ * Đọc lại các xung đột chưa giải quyết đã lưu trong IndexedDB.
+ */
+export async function loadPendingConflictsFromDb(): Promise<ConflictItem[]> {
+  try {
+    if (!db?.sync_metadata) return [];
+    const rec = await db.sync_metadata.get(PENDING_CONFLICTS_META_ID);
+    if (!rec?.pending_conflicts_json) return [];
+    const parsed = JSON.parse(rec.pending_conflicts_json);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+/**
  * Multi-device safe sync storing per-device lightweight JSON:
  * QL_DVHD/DongBo/DongBo_<TenThietBi_KhongDau>_<devIdNgan>.json
  * - Backward-compatible with legacy DongBo_<devId>.json files
@@ -1052,26 +1223,25 @@ export async function syncDeviceFileWithDrive(
     const text = (await (await req(accessToken, `${API}${f.id}?alt=media`)).text()).trim();
     if (text) {
       try {
-        const parsed: Record<string, any> = JSON.parse(text);
-        if (parsed.__device_meta && typeof parsed.__device_meta === 'object') {
+        const parsedPayload = parseSyncPayload(text);
+        if (parsedPayload.deviceMeta) {
           peerInfo = {
-            devId: parsed.__device_meta.devId || fallbackPeer.devId,
-            shortDevId: parsed.__device_meta.shortDevId || fallbackPeer.shortDevId,
-            device_name: parsed.__device_meta.device_name || fallbackPeer.device_name,
-            device_type: parsed.__device_meta.device_type || fallbackPeer.device_type,
+            devId: parsedPayload.deviceMeta.devId || fallbackPeer.devId,
+            shortDevId: parsedPayload.deviceMeta.shortDevId || fallbackPeer.shortDevId,
+            device_name: parsedPayload.deviceMeta.device_name || fallbackPeer.device_name,
+            device_type: parsedPayload.deviceMeta.device_type || fallbackPeer.device_type,
             file_id: f.id,
             file_name: f.name,
-            synced_at: parsed.__device_meta.synced_at || f.modifiedTime,
+            synced_at: parsedPayload.deviceMeta.synced_at || f.modifiedTime,
             is_current: isOwn
           };
         }
 
-        for (const [table, recs] of Object.entries(parsed)) {
-          if (table.startsWith('__') || !Array.isArray(recs)) continue;
+        for (const [table, recs] of Object.entries(parsedPayload.tables)) {
           cloudCombined[table] ||= new Map();
           for (const r of recs) {
             const prev = cloudCombined[table].get(r.id);
-            if (!prev || (r.version || 0) > (prev.rec.version || 0) || tm(r.updated_at) > tm(prev.rec.updated_at)) {
+            if (!prev || shouldPeerRecordWin(r, prev.rec)) {
               cloudCombined[table].set(r.id, {
                 rec: r,
                 deviceName: peerInfo.device_name,
@@ -1095,58 +1265,19 @@ export async function syncDeviceFileWithDrive(
   const conflictKeys = new Set<string>();
 
   for (const table of new Set([...Object.keys(cleanLocalData), ...Object.keys(cloudCombined)])) {
-    const L = new Map((cleanLocalData[table] ?? []).map((r) => [r.id, r]));
-    const C = cloudCombined[table] ?? new Map();
-    const out: SyncRecord[] = [];
-
-    for (const id of new Set([...L.keys(), ...C.keys()])) {
-      const l = L.get(id);
-      const cEntry = C.get(id);
-      const c = cEntry?.rec;
-      if (l && !c) out.push(l);
-      else if (c && !l) out.push(c);
-      else if (l && c) {
-        if (eq(l, c)) out.push(c);
-        else if (l.resolved_against === c.version) out.push(l);
-        else {
-          const b = base[`${table}:${id}`] ?? 0;
-          const lc = l.version > b;
-          const cc = c.version > b;
-          if (lc && cc) {
-            const d = diff(l, c);
-            if (!d.length) {
-              out.push({ ...(tm(l.updated_at) >= tm(c.updated_at) ? l : c), version: Math.max(l.version, c.version) });
-            } else {
-              conflicts.push({
-                table,
-                id,
-                local: l,
-                cloud: c,
-                diffFields: d,
-                suggestedAction: suggest(l, c),
-                cloudDeviceName: cEntry?.deviceName,
-                cloudDeviceType: cEntry?.deviceType
-              });
-              conflictKeys.add(`${table}:${id}`);
-              out.push(c);
-            }
-            } else if (lc) {
-              out.push(l);
-            } else if (cc) {
-              out.push(c);
-            } else {
-              // Neither side exceeded base (or base missing): higher version or newer updated_at ALWAYS wins
-              // Prevents older Drive data from ever overwriting recent local edits (e.g. management_units.area)
-              const localWins =
-                (l.version || 0) > (c.version || 0) ||
-                ((l.version || 0) === (c.version || 0) && tm(l.updated_at) >= tm(c.updated_at));
-              out.push(localWins ? l : c);
-            }
-        }
-      }
-    }
-    merged[table] = out;
+    const res = mergeTableRecords(
+      table,
+      cleanLocalData[table] ?? [],
+      cloudCombined[table] ?? new Map(),
+      base
+    );
+    merged[table] = res.out;
+    conflicts.push(...res.conflicts);
+    for (const ck of res.conflictKeys) conflictKeys.add(ck);
   }
+
+  // Persist unresolved conflict snapshots in IndexedDB so closing the app never loses them
+  await savePendingConflictsToDb(conflicts);
 
   // Create own DongBo_<TenThietBi>_<devIdNgan>.json if missing, OR auto-rename if device_name changed
   if (!ownFileId) {
@@ -1168,6 +1299,7 @@ export async function syncDeviceFileWithDrive(
 
   const nowIso = new Date().toISOString();
   const uploadBody = {
+    __schema_version: SYNC_SCHEMA_VERSION,
     __device_meta: {
       devId,
       shortDevId: shortId,

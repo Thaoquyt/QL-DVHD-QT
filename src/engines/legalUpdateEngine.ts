@@ -17,9 +17,10 @@ import {
 } from './driveSyncEngine';
 import { runFullSyncCycle } from './localMirrorEngine';
 import { syncVnOptionsFromData } from '../db/seed';
-import { buildStyledWorksheet, writeStyledWorkbook } from '../utils/excelStyleHelper';
+// excelStyleHelper is loaded via dynamic import() on export click (P2-1)
 import { formatDateVN, formatDateForFilename } from '../utils/formatters';
 import { getSessionDriveToken, getStoredDriveFolderId } from '../utils/offlineGuard';
+import { resolvePublicUrl } from '../utils/publicUrl';
 
 export type LegalChangeKind =
   | 'UPGRADED'            // Nâng bậc bảo vệ
@@ -44,6 +45,18 @@ export const IMPORT_EXCEPTION_LABEL =
 export const DEFAULT_TT85_APPENDIX_URL = '/data/tt85_2025_animals.json';
 export const DEFAULT_TT66_APPENDIX_URL = '/data/tt66_2026_animals.json';
 export const CURRENT_LEGAL_MATCHER_VERSION = 4;
+
+/**
+ * Trả về ngày hiện tại theo múi giờ nội địa của thiết bị (`YYYY-MM-DD`, VD UTC+7 tại Việt Nam)
+ * thay cho `new Date().toISOString().slice(0, 10)` (UTC) để so sánh mốc hiệu lực
+ * 15/01/2027 (TT 66/2026) và 05/06/2027 (CoP20) chính xác ngay từ 00:00 giờ địa phương.
+ */
+export function getTodayLocalISO(now: Date = new Date()): string {
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
 
 /**
  * Xác định văn bản pháp lý nhánh Việt Nam hiện hành có dùng cột cờ `Ưu tiên bảo vệ`
@@ -583,7 +596,7 @@ async function upsertDocAndProposal(
   docPayload: LegalRegistryDocumentPayload
 ): Promise<{ proposal: LegalUpdateProposalRecord | null; isNewProposal: boolean }> {
   const now = new Date().toISOString();
-  const todayISO = now.slice(0, 10);
+  const todayISO = getTodayLocalISO();
   const relationType: LegalRelationType = docPayload.relation_type || 'AMENDS';
   // Automatic chaining: link to current ACTIVE document in the same domain if target_doc_code is omitted
   const targetDocCode =
@@ -632,7 +645,7 @@ async function upsertDocAndProposal(
   // If VN document references a structured Appendix I JSON (e.g. /data/tt66_2026_animals.json), run 3-tier matcher!
   if (docPayload.domain === 'VN_APPENDIX' && docPayload.appendix_url) {
     try {
-      const appRes = await fetch(docPayload.appendix_url, { cache: 'no-store' });
+      const appRes = await fetch(resolvePublicUrl(docPayload.appendix_url), { cache: 'no-store' });
       if (appRes.ok) {
         const appJson = await appRes.json();
         const rules = parseVnAppendixRulesFromJson(appJson);
@@ -829,7 +842,7 @@ export async function checkLegalRegistryUpdates(customUrl?: string): Promise<{
   totalPendingProposals: number;
 }> {
   const url = (customUrl || getLegalRegistryUrl()).trim();
-  const res = await fetch(url, { cache: 'no-store' });
+  const res = await fetch(resolvePublicUrl(url), { cache: 'no-store' });
   if (!res.ok) {
     throw new Error(`Không thể tải nguồn pháp lý (${res.status}): ${url}`);
   }
@@ -878,6 +891,7 @@ export async function downloadLegalImportTemplateExcel(): Promise<void> {
     ['Cuora galbinifrons', 'Rùa hộp trán vàng miền Bắc', 'IB', 'I', 'Cập nhật tên tiếng Việt chuẩn']
   ];
   const aoa = [headers, ...sampleRows];
+  const { buildStyledWorksheet, writeStyledWorkbook } = await import('../utils/excelStyleHelper');
   const ws = buildStyledWorksheet({
     aoa,
     headerStartRow: 0,
@@ -1088,6 +1102,7 @@ export async function exportAffectedFacilitiesExcel(
     { s: { r: 1, c: 0 }, e: { r: 1, c: headers.length - 1 } }
   ];
 
+  const { buildStyledWorksheet, writeStyledWorkbook } = await import('../utils/excelStyleHelper');
   const ws = buildStyledWorksheet({
     aoa,
     merges,
@@ -1601,7 +1616,7 @@ export async function reconcileLegalStatesInDb(): Promise<void> {
   ]);
 
   const now = new Date().toISOString();
-  const todayISO = now.slice(0, 10);
+  const todayISO = getTodayLocalISO();
   const activeDocCodes = new Set(
     docs.filter((d) => d.status === 'ACTIVE').map((d) => d.code.trim().toLowerCase())
   );
@@ -1655,7 +1670,7 @@ export async function reconcileLegalStatesInDb(): Promise<void> {
       if (sp.doc_code === '66/2026/TT-BNNMT') {
         await loadTT66OfficialAppendixProposal();
       } else if (sp.doc_code === 'CITES-CoP20-2027') {
-        const res = await fetch('/data/legal_registry.json', { cache: 'no-store' });
+        const res = await fetch(resolvePublicUrl('/data/legal_registry.json'), { cache: 'no-store' });
         if (res.ok) {
           const reg = await res.json();
           const copDoc = (reg?.documents || []).find((d: any) => d?.code === 'CITES-CoP20-2027');
@@ -1677,30 +1692,42 @@ export async function reconcileLegalStatesInDb(): Promise<void> {
  * - Level 'urgent' (today >= effective_date): READY_TO_APPLY high-priority banner.
  */
 export async function getLegalBannerAlerts(): Promise<LegalBannerAlert[]> {
-  const [docs, proposals] = await Promise.all([
+  const [docs, proposals, facilities, species, facilitySpecies, inventories] = await Promise.all([
     db.legal_documents.filter((d) => !d.is_deleted).toArray(),
-    db.legal_update_proposals.filter((p) => !p.is_deleted && p.status === 'PENDING_REVIEW').toArray()
+    db.legal_update_proposals.filter((p) => !p.is_deleted && p.status === 'PENDING_REVIEW').toArray(),
+    db.facilities.filter((f) => !f.is_deleted).toArray(),
+    db.species.filter((s) => !s.is_deleted).toArray(),
+    db.facility_species.filter((fs) => !fs.is_deleted).toArray(),
+    db.inventory.filter((inv) => !inv.is_deleted).toArray()
   ]);
 
-  const todayISO = new Date().toISOString().slice(0, 10);
+  const todayISO = getTodayLocalISO();
   const todayMs = Date.parse(todayISO);
+  const liveCtx = { facilities, species, facilitySpecies, inventories };
 
   const activeDocCodes = new Set(
     docs.filter((d) => d.status === 'ACTIVE').map((d) => d.code.trim().toLowerCase())
   );
-  const effectivePendingProposals: LegalUpdateProposalRecord[] = [];
+  const docByCode = new Map(docs.map((d) => [d.code.trim().toLowerCase(), d]));
+  const effectivePendingProposals: Array<{ prop: LegalUpdateProposalRecord; liveAffectedCount: number }> = [];
   for (const p of proposals) {
-    let entryLen = 0;
+    let entries: LegalDiffEntry[] = [];
     try {
       const parsed = JSON.parse(p.changes_json || '[]');
-      entryLen = Array.isArray(parsed) ? parsed.length : 0;
+      entries = Array.isArray(parsed) ? parsed : [];
     } catch {
-      entryLen = 0;
+      entries = [];
     }
-    if (activeDocCodes.has(p.doc_code.trim().toLowerCase()) && entryLen === 0) {
+    if (activeDocCodes.has(p.doc_code.trim().toLowerCase()) && entries.length === 0) {
       continue;
     }
-    effectivePendingProposals.push(p);
+    const domain: LegalDomain =
+      p.domain || docByCode.get(p.doc_code.trim().toLowerCase())?.domain || 'VN_APPENDIX';
+    const liveAffectedCount =
+      entries.length > 0
+        ? recomputeLiveImpactForEntries(entries, domain, liveCtx).affectedFacilitiesCount
+        : p.affected_facilities_count || 0;
+    effectivePendingProposals.push({ prop: p, liveAffectedCount });
   }
 
   const alerts: LegalBannerAlert[] = [];
@@ -1718,9 +1745,11 @@ export async function getLegalBannerAlerts(): Promise<LegalBannerAlert[]> {
     });
   }
 
-  const propByCode = new Map(effectivePendingProposals.map((p) => [p.doc_code.toLowerCase(), p]));
+  const propByCode = new Map(
+    effectivePendingProposals.map((item) => [item.prop.doc_code.toLowerCase(), item])
+  );
 
-  for (const p of effectivePendingProposals) {
+  for (const { prop: p, liveAffectedCount } of effectivePendingProposals) {
     seenCodes.add(p.doc_code.toLowerCase());
     const effMs = Date.parse(p.effective_date);
     const daysLeft = Number.isFinite(effMs) ? Math.ceil((effMs - todayMs) / 86400_000) : 0;
@@ -1729,12 +1758,12 @@ export async function getLegalBannerAlerts(): Promise<LegalBannerAlert[]> {
       id: `prop-${p.id}`,
       docCode: p.doc_code,
       message: isDue
-        ? `Văn bản ${p.doc_code} ĐÃ ĐẾN NGÀY HIỆU LỰC (${formatDateVN(p.effective_date)}) · Ảnh hưởng ${p.affected_facilities_count} cơ sở — Bấm để duyệt áp dụng ngay`
-        : `Văn bản mới ban hành: ${p.doc_code} (còn ${daysLeft} ngày đến hiệu lực ${formatDateVN(p.effective_date)}) · Ảnh hưởng ${p.affected_facilities_count} cơ sở — Xem tác động ngay`,
+        ? `Văn bản ${p.doc_code} ĐÃ ĐẾN NGÀY HIỆU LỰC (${formatDateVN(p.effective_date)}) · Ảnh hưởng ${liveAffectedCount} cơ sở — Bấm để duyệt áp dụng ngay`
+        : `Văn bản mới ban hành: ${p.doc_code} (còn ${daysLeft} ngày đến hiệu lực ${formatDateVN(p.effective_date)}) · Ảnh hưởng ${liveAffectedCount} cơ sở — Xem tác động ngay`,
       isUrgent: isDue,
       level: isDue ? 'urgent' : 'info',
       daysLeft,
-      affectedFacilitiesCount: p.affected_facilities_count
+      affectedFacilitiesCount: liveAffectedCount
     });
   }
 
@@ -1745,7 +1774,7 @@ export async function getLegalBannerAlerts(): Promise<LegalBannerAlert[]> {
     const daysLeft = Number.isFinite(effMs) ? Math.ceil((effMs - todayMs) / 86400_000) : 0;
     const isDue = d.status === 'READY_TO_APPLY' || (Boolean(d.effective_date) && d.effective_date <= todayISO);
     const matchedProp = propByCode.get(d.code.toLowerCase());
-    const affCount = matchedProp?.affected_facilities_count || 0;
+    const affCount = matchedProp?.liveAffectedCount || 0;
     alerts.push({
       id: `doc-${d.id}`,
       docCode: d.code,
@@ -2300,7 +2329,7 @@ export async function computeVnBaseline85Diff(
  * WITHOUT changing active VN circular away from 85/2025/TT-BNNMT and WITHOUT mutating core DB until approved.
  */
 export async function loadTT85BaselineProposal(): Promise<LegalUpdateProposalRecord> {
-  const res = await fetch(DEFAULT_TT85_APPENDIX_URL, { cache: 'no-store' });
+  const res = await fetch(resolvePublicUrl(DEFAULT_TT85_APPENDIX_URL), { cache: 'no-store' });
   if (!res.ok) {
     throw new Error(`Không thể tải dữ liệu nền TT 85/2025 (${res.status}): ${DEFAULT_TT85_APPENDIX_URL}`);
   }
@@ -2830,7 +2859,7 @@ async function upsertVn3TierProposal(
   rules: VnAppendixRuleEntry[]
 ): Promise<LegalUpdateProposalRecord> {
   const now = new Date().toISOString();
-  const todayISO = now.slice(0, 10);
+  const todayISO = getTodayLocalISO();
   const targetDocCode =
     meta.target_doc_code?.trim() ||
     (meta.relation_type !== 'BASE' ? await resolveActiveDocCodeForDomain('VN_APPENDIX') : undefined);
@@ -2906,7 +2935,7 @@ async function upsertVn3TierProposal(
  * and runs the 3-tier VN matcher without mutating core species.
  */
 export async function loadTT66OfficialAppendixProposal(): Promise<LegalUpdateProposalRecord> {
-  const res = await fetch(DEFAULT_TT66_APPENDIX_URL, { cache: 'no-store' });
+  const res = await fetch(resolvePublicUrl(DEFAULT_TT66_APPENDIX_URL), { cache: 'no-store' });
   if (!res.ok) {
     throw new Error(`Không thể tải dữ liệu Phụ lục I (${res.status}): ${DEFAULT_TT66_APPENDIX_URL}`);
   }

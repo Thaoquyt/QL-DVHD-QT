@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { useConfirm } from '../components/ConfirmProvider';
 import { useLiveQuery } from 'dexie-react-hooks';
 import {
   Cloud,
@@ -17,6 +18,7 @@ import {
 } from 'lucide-react';
 import {
   resolveConflict,
+  savePendingConflictsToDb,
   processAttachment,
   compressImage,
   requestGoogleDriveAccessToken,
@@ -103,6 +105,7 @@ export const SyncBackupModule: React.FC<Props> = ({
   onSafeSyncAndClose,
   showToast
 }) => {
+  const confirm = useConfirm();
   const [confirmAction, setConfirmAction] = useState<ConfirmActionState | null>(null);
   const [emptyingTrash, setEmptyingTrash] = useState(false);
   // Never store accessToken in IndexedDB business records per PRD VII.10 (sessionStorage only)
@@ -503,7 +506,9 @@ export const SyncBackupModule: React.FC<Props> = ({
       activeConflict.id,
       `Giải quyết xung đột phiên bản (${mode}) -> nâng lên v${resolved.version}`
     );
-    setConflicts((prev) => prev.slice(1));
+    const remaining = conflicts.slice(1);
+    setConflicts(remaining);
+    await savePendingConflictsToDb(remaining);
     setFieldChoices({});
     showToast(`Đã lưu quyết định xử lý xung đột (phiên bản v${resolved.version})!`);
   };
@@ -552,11 +557,15 @@ export const SyncBackupModule: React.FC<Props> = ({
     URL.revokeObjectURL(url);
 
     if (
-      window.confirm(
-        `Đã tải file lưu trữ gồm ${oldTxs.length} giao dịch và ${oldLogs.length} dòng nhật ký thao tác cũ hơn ${formatDateVN(
+      await confirm({
+        title: 'Dọn bản ghi cũ sau khi lưu trữ',
+        message: `Đã tải file lưu trữ gồm ${oldTxs.length} giao dịch và ${oldLogs.length} dòng nhật ký thao tác cũ hơn ${formatDateVN(
           archiveCutoffDate
-        )}.\n\nBạn có muốn dọn các bản ghi cũ này khỏi IndexedDB để app hoạt động nhanh hơn không? (Tồn kho hiện tại không bị ảnh hưởng).`
-      )
+        )}. Bạn có muốn dọn các bản ghi cũ này khỏi IndexedDB để app hoạt động nhanh hơn không?`,
+        detail: 'Tồn kho hiện tại không bị ảnh hưởng.',
+        tone: 'warning',
+        confirmLabel: 'Xác nhận dọn dẹp'
+      })
     ) {
       await db.transaction('rw', [db.transactions, db.audit_logs], async () => {
         if (oldTxs.length) await db.transactions.bulkDelete(oldTxs.map((t) => t.id));
@@ -780,7 +789,7 @@ export const SyncBackupModule: React.FC<Props> = ({
                   <button
                     type="button"
                     onClick={async () => {
-                      if (!window.confirm('Khôi phục dữ liệu từ bản dự phòng tự động S_best?')) return;
+                      if (!(await confirm({ title: 'Khôi phục S_best', message: 'Khôi phục dữ liệu từ bản dự phòng tự động S_best?', tone: 'warning', confirmLabel: 'Xác nhận khôi phục' }))) return;
                       const n = await restoreFromSBest();
                       await runDataAudit();
                       showToast(`Đã khôi phục ${n} cơ sở từ bản dự phòng S_best!`);

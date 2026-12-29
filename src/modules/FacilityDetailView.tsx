@@ -1,4 +1,5 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { useConfirm } from '../components/ConfirmProvider';
 import { useLiveQuery } from 'dexie-react-hooks';
 import {
   ArrowLeft,
@@ -109,6 +110,7 @@ export const FacilityDetailView: React.FC<Props> = ({
   showToast
 }) => {
   const core = useCoreData();
+  const confirm = useConfirm();
   const [form, setForm] = useState<Facility>(facility);
   const [dirty, setDirty] = useState(false);
   const [leaveModalOpen, setLeaveModalOpen] = useState(false);
@@ -234,6 +236,38 @@ export const FacilityDetailView: React.FC<Props> = ({
     [facility.id]
   );
 
+  // Xác định cơ sở có bắt buộc cấp mã số hay không:
+  // Nếu cơ sở chỉ nuôi loài Thông thường (không thuộc phân loại VN nguy cấp/quý/hiếm và không thuộc Phụ lục CITES I/II/III) -> requiresCode = false.
+  const requiresCode = useMemo(() => {
+    const spMap = new Map(speciesList.map((s) => [s.id, s]));
+    const spIds = new Set<string>();
+    for (const fs of facSpeciesList || []) {
+      if (fs.species_id) spIds.add(fs.species_id);
+    }
+    for (const inv of inventories || []) {
+      if (!inv.is_deleted && inv.species_id) spIds.add(inv.species_id);
+    }
+    if (spIds.size === 0) return true;
+    for (const sid of spIds) {
+      const sp = spMap.get(sid);
+      if (!sp) continue;
+      const vn = String(sp.vn_classification || '').trim().toLowerCase();
+      const hasVn =
+        Boolean(sp.vn_priority) ||
+        (vn !== '' &&
+          vn !== 'thông thường' &&
+          vn !== 'động vật rừng thông thường' &&
+          vn !== 'không thuộc nhóm vn' &&
+          vn !== 'không' &&
+          vn !== '-');
+      const cites = String(sp.cites_appendix || '').trim().toUpperCase();
+      const hasCites =
+        cites !== '' && cites !== 'KHÔNG' && cites !== 'KHONG' && cites !== '-' && cites !== 'NC' && cites !== 'NONE';
+      if (hasVn || hasCites) return true;
+    }
+    return false;
+  }, [facSpeciesList, inventories, speciesList]);
+
   const parsePurposeCodes = (raw?: string | string[]): string[] => {
     if (Array.isArray(raw)) return raw.map((x) => String(x).trim()).filter(Boolean);
     return String(raw || '')
@@ -334,6 +368,32 @@ export const FacilityDetailView: React.FC<Props> = ({
     canSaveToFacility?: boolean;
     docRecord?: DocumentLink;
   } | null>(null);
+
+  // P2-2: Thu hồi toàn bộ blob: ObjectURL khi đóng modal xem ảnh/PDF, đổi file hoặc unmount
+  useEffect(() => {
+    const url = attachmentViewer?.resolvedUrl;
+    const pages = attachmentViewer?.resolvedPageUrls;
+    return () => {
+      if (url && url.startsWith('blob:')) {
+        try {
+          URL.revokeObjectURL(url);
+        } catch {
+          // ignore
+        }
+      }
+      if (Array.isArray(pages)) {
+        for (const pUrl of pages) {
+          if (pUrl && pUrl.startsWith('blob:') && pUrl !== url) {
+            try {
+              URL.revokeObjectURL(pUrl);
+            } catch {
+              // ignore
+            }
+          }
+        }
+      }
+    };
+  }, [attachmentViewer?.resolvedUrl, attachmentViewer?.resolvedPageUrls]);
 
   const updateField = <K extends keyof Facility>(k: K, val: Facility[K]) => {
     setForm((prev) => ({ ...prev, [k]: val }));
@@ -490,16 +550,18 @@ export const FacilityDetailView: React.FC<Props> = ({
     );
   };
 
-  const handleCaptureGPS = () => {
+  const handleCaptureGPS = async () => {
     if (!navigator.geolocation) {
       showToast('Thiết bị không hỗ trợ GPS');
       return;
     }
     if (form.lat !== null && form.lat !== undefined && form.lng !== null && form.lng !== undefined) {
       if (
-        !window.confirm(
-          `Cơ sở hiện đã có tọa độ GPS (${form.lat}, ${form.lng}). Bạn có muốn ghi đè bằng tọa độ GPS mới không?`
-        )
+        !(await confirm({
+          title: 'Ghi đè tọa độ GPS',
+          message: `Cơ sở hiện đã có tọa độ GPS (${form.lat}, ${form.lng}). Bạn có muốn ghi đè bằng tọa độ GPS mới không?`,
+          tone: 'warning'
+        }))
       ) {
         return;
       }
@@ -974,7 +1036,7 @@ export const FacilityDetailView: React.FC<Props> = ({
                 <div>
                   <label className="block text-slate-500 mb-0.5">Tình trạng mã</label>
                   <select value={form.code_status || ''} onChange={(e) => updateField('code_status', e.target.value)} className="w-full h-8 rounded border border-slate-300 bg-white px-2">
-                    <option value="">Chưa cấp</option>
+                    <option value="">{requiresCode ? 'Chưa cấp' : '— (Không yêu cầu mã)'}</option>
                     <option value="Hiện hành">Hiện hành</option>
                     <option value="Đã thu hồi">Đã thu hồi</option>
                   </select>
@@ -1018,7 +1080,7 @@ export const FacilityDetailView: React.FC<Props> = ({
                 <div>
                   <label className="block text-slate-500 mb-0.5">Tình trạng mã</label>
                   <select value={form.cites_code_status || ''} onChange={(e) => updateField('cites_code_status', e.target.value)} className="w-full h-8 rounded border border-slate-300 bg-white px-2">
-                    <option value="">Chưa cấp</option>
+                    <option value="">{requiresCode ? 'Chưa cấp' : '— (Không yêu cầu mã)'}</option>
                     <option value="Hiện hành">Hiện hành</option>
                     <option value="Đã thu hồi">Đã thu hồi</option>
                   </select>
@@ -1079,7 +1141,7 @@ export const FacilityDetailView: React.FC<Props> = ({
                         showToast('Chưa có Số Giấy ĐKKD hoặc Ngày cấp hiện tại để chuyển vào lịch sử!');
                         return;
                       }
-                      if (!window.confirm('Chuyển Giấy ĐKKD hiện tại vào Lịch sử Giấy ĐKKD và xóa trắng ô hiện tại để nhập giấy mới?')) return;
+                      if (!(await confirm({ title: 'Chuyển Giấy ĐKKD vào lịch sử', message: 'Chuyển Giấy ĐKKD hiện tại vào Lịch sử Giấy ĐKKD và xóa trắng ô hiện tại để nhập giấy mới?', tone: 'warning' }))) return;
                       const histId = crypto.randomUUID();
                       const newItem: BusinessRegHistoryItem = {
                         id: histId,
@@ -1196,7 +1258,7 @@ export const FacilityDetailView: React.FC<Props> = ({
                                 <button
                                   type="button"
                                   onClick={async () => {
-                                    if (!window.confirm(`Xác nhận xóa Giấy ĐKKD "${bh.business_reg_number || '(không số)'}" khỏi lịch sử?`)) return;
+                                    if (!(await confirm(`Xác nhận xóa Giấy ĐKKD "${bh.business_reg_number || '(không số)'}" khỏi lịch sử?`))) return;
                                     const nextHist = (form.business_reg_history || []).filter((x) => x.id !== bh.id);
                                     const nextAttachments = { ...(form.attachments || {}) };
                                     const attKey = `dkkd_hist_${bh.id}`;
@@ -1612,7 +1674,7 @@ export const FacilityDetailView: React.FC<Props> = ({
                     <button onClick={() => setEditingOwnerHist(o)} className="w-7 h-7 inline-grid place-items-center rounded hover:bg-forest-100 text-forest-700"><Pencil className="w-3.5 h-3.5" /></button>
                     <button
                       onClick={async () => {
-                        if (!window.confirm(`Xác nhận xóa chủ sở hữu cũ "${o.owner_name}" khỏi lịch sử?`)) return;
+                        if (!(await confirm(`Xác nhận xóa chủ sở hữu cũ "${o.owner_name}" khỏi lịch sử?`))) return;
                         await db.facility_owner_history.update(o.id, {
                           is_deleted: true,
                           updated_at: new Date().toISOString(),
@@ -1686,7 +1748,7 @@ export const FacilityDetailView: React.FC<Props> = ({
                     <button onClick={() => setEditingCodeHist(c)} className="w-7 h-7 inline-grid place-items-center rounded hover:bg-forest-100 text-forest-700" title="Sửa chi tiết"><Pencil className="w-3.5 h-3.5" /></button>
                     <button
                       onClick={async () => {
-                        if (!window.confirm(`Xác nhận xóa dòng lịch sử mã số "${c.code_number}"?`)) return;
+                        if (!(await confirm(`Xác nhận xóa dòng lịch sử mã số "${c.code_number}"?`))) return;
                         await db.facility_code_history.update(c.id, {
                           is_deleted: true,
                           updated_at: new Date().toISOString(),
@@ -1781,7 +1843,7 @@ export const FacilityDetailView: React.FC<Props> = ({
                     <button onClick={() => setLegalDocModal(d)} className="w-7 h-7 inline-grid place-items-center rounded hover:bg-forest-100 text-forest-700"><Pencil className="w-3.5 h-3.5" /></button>
                     <button
                       onClick={async () => {
-                        if (!window.confirm(`Xác nhận xóa giấy tờ pháp lý "${d.doc_number || d.file_name}"?`)) return;
+                        if (!(await confirm(`Xác nhận xóa giấy tờ pháp lý "${d.doc_number || d.file_name}"?`))) return;
                         await db.documents.update(d.id, {
                           is_deleted: true,
                           updated_at: new Date().toISOString(),
@@ -1860,7 +1922,7 @@ export const FacilityDetailView: React.FC<Props> = ({
                     <button onClick={() => setPhotoModal(p)} className="w-7 h-7 inline-grid place-items-center rounded hover:bg-forest-100 text-forest-700"><Pencil className="w-3.5 h-3.5" /></button>
                     <button
                       onClick={async () => {
-                        if (!window.confirm(`Xác nhận xóa hình ảnh "${p.title || p.file_name}"?`)) return;
+                        if (!(await confirm(`Xác nhận xóa hình ảnh "${p.title || p.file_name}"?`))) return;
                         await db.documents.update(p.id, {
                           is_deleted: true,
                           updated_at: new Date().toISOString(),
@@ -1941,7 +2003,7 @@ export const FacilityDetailView: React.FC<Props> = ({
                     <button onClick={() => setEditingViolation(v)} className="w-7 h-7 inline-grid place-items-center rounded hover:bg-forest-100 text-forest-700"><Pencil className="w-3.5 h-3.5" /></button>
                     <button
                       onClick={async () => {
-                        if (!window.confirm(`Xác nhận xóa quyết định xử phạt "${v.decision_number}"?`)) return;
+                        if (!(await confirm(`Xác nhận xóa quyết định xử phạt "${v.decision_number}"?`))) return;
                         await db.violations.update(v.id, {
                           is_deleted: true,
                           updated_at: new Date().toISOString(),
@@ -2742,8 +2804,8 @@ export const FacilityDetailView: React.FC<Props> = ({
                 {(legalDocModal.file_name || legalDocModal.drive_file_id || legalDocModal.pendingFile) && !legalDocModal.clearAttachment && (
                   <button
                     type="button"
-                    onClick={() => {
-                      if (!window.confirm('Xác nhận xóa file đính kèm của giấy tờ này?')) return;
+                    onClick={async () => {
+                      if (!(await confirm('Xác nhận xóa file đính kèm của giấy tờ này?'))) return;
                       setLegalDocModal((prev) =>
                         prev ? { ...prev, pendingFile: undefined, clearAttachment: true } : null
                       );
@@ -2942,8 +3004,8 @@ export const FacilityDetailView: React.FC<Props> = ({
                 {(photoModal.file_name || photoModal.drive_file_id || photoModal.pendingFile) && !photoModal.clearAttachment && (
                   <button
                     type="button"
-                    onClick={() => {
-                      if (!window.confirm('Xác nhận xóa ảnh đính kèm này?')) return;
+                    onClick={async () => {
+                      if (!(await confirm('Xác nhận xóa ảnh đính kèm này?'))) return;
                       setPhotoModal((prev) =>
                         prev ? { ...prev, pendingFile: undefined, clearAttachment: true } : null
                       );
@@ -3212,7 +3274,7 @@ export const FacilityDetailView: React.FC<Props> = ({
                       <button
                         type="button"
                         onClick={async () => {
-                          if (!window.confirm(`Xác nhận xóa ảnh / tệp đính kèm hiện tại của "${attachmentViewer.title}"?`)) return;
+                          if (!(await confirm(`Xác nhận xóa ảnh / tệp đính kèm hiện tại của "${attachmentViewer.title}"?`))) return;
                           if (attachmentViewer.docRecord) {
                             const docRec = attachmentViewer.docRecord;
                             await cleanupAttachmentStorageEverywhere({

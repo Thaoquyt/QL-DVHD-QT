@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { useConfirm } from '../components/ConfirmProvider';
 import { useLiveQuery } from 'dexie-react-hooks';
 import {
   Search,
@@ -72,6 +73,7 @@ interface Props {
 }
 
 export const SpeciesModule: React.FC<Props> = ({ onOpenLegalUpdates, showToast }) => {
+  const confirm = useConfirm();
   const [confirmSkipState, setConfirmSkipState] = useState<ConfirmSkipState | null>(null);
   const core = useCoreData();
   const [search, setSearch] = useState('');
@@ -240,9 +242,13 @@ export const SpeciesModule: React.FC<Props> = ({ onOpenLegalUpdates, showToast }
       return;
     }
     if (
-      !window.confirm(
-        `Xác nhận tải bản sao lưu JSON dự phòng và cập nhật Phụ lục CITES cho ${picked.length} loài đã chọn?\n(Tuyệt đối không làm thay đổi cột Phân loại Việt Nam hay tên văn bản VN).`
-      )
+      !(await confirm({
+        title: 'Cập nhật Phụ lục CITES từ chỉ mục nền',
+        message: `Xác nhận tải bản sao lưu JSON dự phòng và cập nhật Phụ lục CITES cho ${picked.length} loài đã chọn?`,
+        detail: 'Tuyệt đối không làm thay đổi cột Phân loại Việt Nam hay tên văn bản VN.',
+        tone: 'primary',
+        confirmLabel: 'Xác nhận áp dụng'
+      }))
     ) {
       return;
     }
@@ -520,7 +526,14 @@ export const SpeciesModule: React.FC<Props> = ({ onOpenLegalUpdates, showToast }
       (s) => s.scientific_name.toLowerCase() === form.scientific_name.trim().toLowerCase()
     );
     if (dup) {
-      if (!window.confirm(`Tên khoa học "${form.scientific_name}" đã tồn tại dưới tên "${dup.vietnamese_name}". Vẫn thêm mới?`)) {
+      if (
+        !(await confirm({
+          title: 'Tên khoa học đã tồn tại',
+          message: `Tên khoa học "${form.scientific_name}" đã tồn tại dưới tên "${dup.vietnamese_name}". Vẫn thêm mới?`,
+          tone: 'warning',
+          confirmLabel: 'Vẫn thêm mới'
+        }))
+      ) {
         return;
       }
     }
@@ -574,7 +587,7 @@ export const SpeciesModule: React.FC<Props> = ({ onOpenLegalUpdates, showToast }
       return;
     }
 
-    if (!window.confirm(`Xóa mềm loài "${sp.vietnamese_name}" khỏi danh mục đang nuôi?`)) return;
+    if (!(await confirm(`Xóa mềm loài "${sp.vietnamese_name}" khỏi danh mục đang nuôi?`))) return;
     await db.species.update(sp.id, {
       is_deleted: true,
       updated_at: new Date().toISOString(),
@@ -588,9 +601,13 @@ export const SpeciesModule: React.FC<Props> = ({ onOpenLegalUpdates, showToast }
 
   const handleResetClassificationRefs = async () => {
     if (
-      !window.confirm(
-        'Xóa toàn bộ dữ liệu bảng Phân loại chuẩn (VN & CITES) để cập nhật/nhập lại từ đầu?\n(Danh mục loài đang nuôi tại các cơ sở vẫn được giữ nguyên).'
-      )
+      !(await confirm({
+        title: 'Xóa bảng Phân loại chuẩn (VN & CITES)',
+        message: 'Xóa toàn bộ dữ liệu bảng Phân loại chuẩn (VN & CITES) để cập nhật/nhập lại từ đầu?',
+        detail: 'Danh mục loài đang nuôi tại các cơ sở vẫn được giữ nguyên.',
+        tone: 'danger',
+        confirmLabel: 'Xác nhận xóa'
+      }))
     ) {
       return;
     }
@@ -674,6 +691,13 @@ export const SpeciesModule: React.FC<Props> = ({ onOpenLegalUpdates, showToast }
   };
 
   const acceptOneAuditIssue = async (issue: SpeciesAuditIssue) => {
+    const ok = await confirm({
+      title: 'Xác nhận chấp nhận rà soát loài',
+      message: `Chấp nhận và chốt lưu phân loại cho loài "${issue.species.vietnamese_name}" (${issue.species.scientific_name})?`,
+      tone: 'primary',
+      confirmLabel: 'Xác nhận chấp nhận'
+    });
+    if (!ok) return;
     const now = new Date().toISOString();
     const patch: Partial<Species> = {
       audit_accepted: true,
@@ -722,7 +746,7 @@ export const SpeciesModule: React.FC<Props> = ({ onOpenLegalUpdates, showToast }
       });
       return;
     }
-    if (!window.confirm(`Xác nhận xóa mềm loài "${issue.species.vietnamese_name}" khỏi danh mục?`)) return;
+    if (!(await confirm(`Xác nhận xóa mềm loài "${issue.species.vietnamese_name}" khỏi danh mục?`))) return;
     await db.species.update(issue.species.id, {
       is_deleted: true,
       updated_at: new Date().toISOString(),
@@ -735,6 +759,14 @@ export const SpeciesModule: React.FC<Props> = ({ onOpenLegalUpdates, showToast }
   };
 
   const handleBulkAcceptAudit = async () => {
+    if (auditIssues.length === 0) return;
+    const ok = await confirm({
+      title: 'Xác nhận chấp nhận tất cả',
+      message: `Chấp nhận và chốt lưu phân loại cho tất cả ${auditIssues.length} loài trong danh sách rà soát?`,
+      tone: 'primary',
+      confirmLabel: 'Xác nhận chấp nhận tất cả'
+    });
+    if (!ok) return;
     let count = 0;
     const now = new Date().toISOString();
     for (const issue of auditIssues) {
@@ -769,7 +801,7 @@ export const SpeciesModule: React.FC<Props> = ({ onOpenLegalUpdates, showToast }
       showToast('Không có loài chưa sử dụng nào để xóa.');
       return;
     }
-    if (!window.confirm(`Xác nhận xóa mềm tất cả ${deletableCount} loài không sử dụng?`)) return;
+    if (!(await confirm(`Xác nhận xóa mềm tất cả ${deletableCount} loài không sử dụng?`))) return;
     let deleted = 0;
     let blocked = 0;
     const remaining: SpeciesAuditIssue[] = [];

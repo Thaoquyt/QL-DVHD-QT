@@ -3,6 +3,7 @@ import react from '@vitejs/plugin-react';
 import { VitePWA } from 'vite-plugin-pwa';
 
 export default defineConfig({
+  base: './',
   plugins: [
     react(),
     VitePWA({
@@ -21,8 +22,8 @@ export default defineConfig({
         short_name: 'QL ĐVHD',
         description: 'Ứng dụng Offline-first quản lý cơ sở nuôi động vật hoang dã, tồn kho, biến động, pháp lý và đồng bộ Google Drive',
         lang: 'vi',
-        start_url: '/',
-        scope: '/',
+        start_url: './',
+        scope: './',
         display: 'standalone',
         orientation: 'any',
         background_color: '#f6faf6',
@@ -30,13 +31,13 @@ export default defineConfig({
         categories: ['government', 'productivity', 'utilities'],
         icons: [
           {
-            src: '/icons/pwa-192x192.png',
+            src: 'icons/pwa-192x192.png',
             sizes: '192x192',
             type: 'image/png',
             purpose: 'any'
           },
           {
-            src: '/icons/pwa-512x512.png',
+            src: 'icons/pwa-512x512.png',
             sizes: '512x512',
             type: 'image/png',
             purpose: 'any maskable'
@@ -69,6 +70,24 @@ export default defineConfig({
       }
     })
   ],
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (!id.includes('node_modules')) return undefined;
+          if (id.includes('exceljs')) return 'vendor-exceljs';
+          if (id.includes('/xlsx/') || id.includes('\\xlsx\\')) return 'vendor-xlsx';
+          if (id.includes('/docx/') || id.includes('\\docx\\')) return 'vendor-docx';
+          if (id.includes('pdfmake')) return 'vendor-pdfmake';
+          if (id.includes('pdfjs-dist')) return 'vendor-pdfjs';
+          if (id.includes('leaflet')) return 'vendor-leaflet';
+          if (id.includes('dexie')) return 'vendor-dexie';
+          if (id.includes('react-dom') || id.includes('/react/') || id.includes('\\react\\')) return 'vendor-react';
+          return undefined;
+        }
+      }
+    }
+  },
   server: {
     port: 5173,
     strictPort: false

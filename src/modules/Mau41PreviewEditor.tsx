@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { useConfirm } from '../components/ConfirmProvider';
 import {
   AlertTriangle,
   Building2,
@@ -20,8 +21,7 @@ import {
   type Mau41FacilityReportDraft,
   type Mau41PlantRow
 } from '../engines/reportDataEngine';
-import { exportMau41Excel, exportMau41Word } from '../utils/mau41ExportHelper';
-import { exportMau41Pdf } from '../utils/reportPdfPrintHelper';
+// Export helpers (mau41ExportHelper, reportPdfPrintHelper) are loaded via dynamic import() on click for faster startup (P2-1)
 import { formatDateForFilename, getEffectiveFacilityCode } from '../utils/formatters';
 import { sortFacilitiesABC } from '../utils/facilitySort';
 import { DateInputVN } from '../components/DateInputVN';
@@ -41,6 +41,7 @@ export const Mau41PreviewEditor: React.FC<Props> = ({
   showToast,
   onOpenFacility
 }) => {
+  const confirm = useConfirm();
   const [mode, setMode] = useState<'unit' | 'facility'>('unit');
   const [unitId, setUnitId] = useState<string>(units[0]?.id || '__ALL__');
   const [facilityQuery, setFacilityQuery] = useState<string>('');
@@ -186,8 +187,8 @@ export const Mau41PreviewEditor: React.FC<Props> = ({
     }));
   };
 
-  const removeAnimalRow = (rowId: string) => {
-    if (!window.confirm('Xác nhận xóa dòng loài động vật này khỏi bản nháp?')) return;
+  const removeAnimalRow = async (rowId: string) => {
+    if (!(await confirm('Xác nhận xóa dòng loài động vật này khỏi bản nháp?'))) return;
     updateActiveReport((prev) => ({
       ...prev,
       animals: prev.animals.filter((a) => a.id !== rowId)
@@ -221,8 +222,8 @@ export const Mau41PreviewEditor: React.FC<Props> = ({
     }));
   };
 
-  const removePlantRow = (rowId: string) => {
-    if (!window.confirm('Xác nhận xóa dòng thực vật này khỏi bản nháp?')) return;
+  const removePlantRow = async (rowId: string) => {
+    if (!(await confirm('Xác nhận xóa dòng thực vật này khỏi bản nháp?'))) return;
     updateActiveReport((prev) => ({
       ...prev,
       plants: prev.plants.filter((p) => p.id !== rowId)
@@ -263,7 +264,8 @@ export const Mau41PreviewEditor: React.FC<Props> = ({
             );
       if (kind === 'excel_all' || kind === 'excel_one') {
         const fname = `Bao_cao_Mau_41_${baseSlug}_${dateTag}.xlsx`;
-        await exportMau41Excel(targetList, fname, {
+        const { exportMau41Excel } = await import('../utils/mau41ExportHelper');
+      await exportMau41Excel(targetList, fname, {
           expFont13: expFont13Active,
           testV3: testV3Active
         });
@@ -276,7 +278,8 @@ export const Mau41PreviewEditor: React.FC<Props> = ({
         showToast(`Đã xuất file Excel "${fname}" (${targetList.length} cơ sở)!`);
       } else {
         const fname = `Bao_cao_Mau_41_${baseSlug}_${dateTag}.docx`;
-        await exportMau41Word(targetList, fname, {
+        const { exportMau41Word } = await import('../utils/mau41ExportHelper');
+      await exportMau41Word(targetList, fname, {
           expFont13: expFont13Active,
           testV3: testV3Active,
           testPageNum: testPageNumActive
@@ -358,7 +361,8 @@ export const Mau41PreviewEditor: React.FC<Props> = ({
                         );
                   const yearTag = reportDate?.slice(0, 4) || String(new Date().getFullYear());
                   const pdfName = `Mau_41_${baseSlug}_${yearTag}_${formatDateForFilename()}.pdf`;
-                  await exportMau41Pdf(reports, pdfName, {
+                  const { exportMau41Pdf } = await import('../utils/reportPdfPrintHelper');
+      await exportMau41Pdf(reports, pdfName, {
                     expFont13: expFont13Active,
                     testV3: testV3Active,
                     testPageNum: testPageNumActive
