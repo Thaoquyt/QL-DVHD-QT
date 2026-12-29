@@ -12,7 +12,9 @@ import {
   AlignmentType,
   PageOrientation,
   VerticalAlign,
-  BorderStyle
+  BorderStyle,
+  Footer,
+  PageNumber
 } from 'docx';
 import type { Mau41FacilityReportDraft } from '../engines/reportDataEngine';
 
@@ -103,6 +105,8 @@ export interface Mau41ExportOptions {
   useCanvasMeasure?: boolean;
   /** *Test v3: Trừ cột Tên loài nuôi giữ nguyên, các cột khác căn giữa trên dưới & trái phải; 1 cơ sở không tách qua 2 trang */
   testV3?: boolean;
+  /** *Test: đánh số trang cỡ nhỏ (trừ trang đầu) nằm trong lề dưới không ảnh hưởng bố cục nội dung */
+  testPageNum?: boolean;
 }
 
 /**
@@ -636,6 +640,7 @@ export async function exportMau41Word(
   if (!reports.length) return;
   const exp13 = Boolean(options.expFont13);
   const testV3On = options.testV3 !== false;
+  const testPageNum = Boolean(options.testPageNum);
   const bodyHalfPt = exp13 ? 26 : 24; // 13pt vs 12pt
   const titleHalfPt = exp13 ? 26 : 28; // 13pt vs 14pt
 
@@ -1003,11 +1008,33 @@ export async function exportMau41Word(
 
     return {
       properties: {
+        titlePage: testPageNum,
         page: {
           size: { orientation: PageOrientation.LANDSCAPE },
-          margin: { top: 680, bottom: 680, left: 680, right: 680 }
+          margin: { top: 680, bottom: 680, left: 680, right: 680, footer: 240 }
         }
       },
+      footers: testPageNum
+        ? {
+            first: new Footer({ children: [] }),
+            default: new Footer({
+              children: [
+                new Paragraph({
+                  alignment: AlignmentType.CENTER,
+                  spacing: { before: 0, after: 0 },
+                  children: [
+                    new TextRun({
+                      children: [PageNumber.CURRENT],
+                      font: FONT_NAME,
+                      size: 17,
+                      color: '333333'
+                    })
+                  ]
+                })
+              ]
+            })
+          }
+        : undefined,
       children
     };
   });

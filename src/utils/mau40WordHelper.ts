@@ -11,7 +11,9 @@ import {
   PageOrientation,
   VerticalAlign,
   VerticalMergeType,
-  BorderStyle
+  BorderStyle,
+  Footer,
+  PageNumber
 } from 'docx';
 import {
   computeMau40Table12FromDraft,
@@ -102,6 +104,8 @@ export interface Mau40WordOptions {
   testWord13AndT12?: boolean;
   /** *Test v3: Thu gọn Ghi chú & Mục đích nuôi (Bảng 1.1), Bảng 1.2 cỡ 11 & căn giữa Ghi chú, không tách cơ sở qua 2 trang */
   testV3?: boolean;
+  /** *Test: đánh số trang cỡ nhỏ (trừ trang đầu) nằm trong lề dưới không ảnh hưởng bố cục nội dung */
+  testPageNum?: boolean;
 }
 
 /**
@@ -115,6 +119,7 @@ export async function exportMau40Word(
 ): Promise<void> {
   const testOn = Boolean(options.testWord13AndT12);
   const testV3On = options.testV3 ?? (draft.test_v3_enabled !== false);
+  const testPageNum = Boolean(options.testPageNum);
   const hdrSize = testOn ? 26 : 22; // 13pt vs 11pt
   const titleSize = testOn ? 26 : 28; // 13pt vs 14pt
   const subSize = testOn ? 26 : 24; // 13pt vs 12pt
@@ -607,11 +612,33 @@ export async function exportMau40Word(
     sections: [
       {
         properties: {
+          titlePage: testPageNum,
           page: {
             size: { orientation: PageOrientation.LANDSCAPE },
-            margin: { top: 560, bottom: 560, left: 500, right: 500 }
+            margin: { top: 560, bottom: 560, left: 500, right: 500, footer: 200 }
           }
         },
+        footers: testPageNum
+          ? {
+              first: new Footer({ children: [] }),
+              default: new Footer({
+                children: [
+                  new Paragraph({
+                    alignment: AlignmentType.CENTER,
+                    spacing: { before: 0, after: 0 },
+                    children: [
+                      new TextRun({
+                        children: [PageNumber.CURRENT],
+                        font: FONT,
+                        size: 17,
+                        color: '333333'
+                      })
+                    ]
+                  })
+                ]
+              })
+            }
+          : undefined,
         children: [
           headerTable,
           new Paragraph({

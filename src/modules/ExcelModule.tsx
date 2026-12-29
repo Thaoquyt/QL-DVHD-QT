@@ -51,6 +51,7 @@ import {
 import { buildStyledWorksheet, writeStyledWorkbook } from '../utils/excelStyleHelper';
 import { AutocompleteInput } from '../components/AutocompleteInput';
 import { ConfirmSkipModal, type ConfirmSkipState } from '../components/ConfirmSkipModal';
+import { ConfirmActionModal, type ConfirmActionState } from '../components/ConfirmActionModal';
 import {
   parseThreeTierExcel,
   exportThreeTierTemplate,
@@ -253,6 +254,7 @@ export const ExcelModule: React.FC<Props> = ({ showToast }) => {
   const [internalDupChoices, setInternalDupChoices] = useState<Record<string, 'merge' | 'split'>>({});
   const [existingDupChoices, setExistingDupChoices] = useState<Record<string, 'merge' | 'split' | 'skip'>>({});
   const [confirmSkipState, setConfirmSkipState] = useState<ConfirmSkipState | null>(null);
+  const [confirmAction, setConfirmAction] = useState<ConfirmActionState | null>(null);
   const [rowVerifications, setRowVerifications] = useState<
     Array<{
       rowIdx: number;
@@ -2460,7 +2462,22 @@ export const ExcelModule: React.FC<Props> = ({ showToast }) => {
                 </div>
                 <button
                   type="button"
-                  onClick={handleConfirmAtomicImport}
+                  onClick={() => {
+                    if (preview.errors.length > 0 || previewGroups.length === 0) {
+                      void handleConfirmAtomicImport();
+                      return;
+                    }
+                    setConfirmAction({
+                      title: 'Xác nhận nhập dữ liệu cơ sở nuôi',
+                      message: `Xác nhận nhập ${previewGroups.length} cơ sở nuôi (gộp từ ${preview.total} dòng loài trong file "${fileName}") vào hệ thống?`,
+                      detail:
+                        'Hệ thống sẽ tự động chụp bản sao lưu Hoàn tác trước khi ghi dữ liệu vào IndexedDB và đánh dấu đồng bộ Google Drive.',
+                      confirmLabel: 'Xác nhận nhập dữ liệu',
+                      cancelLabel: 'Hủy',
+                      tone: 'primary',
+                      onConfirm: () => handleConfirmAtomicImport()
+                    });
+                  }}
                   disabled={importingExcel}
                   className="h-10 px-4 rounded-lg bg-forest-600 hover:bg-forest-700 text-white text-sm font-medium flex items-center gap-1.5 disabled:opacity-50"
                 >
@@ -4064,6 +4081,7 @@ export const ExcelModule: React.FC<Props> = ({ showToast }) => {
         </div>
       )}
       <ConfirmSkipModal state={confirmSkipState} onCancel={() => setConfirmSkipState(null)} />
+      <ConfirmActionModal state={confirmAction} onCancel={() => setConfirmAction(null)} />
     </div>
   );
 };

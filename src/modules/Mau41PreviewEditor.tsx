@@ -21,7 +21,9 @@ import {
   type Mau41PlantRow
 } from '../engines/reportDataEngine';
 import { exportMau41Excel, exportMau41Word } from '../utils/mau41ExportHelper';
+import { exportMau41Pdf } from '../utils/reportPdfPrintHelper';
 import { formatDateForFilename, getEffectiveFacilityCode } from '../utils/formatters';
+import { sortFacilitiesABC } from '../utils/facilitySort';
 import { DateInputVN } from '../components/DateInputVN';
 import { SmartAutocomplete } from '../components/AutocompleteInput';
 import { getBuiltinReportDueDates, setBuiltinReportDueDate } from '../utils/offlineGuard';
@@ -42,7 +44,7 @@ export const Mau41PreviewEditor: React.FC<Props> = ({
   const [mode, setMode] = useState<'unit' | 'facility'>('unit');
   const [unitId, setUnitId] = useState<string>(units[0]?.id || '__ALL__');
   const [facilityQuery, setFacilityQuery] = useState<string>('');
-  const [selectedFacilityId, setSelectedFacilityId] = useState<string>('');
+  const [selectedFacilityIds, setSelectedFacilityIds] = useState<string[]>([]);
   const [locationName, setLocationName] = useState<string>('Hải Phòng');
   const [reportDate, setReportDate] = useState<string>(() => new Date().toISOString().slice(0, 10));
   const [dueDate, setDueDate] = useState<string>(() => {
@@ -74,23 +76,29 @@ export const Mau41PreviewEditor: React.FC<Props> = ({
   });
   const testV3Active = testV3Status !== 'reverted';
 
+  // *Test đánh số trang Word & PDF (cỡ nhỏ 8.5pt, trừ trang đầu, nằm trong lề dưới không ảnh hưởng nội dung)
+  const [testPageNumStatus, setTestPageNumStatus] = useState<'pending' | 'accepted' | 'reverted'>(() => {
+    const saved = localStorage.getItem('report_test_pagenum_status');
+    if (saved === 'accepted' || saved === 'reverted') return saved;
+    return 'pending';
+  });
+  const testPageNumActive = testPageNumStatus !== 'reverted';
+
   const facilityOptions = useMemo(() => {
-    return facilities
-      .filter((f) => !f.is_deleted)
-      .sort((a, b) => (a.facility_name || '').localeCompare(b.facility_name || '', 'vi'))
-      .map((f) => {
-        const code = getEffectiveFacilityCode(f);
-        const owner = f.owner_name ? ` — ${f.owner_name}` : '';
-        const unit = f.management_unit ? ` (${f.management_unit})` : '';
-        return {
-          id: f.id,
-          label: `${f.facility_name || '(Chưa đặt tên)'}${code ? ` [${code}]` : ''}${owner}${unit}`
-        };
-      });
+    return sortFacilitiesABC(facilities.filter((f) => !f.is_deleted)).map((f) => {
+      const code = getEffectiveFacilityCode(f);
+      const owner = f.owner_name ? ` — ${f.owner_name}` : '';
+      const unit = f.management_unit ? ` (${f.management_unit})` : '';
+      return {
+        id: f.id,
+        shortName: f.facility_name || f.owner_name || '(Chưa đặt tên)',
+        label: `${f.facility_name || '(Chưa đặt tên)'}${code ? ` [${code}]` : ''}${owner}${unit}`
+      };
+    });
   }, [facilities]);
 
   const reloadDrafts = async (showNotice = false) => {
-    if (mode === 'facility' && !selectedFacilityId) {
+    if (mode === 'facility' && selectedFacilityIds.length === 0) {
       setReports([]);
       setSkippedFacilities([]);
       return;
@@ -100,7 +108,7 @@ export const Mau41PreviewEditor: React.FC<Props> = ({
       const res = await buildMau41ReportsFromDb({
         mode,
         unitId,
-        facilityId: selectedFacilityId,
+        facilityIds: selectedFacilityIds,
         reportDateISO: reportDate,
         locationName
       });
@@ -122,7 +130,7 @@ export const Mau41PreviewEditor: React.FC<Props> = ({
   useEffect(() => {
     void reloadDrafts(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mode, unitId, selectedFacilityId]);
+  }, [mode, unitId, selectedFacilityIds]);
 
   const handleDateChange = (nextIso: string) => {
     setReportDate(nextIso);
@@ -268,7 +276,11 @@ export const Mau41PreviewEditor: React.FC<Props> = ({
         showToast(`Đã xuất file Excel "${fname}" (${targetList.length} cơ sở)!`);
       } else {
         const fname = `Bao_cao_Mau_41_${baseSlug}_${dateTag}.docx`;
-        await exportMau41Word(targetList, fname, { expFont13: expFont13Active, testV3: testV3Active });
+        await exportMau41Word(targetList, fname, {
+          expFont13: expFont13Active,
+          testV3: testV3Active,
+          testPageNum: testPageNumActive
+        });
         await logAudit(
           'EXPORT_MAU_41_WORD',
           'reports',
@@ -331,6 +343,36 @@ export const Mau41PreviewEditor: React.FC<Props> = ({
                   ? `Xuất Word (.docx) — Tất cả (${reports.length})`
                   : 'Xuất Word (.docx)'}
             </button>
+            <button
+              type="button"
+              disabled={Boolean(exporting) || reports.length === 0}
+              onClick={async () => {
+                try {
+                  const baseSlug =
+                    reports.length === 1
+                      ? slugify(reports[0].facility_name)
+                      : slugify(
+                          unitId === '__ALL__'
+                            ? 'Chi_cuc_KL_Hai_Phong'
+                            : units.find((u) => u.id === unitId)?.name || 'Don_Vi'
+                        );
+                  const yearTag = reportDate?.slice(0, 4) || String(new Date().getFullYear());
+                  const pdfName = `Mau_41_${baseSlug}_${yearTag}_${formatDateForFilename()}.pdf`;
+                  await exportMau41Pdf(reports, pdfName, {
+                    expFont13: expFont13Active,
+                    testV3: testV3Active,
+                    testPageNum: testPageNumActive
+                  });
+                  showToast(`Đã tạo và tải xuống file PDF "${pdfName}" (${reports.length} cơ sở)!`);
+                } catch (err: any) {
+                  showToast(`Lỗi xuất PDF Mẫu 41: ${err?.message || 'Thử lại sau'}`);
+                }
+              }}
+              className="h-9 px-3.5 rounded-lg bg-rose-600 hover:bg-rose-700 disabled:bg-slate-400 text-white text-xs font-semibold inline-flex items-center gap-1.5 shadow-sm"
+            >
+              <FileText className="w-4 h-4" />
+              {reports.length > 1 ? `Xuất PDF — Tất cả (${reports.length})` : 'Xuất PDF'}
+            </button>
           </div>
         </div>
 
@@ -357,7 +399,7 @@ export const Mau41PreviewEditor: React.FC<Props> = ({
                 : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
             }`}
           >
-            <Search className="w-3.5 h-3.5" /> Chọn riêng 1 Cơ sở nuôi
+            <Search className="w-3.5 h-3.5" /> Chọn riêng Cơ sở nuôi
           </button>
         </div>
 
@@ -371,8 +413,10 @@ export const Mau41PreviewEditor: React.FC<Props> = ({
                 onChange={(e) => setUnitId(e.target.value)}
                 className="w-full h-9 rounded-lg border border-emerald-300 bg-white px-2.5"
               >
-                <option value="__ALL__">Toàn chi cục (tất cả cơ sở)</option>
-                {units.map((u) => (
+                <option value="__ALL__">Chi cục Kiểm lâm Hải Phòng</option>
+                {units
+                  .filter((u) => !/^chi\s*cục\s*kiểm\s*lâm\s*(tp\.?\s*|thành\s*phố\s*)?hải\s*phòng$/i.test(u.name.trim()))
+                  .map((u) => (
                   <option key={u.id} value={u.id}>
                     {u.name}
                   </option>
@@ -380,22 +424,56 @@ export const Mau41PreviewEditor: React.FC<Props> = ({
               </select>
             </div>
           ) : (
-            <div>
-              <label className="block font-medium text-slate-700 mb-1">
-                Tìm &amp; chọn Cơ sở nuôi (tự nhận dạng Đơn vị QL)
+            <div className="space-y-1.5">
+              <label className="block font-medium text-slate-700">
+                Tìm &amp; chọn nhiều Cơ sở nuôi ({selectedFacilityIds.length} đã chọn)
               </label>
               <SmartAutocomplete
                 value={facilityQuery}
                 onChange={(val) => {
                   setFacilityQuery(val);
                   const hit = facilityOptions.find((o) => o.label === val);
-                  if (hit) setSelectedFacilityId(hit.id);
-                  else if (!val.trim()) setSelectedFacilityId('');
+                  if (hit) {
+                    setSelectedFacilityIds((prev) => (prev.includes(hit.id) ? prev : [...prev, hit.id]));
+                    setFacilityQuery('');
+                  }
                 }}
-                options={facilityOptions.map((o) => o.label)}
-                placeholder="Gõ tên cơ sở, mã số hoặc chủ cơ sở..."
+                options={facilityOptions
+                  .filter((o) => !selectedFacilityIds.includes(o.id))
+                  .map((o) => o.label)}
+                placeholder="Gõ tên cơ sở, mã số hoặc chủ cơ sở để thêm..."
                 clearable
               />
+              {selectedFacilityIds.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                  {selectedFacilityIds.map((fid) => {
+                    const opt = facilityOptions.find((o) => o.id === fid);
+                    return (
+                      <span
+                        key={fid}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-900 border border-emerald-300 text-[11px] font-medium"
+                      >
+                        <span className="max-w-[140px] truncate">{opt?.shortName || fid}</span>
+                        <button
+                          type="button"
+                          onClick={() => setSelectedFacilityIds((prev) => prev.filter((id) => id !== fid))}
+                          className="hover:text-red-700 font-bold"
+                          title="Bỏ chọn cơ sở này"
+                        >
+                          ×
+                        </button>
+                      </span>
+                    );
+                  })}
+                  <button
+                    type="button"
+                    onClick={() => setSelectedFacilityIds([])}
+                    className="text-[11px] text-red-600 hover:underline font-medium ml-1"
+                  >
+                    Xóa tất cả
+                  </button>
+                </div>
+              )}
             </div>
           )}
 
@@ -410,7 +488,7 @@ export const Mau41PreviewEditor: React.FC<Props> = ({
           </div>
 
           <div>
-            <label className="block font-medium text-slate-700 mb-1">Ngày báo cáo (dd/mm/yyyy · tự liên kết Năm)</label>
+            <label className="block font-medium text-slate-700 mb-1">Ngày báo cáo</label>
             <DateInputVN
               value={reportDate}
               onChange={handleDateChange}
@@ -420,7 +498,7 @@ export const Mau41PreviewEditor: React.FC<Props> = ({
           </div>
 
           <div>
-            <label className="block font-medium text-slate-700 mb-1">Ngày nộp hàng năm (dd/mm · nhắc trước 2 ngày)</label>
+            <label className="block font-medium text-slate-700 mb-1">Hạn nộp báo cáo</label>
             <input
               value={dueDate}
               onChange={(e) => {
@@ -482,6 +560,38 @@ export const Mau41PreviewEditor: React.FC<Props> = ({
                   {idx + 1}. {rep.facility_name} ({rep.animals.length} loài)
                 </button>
               ))}
+            </div>
+          </div>
+        )}
+        {/* *Test đánh số trang Word & PDF Banner: Chấp nhận / Không */}
+        {testPageNumStatus === 'pending' && (
+          <div className="pt-2.5 border-t border-emerald-200/80 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="text-indigo-950 bg-indigo-50 border border-indigo-300 rounded-lg px-2.5 py-1.5 flex-1 min-w-[260px]">
+              <b>*Test (Đánh số trang Word &amp; PDF):</b> Tự động đánh số trang cỡ nhỏ (8.5pt, căn giữa lề dưới), <b>không đánh số trang đầu</b>, nằm hoàn toàn trong vùng lề sẵn có nên không làm thay đổi hay xuống dòng nội dung.
+            </div>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setTestPageNumStatus('accepted');
+                  localStorage.setItem('report_test_pagenum_status', 'accepted');
+                  showToast('Đã Chấp nhận áp dụng cố định đánh số trang khi xuất Word & PDF!');
+                }}
+                className="h-8 px-3 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white font-semibold inline-flex items-center gap-1"
+              >
+                <Check className="w-3.5 h-3.5" /> Chấp nhận
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setTestPageNumStatus('reverted');
+                  localStorage.setItem('report_test_pagenum_status', 'reverted');
+                  showToast('Đã chọn Không — tắt đánh số trang khi xuất Word & PDF!');
+                }}
+                className="h-8 px-3 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 font-semibold inline-flex items-center gap-1"
+              >
+                <Undo2 className="w-3.5 h-3.5" /> Không
+              </button>
             </div>
           </div>
         )}

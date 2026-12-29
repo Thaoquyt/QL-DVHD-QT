@@ -25,6 +25,7 @@ import {
   type LegalUpdateProposalRecord
 } from '../db/database';
 import { ConfirmSkipModal, type ConfirmSkipState } from '../components/ConfirmSkipModal';
+import { ConfirmActionModal, type ConfirmActionState } from '../components/ConfirmActionModal';
 import {
   applyLegalProposal,
   checkLegalRegistryUpdates,
@@ -42,6 +43,7 @@ import {
   LEGAL_ALERTS_EVENT,
   loadTT66OfficialAppendixProposal,
   reconcileLegalStatesInDb,
+  recomputeLiveImpactForEntries,
   saveProposalDraftEntries,
   setAutoCheckLegalEnabled,
   setLegalRegistryUrl,
@@ -137,6 +139,7 @@ const DOC_STATUS_BADGE: Record<string, { label: string; cls: string }> = {
 
 export const LegalUpdateSubTab: React.FC<Props> = ({ onOpenFacility, showToast }) => {
   const [confirmSkipState, setConfirmSkipState] = useState<ConfirmSkipState | null>(null);
+  const [confirmAction, setConfirmAction] = useState<ConfirmActionState | null>(null);
   const [registryUrl, setRegistryUrl] = useState<string>(getLegalRegistryUrl);
   const [autoCheck, setAutoCheck] = useState<boolean>(getAutoCheckLegalEnabled);
   const [checking, setChecking] = useState(false);
@@ -173,13 +176,23 @@ export const LegalUpdateSubTab: React.FC<Props> = ({ onOpenFacility, showToast }
   }, []);
 
   const data = useLiveQuery(async () => {
-    const [docs, proposals] = await Promise.all([
+    const [docs, proposals, facilities, species, facilitySpecies, inventories] = await Promise.all([
       db.legal_documents.filter((d) => !d.is_deleted).toArray(),
-      db.legal_update_proposals.filter((p) => !p.is_deleted).toArray()
+      db.legal_update_proposals.filter((p) => !p.is_deleted).toArray(),
+      db.facilities.filter((f) => !f.is_deleted).toArray(),
+      db.species.filter((s) => !s.is_deleted).toArray(),
+      db.facility_species.filter((fs) => !fs.is_deleted).toArray(),
+      db.inventory.filter((i) => !i.is_deleted).toArray()
     ]);
     const activeDocCodes = new Set(
       docs.filter((d) => d.status === 'ACTIVE').map((d) => d.code.trim().toLowerCase())
     );
+    const liveCtx = { facilities, species, facilitySpecies, inventories };
+    const liveImpactByProposalId = new Map<
+      string,
+      { entries: LegalDiffEntry[]; affectedFacilitiesCount: number }
+    >();
+
     const visibleProposals = proposals
       .filter((p) => {
         // Periodic CITES-SPECIESPLUS-* packages ONLY show while PENDING_REVIEW; once APPLIED/DISMISSED they hide from tab bar
@@ -196,10 +209,27 @@ export const LegalUpdateSubTab: React.FC<Props> = ({ onOpenFacility, showToast }
         }
         return true;
       })
-      .sort((a, b) => (b.updated_at || '').localeCompare(a.updated_at || ''));
+      .sort((a, b) => (b.updated_at || '').localeCompare(a.updated_at || ''))
+      .map((p) => {
+        try {
+          const rawEntries: LegalDiffEntry[] = JSON.parse(p.changes_json || '[]');
+          if (Array.isArray(rawEntries) && rawEntries.length > 0) {
+            const live = recomputeLiveImpactForEntries(rawEntries, p.domain, liveCtx);
+            liveImpactByProposalId.set(p.id, {
+              entries: live.entries,
+              affectedFacilitiesCount: live.affectedFacilitiesCount
+            });
+            return { ...p, affected_facilities_count: live.affectedFacilitiesCount };
+          }
+        } catch {
+          // ignore
+        }
+        return p;
+      });
     return {
       docs: [...docs].sort((a, b) => (a.effective_date || '').localeCompare(b.effective_date || '')),
-      proposals: visibleProposals
+      proposals: visibleProposals,
+      liveImpactByProposalId
     };
   }, []);
 
@@ -218,14 +248,17 @@ export const LegalUpdateSubTab: React.FC<Props> = ({ onOpenFacility, showToast }
   );
 
   const parsedEntries: LegalDiffEntry[] = useMemo(() => {
-    if (!activeProposal?.changes_json) return [];
+    if (!activeProposal) return [];
+    const liveHit = data?.liveImpactByProposalId?.get(activeProposal.id);
+    if (liveHit) return liveHit.entries;
+    if (!activeProposal.changes_json) return [];
     try {
       const arr = JSON.parse(activeProposal.changes_json);
       return Array.isArray(arr) ? arr : [];
     } catch {
       return [];
     }
-  }, [activeProposal]);
+  }, [activeProposal, data?.liveImpactByProposalId]);
 
   const kindCounts = useMemo(() => {
     const map: Record<string, number> = {};
@@ -324,7 +357,7 @@ export const LegalUpdateSubTab: React.FC<Props> = ({ onOpenFacility, showToast }
     }
   };
 
-  const handleApplyProposal = async () => {
+  const handleApplyProposal = () => {
     if (!activeProposal) return;
     const isZeroDiffPackage = parsedEntries.length === 0;
     if (!isZeroDiffPackage && selectedEntries.length === 0) {
@@ -332,44 +365,47 @@ export const LegalUpdateSubTab: React.FC<Props> = ({ onOpenFacility, showToast }
       return;
     }
     const todayISO = new Date().toISOString().slice(0, 10);
-    if (isZeroDiffPackage) {
-      const okZero = window.confirm(
-        `Xác nhận đã rà soát & chốt trạng thái áp dụng cho gói "${activeProposal.doc_code}" (0 biến động loài)?`
-      );
-      if (!okZero) return;
-    } else if (activeProposal.effective_date > todayISO) {
-      const okEarly = window.confirm(
-        `Văn bản ${activeProposal.doc_code} có hiệu lực từ ${formatDateVN(
-          activeProposal.effective_date
-        )}, bạn có chắc muốn áp dụng trước thời hạn không?\n(Hệ thống sẽ TỰ ĐỘNG tải xuống 1 file sao lưu JSON đầy đủ trước khi cập nhật).`
-      );
-      if (!okEarly) return;
-    } else {
-      const ok = window.confirm(
-        `Áp dụng ${selectedEntries.length} thay đổi từ văn bản ${activeProposal.doc_code} vào Danh mục loài?\nHệ thống sẽ TỰ ĐỘNG tải xuống 1 bản sao lưu JSON đầy đủ trước khi ghi dữ liệu.`
-      );
-      if (!ok) return;
-    }
+    const title = isZeroDiffPackage
+      ? `Xác nhận chốt rà soát "${activeProposal.doc_code}"`
+      : `Xác nhận áp dụng "${activeProposal.doc_code}" (${selectedEntries.length} loài)`;
+    const message = isZeroDiffPackage
+      ? `Xác nhận đã rà soát & chốt trạng thái áp dụng cho gói "${activeProposal.doc_code}" (0 biến động loài)?`
+      : activeProposal.effective_date > todayISO
+        ? `Văn bản ${activeProposal.doc_code} có hiệu lực từ ${formatDateVN(activeProposal.effective_date)}. Bạn có chắc muốn áp dụng trước thời hạn cho ${selectedEntries.length} loài đã chọn không?`
+        : `Áp dụng ${selectedEntries.length} thay đổi loài từ văn bản ${activeProposal.doc_code} vào Danh mục loài gốc?`;
+    const detail = isZeroDiffPackage
+      ? 'Trạng thái gói sẽ chuyển sang Đã áp dụng.'
+      : `Hệ thống sẽ TỰ ĐỘNG tải xuống 1 file sao lưu JSON đầy đủ trước khi ghi dữ liệu (ảnh hưởng trực tiếp ${activeProposal.affected_facilities_count} cơ sở đang nuôi).`;
 
-    setApplying(true);
-    try {
-      const res = await applyLegalProposal(
-        activeProposal,
-        isZeroDiffPackage ? [] : selectedEntries,
-        isZeroDiffPackage
-      );
-      showToast(
-        res.backupFileName
-          ? `Đã sao lưu (${res.backupFileName}) và áp dụng ${res.appliedCount} loài từ ${activeProposal.doc_code}${
-              res.syncedDrive ? ' · Đã đồng bộ Google Drive!' : '!'
-            }`
-          : `Đã chốt xác nhận rà soát văn bản ${activeProposal.doc_code}!`
-      );
-    } catch (err: any) {
-      showToast(err?.message || 'Lỗi áp dụng cập nhật pháp lý');
-    } finally {
-      setApplying(false);
-    }
+    setConfirmAction({
+      title,
+      message,
+      detail,
+      confirmLabel: 'Xác nhận áp dụng',
+      cancelLabel: 'Hủy',
+      tone: 'primary',
+      onConfirm: async () => {
+        setApplying(true);
+        try {
+          const res = await applyLegalProposal(
+            activeProposal,
+            isZeroDiffPackage ? [] : selectedEntries,
+            isZeroDiffPackage
+          );
+          showToast(
+            res.backupFileName
+              ? `Đã sao lưu (${res.backupFileName}) và áp dụng ${res.appliedCount} loài từ ${activeProposal.doc_code}${
+                  res.syncedDrive ? ' · Đã đồng bộ Google Drive!' : '!'
+                }`
+              : `Đã chốt xác nhận rà soát văn bản ${activeProposal.doc_code}!`
+          );
+        } catch (err: any) {
+          showToast(err?.message || 'Lỗi áp dụng cập nhật pháp lý');
+        } finally {
+          setApplying(false);
+        }
+      }
+    });
   };
 
   const vnDocs = useMemo(
@@ -1329,6 +1365,7 @@ export const LegalUpdateSubTab: React.FC<Props> = ({ onOpenFacility, showToast }
         )}
       </div>
       <ConfirmSkipModal state={confirmSkipState} onCancel={() => setConfirmSkipState(null)} />
+      <ConfirmActionModal state={confirmAction} onCancel={() => setConfirmAction(null)} />
     </div>
   );
 };

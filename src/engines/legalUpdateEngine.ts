@@ -3008,3 +3008,238 @@ export function isImportExceptionSpecies(scientificName?: string, explicitFlag?:
   const n = normScientificCore(scientificName || '');
   return n === 'ophiophagus hannah' || n === 'pavo muticus';
 }
+
+/**
+ * Rule #4 (Live Operational Impact Scanner):
+ * Recomputes real-time affected active facilities for every LegalDiffEntry against live IndexedDB tables
+ * (`facilities`, `species`, `facility_species`, `inventory`) — NEVER frozen at stale 0 from when proposal was created!
+ * Supports:
+ *  - Normalized scientific name (NFC, strip hidden spaces/author/year, 3-word subspecies -> 2-word species fallback)
+ *  - Synonyms / old_scientific_names on both proposal entries and facility species
+ *  - Genus / Family `spp.` rules (e.g. "Mustelus spp.", "Centrophoridae spp.", 28 VN genus rules) honoring exclusions
+ *  - Scientific-name-first matching (works even when vietnamese_name is blank in CITES-SPECIESPLUS-*)
+ *  - Both `facility_species` AND `inventory` (active non-deleted facilities only, excludes Trash)
+ */
+export function recomputeLiveImpactForEntries(
+  entries: LegalDiffEntry[],
+  domain: LegalDomain,
+  liveCtx: {
+    facilities: Array<{
+      id: string;
+      facility_name?: string;
+      owner_name?: string;
+      facility_code?: string;
+      management_unit?: string;
+      is_deleted?: boolean;
+    }>;
+    species: Array<{
+      id: string;
+      vietnamese_name?: string;
+      scientific_name?: string;
+      old_scientific_names?: string[];
+      is_deleted?: boolean;
+    }>;
+    facilitySpecies: Array<{
+      id: string;
+      facility_id: string;
+      species_id: string;
+      is_deleted?: boolean;
+    }>;
+    inventories: Array<{
+      id: string;
+      facility_id: string;
+      species_id: string;
+      total?: number;
+      is_deleted?: boolean;
+    }>;
+  }
+): {
+  entries: LegalDiffEntry[];
+  affectedFacilitiesCount: number;
+  affectedFacilitiesByEntry: Map<string, AffectedFacilityImpact[]>;
+} {
+  const activeFacMap = new Map(
+    liveCtx.facilities.filter((f) => !f.is_deleted).map((f) => [f.id, f])
+  );
+  const activeSpecies = liveCtx.species.filter((s) => !s.is_deleted);
+
+  const normSci = (s?: string): string => {
+    const cleaned = String(s || '')
+      .normalize('NFC')
+      .replace(/[\u00A0\u200B\u200C\u200D\uFEFF]/g, ' ')
+      .replace(/\([^)]*\)/g, ' ')
+      .replace(/\b(1[789]\d{2}|20\d{2})\b/g, ' ')
+      .replace(/[.,;]+$/g, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .toLowerCase();
+    return cleaned;
+  };
+  const binomialOf = (sciNorm: string): string => {
+    const parts = sciNorm.split(' ').filter(Boolean);
+    if (parts.length >= 2 && parts[1] !== 'spp.' && parts[1] !== 'spp' && parts[1] !== 'sp.' && parts[1] !== 'sp') {
+      return `${parts[0]} ${parts[1]}`;
+    }
+    return sciNorm;
+  };
+  const normVn = (s?: string): string =>
+    String(s || '')
+      .normalize('NFC')
+      .replace(/[\u00A0\u200B]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .toLowerCase();
+
+  // Build species -> active facilities & individual totals map (from BOTH facility_species AND inventory!)
+  const facQtyBySpeciesId = new Map<string, Map<string, number>>();
+  const ensureFacEntry = (spId: string, facId: string, qty: number) => {
+    if (!activeFacMap.has(facId)) return;
+    let m = facQtyBySpeciesId.get(spId);
+    if (!m) {
+      m = new Map<string, number>();
+      facQtyBySpeciesId.set(spId, m);
+    }
+    m.set(facId, (m.get(facId) || 0) + qty);
+  };
+  for (const fs of liveCtx.facilitySpecies) {
+    if (fs.is_deleted) continue;
+    ensureFacEntry(fs.species_id, fs.facility_id, 0);
+  }
+  for (const inv of liveCtx.inventories) {
+    if (inv.is_deleted) continue;
+    ensureFacEntry(inv.species_id, inv.facility_id, Number(inv.total) || 0);
+  }
+
+  // Pre-index active species that are actually raised by >= 1 active facility
+  const raisedSpecies = activeSpecies
+    .filter((sp) => facQtyBySpeciesId.has(sp.id))
+    .map((sp) => {
+      const primary = normSci(sp.scientific_name);
+      const binom = binomialOf(primary);
+      const allKeys = new Set<string>([primary, binom].filter(Boolean));
+      const genera = new Set<string>();
+      if (primary) genera.add(primary.split(' ')[0]);
+      for (const old of sp.old_scientific_names || []) {
+        const o = normSci(old);
+        if (o) {
+          allKeys.add(o);
+          allKeys.add(binomialOf(o));
+          genera.add(o.split(' ')[0]);
+        }
+      }
+      return {
+        sp,
+        primary,
+        allKeys,
+        genera,
+        vnKey: normVn(sp.vietnamese_name)
+      };
+    });
+
+  const globalFacIds = new Set<string>();
+  const affectedFacilitiesByEntry = new Map<string, AffectedFacilityImpact[]>();
+
+  const nextEntries = entries.map((entry) => {
+    const rawSci = normSci(entry.scientific_name || entry.normalized_scientific_name);
+    const isGenusRule = /\bspp?\.?$/i.test(rawSci) || entry.taxon_rank === 'genus';
+    const genusToken = isGenusRule ? rawSci.replace(/\s+spp?\.?$/i, '').trim().split(' ')[0] : '';
+
+    const entryKeys = new Set<string>();
+    const entryGenera = new Set<string>();
+    if (genusToken) entryGenera.add(genusToken);
+    if (rawSci && !isGenusRule) {
+      entryKeys.add(rawSci);
+      entryKeys.add(binomialOf(rawSci));
+    }
+    for (const old of [...(entry.old_scientific_names_new || []), ...((entry as any).old_scientific_names || [])]) {
+      const o = normSci(old);
+      if (!o) continue;
+      if (/\bspp?\.?$/i.test(o)) {
+        entryGenera.add(o.replace(/\s+spp?\.?$/i, '').trim().split(' ')[0]);
+      } else {
+        entryKeys.add(o);
+        entryKeys.add(binomialOf(o));
+      }
+    }
+    const excludedKeys = new Set((entry.excluded_taxa || []).map((x) => normSci(x)).filter(Boolean));
+    const entryVn = normVn(entry.vietnamese_name_new || entry.vietnamese_name_old);
+
+    const matchedFacQty = new Map<string, number>();
+
+    for (const rs of raisedSpecies) {
+      let isMatch = false;
+      // 1. Direct species_id match
+      if (entry.species_id && rs.sp.id === entry.species_id) {
+        isMatch = true;
+      }
+      // 2. Scientific name / binomial / synonym match (primary!)
+      if (!isMatch && entryKeys.size > 0) {
+        for (const k of entryKeys) {
+          if (rs.allKeys.has(k)) {
+            isMatch = true;
+            break;
+          }
+        }
+      }
+      // 3. Genus / spp. match (honoring excluded_taxa!)
+      if (!isMatch && entryGenera.size > 0) {
+        const isExcluded = [...rs.allKeys].some((k) => excludedKeys.has(k));
+        if (!isExcluded) {
+          for (const g of entryGenera) {
+            if (rs.genera.has(g)) {
+              isMatch = true;
+              break;
+            }
+          }
+        }
+      }
+      // 4. Vietnamese name fallback ONLY when entry has no scientific name
+      if (!isMatch && entryKeys.size === 0 && entryGenera.size === 0 && entryVn && entryVn !== '—') {
+        if (rs.vnKey && rs.vnKey === entryVn) isMatch = true;
+      }
+
+      if (isMatch) {
+        const fMap = facQtyBySpeciesId.get(rs.sp.id);
+        if (fMap) {
+          for (const [facId, qty] of fMap.entries()) {
+            matchedFacQty.set(facId, (matchedFacQty.get(facId) || 0) + qty);
+          }
+        }
+      }
+    }
+
+    const newLabel = domain === 'VN_APPENDIX' ? entry.vn_group_new : entry.cites_new;
+    const recText = buildRecommendation(entry.change_kind, domain, newLabel);
+    const affectedList: AffectedFacilityImpact[] = [];
+    let totalInd = 0;
+
+    for (const [facId, qty] of matchedFacQty.entries()) {
+      const fac = activeFacMap.get(facId);
+      if (!fac) continue;
+      globalFacIds.add(fac.id);
+      totalInd += qty;
+      affectedList.push({
+        facility_id: fac.id,
+        facility_name: fac.facility_name || fac.owner_name || fac.id,
+        facility_code: fac.facility_code || 'Chưa cấp',
+        management_unit: fac.management_unit || 'Chưa phân đơn vị',
+        total_individuals: qty,
+        recommendation: recText
+      });
+    }
+
+    affectedFacilitiesByEntry.set(entry.id, affectedList);
+    return {
+      ...entry,
+      affected_facilities_count: affectedList.length,
+      total_individuals: totalInd,
+      affected_facilities: affectedList
+    };
+  });
+
+  return {
+    entries: nextEntries,
+    affectedFacilitiesCount: globalFacIds.size,
+    affectedFacilitiesByEntry
+  };
+}

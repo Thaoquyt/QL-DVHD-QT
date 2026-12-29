@@ -1,5 +1,6 @@
 import { db } from '../db/database';
 import { getActiveVnDocCodeFromDb, isHighestVnProtectionSpecies } from './legalUpdateEngine';
+import { sortFacilitiesABC } from '../utils/facilitySort';
 import {
   formatDateVN,
   normalizeDateIfISO,
@@ -440,12 +441,14 @@ export async function buildMau40DraftFromDb(params: {
       : selectedUnit.deputy_head_name || ''
     : '';
 
-  const scopedFacs = facilities.filter((f) => {
-    if (selectedUnit && (f.management_unit || '').trim() !== selectedUnit.name.trim()) {
-      return false;
-    }
-    return Boolean(f.facility_name?.trim()) && Boolean(f.owner_name?.trim() || f.manager_name?.trim());
-  });
+  const scopedFacs = sortFacilitiesABC(
+    facilities.filter((f) => {
+      if (selectedUnit && (f.management_unit || '').trim() !== selectedUnit.name.trim()) {
+        return false;
+      }
+      return Boolean(f.facility_name?.trim()) && Boolean(f.owner_name?.trim() || f.manager_name?.trim());
+    })
+  );
 
   const spMap = new Map(species.map((s) => [s.id, s]));
   const fsMap = new Map<string, string>();
@@ -803,6 +806,7 @@ export async function buildMau41ReportsFromDb(params: {
   mode: 'unit' | 'facility';
   unitId?: string;
   facilityId?: string;
+  facilityIds?: string[];
   reportDateISO?: string;
   reportYear?: string;
   locationName?: string;
@@ -827,10 +831,17 @@ export async function buildMau41ReportsFromDb(params: {
   let resolvedUnitName = 'Chi cục Kiểm lâm thành phố Hải Phòng';
 
   if (params.mode === 'facility') {
-    const matched = facilities.find((f) => f.id === params.facilityId);
-    targetFacs = matched ? [matched] : [];
-    if (matched?.management_unit?.trim()) {
-      resolvedUnitName = matched.management_unit.trim();
+    const idList =
+      params.facilityIds && params.facilityIds.length > 0
+        ? params.facilityIds
+        : params.facilityId
+          ? [params.facilityId]
+          : [];
+    const idSet = new Set(idList);
+    targetFacs = facilities.filter((f) => idSet.has(f.id));
+    const distinctUnits = [...new Set(targetFacs.map((f) => f.management_unit?.trim()).filter(Boolean) as string[])];
+    if (distinctUnits.length === 1) {
+      resolvedUnitName = distinctUnits[0];
     }
   } else {
     const selectedUnit =
@@ -846,12 +857,7 @@ export async function buildMau41ReportsFromDb(params: {
     }
   }
 
-  targetFacs.sort(
-    (a, b) =>
-      (a.management_unit || '').localeCompare(b.management_unit || '', 'vi') ||
-      (a.commune || '').localeCompare(b.commune || '', 'vi') ||
-      (a.facility_name || '').localeCompare(b.facility_name || '', 'vi')
-  );
+  targetFacs = sortFacilitiesABC(targetFacs);
 
   const { dateLine, year: parsedYear } = formatMau41DateLine(
     params.reportDateISO,

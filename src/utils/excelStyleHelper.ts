@@ -290,7 +290,14 @@ export interface ExcelColumnDropdown {
 }
 
 export async function writeStyledWorkbook(
-  sheets: Array<{ name: string; ws: StyledSheetSpec; dropdowns?: ExcelColumnDropdown[] }>,
+  sheets: Array<{
+    name: string;
+    ws: StyledSheetSpec;
+    dropdowns?: ExcelColumnDropdown[];
+    forceLandscape?: boolean;
+    narrowMargins?: boolean;
+    keepTogetherBlocks?: Array<{ startRow: number; endRow: number }>; // 1-based Excel row ranges
+  }>,
   fileName: string
 ): Promise<void> {
   const wb = new ExcelJS.Workbook();
@@ -300,7 +307,8 @@ export async function writeStyledWorkbook(
   for (const s of sheets) {
     const opts = s.ws.opts;
     const sheetName = s.name.replace(/[*?:\\/[\]]/g, '_').slice(0, 31) || 'Sheet1';
-    const { colWidths, orientation, autoItalicCols, autoDateCols } = computeA4Layout(opts);
+    const { colWidths, orientation: autoOrientation, autoItalicCols, autoDateCols } = computeA4Layout(opts);
+    const orientation = s.forceLandscape ? 'landscape' : autoOrientation;
 
     const ws = wb.addWorksheet(sheetName, {
       pageSetup: {
@@ -309,15 +317,11 @@ export async function writeStyledWorkbook(
         fitToPage: true,
         fitToWidth: 1,
         fitToHeight: 0,
+        horizontalCentered: true,
         printTitlesRow: `${opts.headerStartRow + 1}:${opts.headerStartRow + opts.headerRowCount}`,
-        margins: {
-          left: 0.25,
-          right: 0.25,
-          top: 0.35,
-          bottom: 0.35,
-          header: 0.2,
-          footer: 0.2
-        }
+        margins: s.narrowMargins
+          ? { left: 0.2, right: 0.2, top: 0.25, bottom: 0.25, header: 0.15, footer: 0.15 }
+          : { left: 0.25, right: 0.25, top: 0.35, bottom: 0.35, header: 0.2, footer: 0.2 }
       }
     });
 
@@ -560,6 +564,37 @@ export async function writeStyledWorkbook(
       singleLineRowHeight: 19,
       maxColWidthBoost: 3
     });
+
+    // Rule #3: Prevent any multi-row facility block from splitting across 2 printed A4 landscape pages
+    if (s.keepTogetherBlocks && s.keepTogetherBlocks.length > 0) {
+      const totalWidthChars = colWidths.reduce((a, b) => a + b, 0);
+      // Printable width on A4 landscape with 0.2" margins ~ 154 chars; compute fitToWidth scale factor
+      const pageWidthChars = orientation === 'landscape' ? 154 : 105;
+      const scale = Math.min(1, pageWidthChars / Math.max(1, totalWidthChars));
+      const printableHeightPt = orientation === 'landscape' ? 540 : 760;
+      const effectivePageBudgetPt = printableHeightPt / Math.max(0.35, scale);
+
+      let headerHeightPt = 0;
+      for (let hr = opts.headerStartRow + 1; hr <= opts.headerStartRow + opts.headerRowCount; hr++) {
+        headerHeightPt += ws.getRow(hr).height || 20;
+      }
+      let usedOnPage = headerHeightPt;
+
+      for (const blk of s.keepTogetherBlocks) {
+        let blockH = 0;
+        for (let rr = blk.startRow; rr <= blk.endRow; rr++) {
+          blockH += ws.getRow(rr).height || 19.5;
+        }
+        if (usedOnPage > headerHeightPt && usedOnPage + blockH > effectivePageBudgetPt) {
+          if (blk.startRow > opts.headerStartRow + opts.headerRowCount + 1) {
+            ws.getRow(blk.startRow - 1).addPageBreak();
+          }
+          usedOnPage = headerHeightPt + blockH;
+        } else {
+          usedOnPage += blockH;
+        }
+      }
+    }
 
     // Attach Excel Data Validation dropdown lists via hidden sheet `_DanhMucChon` (avoids 255-char Excel limit)
     const validDropdowns = (s.dropdowns || []).filter((d) => d.options && d.options.length > 0);

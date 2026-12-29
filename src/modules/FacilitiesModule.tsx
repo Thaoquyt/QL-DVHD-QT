@@ -39,6 +39,8 @@ import {
   normalizeProvinceName
 } from '../utils/formatters';
 import { SmartAutocomplete } from '../components/AutocompleteInput';
+import { ConfirmActionModal, type ConfirmActionState } from '../components/ConfirmActionModal';
+import { sortFacilitiesABC } from '../utils/facilitySort';
 import { StatusBadge } from '../types/navigation';
 import { isSpeciesPriorityForDoc, usesSeparatePriorityField } from '../engines/legalUpdateEngine';
 import { FacilityDetailView } from './FacilityDetailView';
@@ -285,9 +287,11 @@ export const FacilitiesModule: React.FC<Props> = ({
   const [showColPicker, setShowColPicker] = useState(false);
   const [dragColKey, setDragColKey] = useState<string | null>(null);
 
-  // Add Facility Quick Modal
+  // Add Facility Quick Modal + Filter Species Toggle + Confirm Modal
   const [addFacModal, setAddFacModal] = useState<Partial<Facility> | null>(null);
   const [coordAuditOpen, setCoordAuditOpen] = useState(false);
+  const [onlyMatchedSpecies, setOnlyMatchedSpecies] = useState(false);
+  const [confirmAction, setConfirmAction] = useState<ConfirmActionState | null>(null);
 
   // Convert Dashboard KPI click presets directly into Filter Chips!
   useEffect(() => {
@@ -646,9 +650,9 @@ export const FacilitiesModule: React.FC<Props> = ({
     return out;
   }, [query, enriched, customFacFields]);
 
-  // Apply Filter Chips across both Table & Map
+  // Apply Filter Chips across both Table & Map, sorted ABC in Vietnamese (localeCompare 'vi')
   const filtered = useMemo(() => {
-    return enriched.filter((f) =>
+    const matched = enriched.filter((f) =>
       chips.every((c) => {
         const target = norm(c.value);
         if (c.field === 'all') {
@@ -684,7 +688,56 @@ export const FacilitiesModule: React.FC<Props> = ({
         return norm((f as any)[c.field]).includes(target);
       })
     );
-  }, [enriched, chips]);
+    // Rule #3: Sort facilities read-only by Vietnamese Tên -> Tên đệm -> Họ (never mutating display names!)
+    return sortFacilitiesABC(matched);
+  }, [enriched, chips, usesSeparatePriority]);
+
+  const SPECIES_FILTER_FIELDS = useMemo(
+    () =>
+      new Set([
+        'species_vietnamese_name',
+        'species_scientific_name',
+        'species_farming_form',
+        'vn_classification',
+        'cites_appendix'
+      ]),
+    []
+  );
+
+  // Rule #3: Display-only species filter helper ("Chỉ hiển thị loài lọc" toggle — never mutates IndexedDB!)
+  const getVisibleSpeciesRows = (f: (typeof enriched)[number]) => {
+    if (!onlyMatchedSpecies || chips.length === 0) return f.species_rows;
+    const activeSpeciesChips = chips.filter((c) => SPECIES_FILTER_FIELDS.has(c.field));
+    const activeAllChips = chips.filter((c) => c.field === 'all');
+    if (activeSpeciesChips.length === 0 && activeAllChips.length === 0) return f.species_rows;
+
+    const matchSpecies = (s: (typeof f.species_rows)[number]) => {
+      const okSpecies = activeSpeciesChips.every((c) => {
+        const target = norm(c.value);
+        if (c.field === 'vn_classification' && target === norm('Ưu tiên bảo vệ')) {
+          return usesSeparatePriority
+            ? s.vn_priority_label === 'Có' || norm(s.vn_classification) === target
+            : norm(s.vn_classification) === target;
+        }
+        return norm((s as any)[c.field]).includes(target);
+      });
+      if (!okSpecies) return false;
+      if (activeAllChips.length > 0 && activeSpeciesChips.length === 0) {
+        const spHay = norm([s.species_vietnamese_name, s.species_scientific_name, s.vn_classification, s.cites_appendix, s.species_farming_form].join(' '));
+        const anySpMatchesAll = f.species_rows.some((row) => {
+          const h = norm([row.species_vietnamese_name, row.species_scientific_name, row.vn_classification, row.cites_appendix, row.species_farming_form].join(' '));
+          return activeAllChips.every((c) => h.includes(norm(c.value)));
+        });
+        if (anySpMatchesAll) {
+          return activeAllChips.every((c) => spHay.includes(norm(c.value)));
+        }
+      }
+      return true;
+    };
+
+    const filteredRows = f.species_rows.filter(matchSpecies);
+    return filteredRows.length > 0 ? filteredRows : f.species_rows;
+  };
 
   // Build multi-tier grouped table headers (centered vertically & horizontally)
   const headerRows = useMemo(() => {
@@ -750,11 +803,13 @@ export const FacilitiesModule: React.FC<Props> = ({
     }
 
     const body: any[][] = [];
+    const keepTogetherBlocks: Array<{ startRow: number; endRow: number }> = [];
     let currentRowIdx = depth;
     const hasSpeciesCol = activeCols.some((c) => c.scope === 'species');
 
     filtered.forEach((f, fIdx) => {
-      const spRows = hasSpeciesCol && f.species_rows.length > 0 ? f.species_rows : [null];
+      const visibleSp = getVisibleSpeciesRows(f);
+      const spRows = hasSpeciesCol && visibleSp.length > 0 ? visibleSp : [null];
       const startRow = currentRowIdx;
 
       spRows.forEach((spRow, idx) => {
@@ -771,6 +826,8 @@ export const FacilitiesModule: React.FC<Props> = ({
         body.push(line);
         currentRowIdx++;
       });
+
+      keepTogetherBlocks.push({ startRow: startRow + 1, endRow: currentRowIdx });
 
       if (spRows.length > 1) {
         exportCols.forEach((col, cIdx) => {
@@ -840,24 +897,42 @@ export const FacilitiesModule: React.FC<Props> = ({
     });
 
     writeStyledWorkbook(
-      [{ name: 'CoSoNuoi', ws, dropdowns }],
+      [
+        {
+          name: 'CoSoNuoi',
+          ws,
+          dropdowns,
+          forceLandscape: true,
+          narrowMargins: true,
+          keepTogetherBlocks
+        }
+      ],
       `danh_sach_co_so_nuoi_${formatDateForFilename()}.xlsx`
     );
-    showToast(`Đã xuất Excel kẻ khung viền, gộp tầng, gộp ô & danh sách chọn Dropdown (${filtered.length} cơ sở)!`);
+    showToast(`Đã xuất Excel A4 ngang (không tách cơ sở qua 2 trang, lặp tiêu đề 3 cấp · ${filtered.length} cơ sở)!`);
   };
 
   const handleSoftDelete = async (fac: Facility) => {
-    if (!window.confirm(`Xác nhận chuyển cơ sở "${fac.facility_name}" vào thùng rác (xóa mềm)?`)) return;
-    await db.facilities.update(fac.id, {
-      is_deleted: true,
-      updated_at: new Date().toISOString(),
-      version: (fac.version || 1) + 1,
-      sync_status: 'pending'
+    setConfirmAction({
+      title: 'Xác nhận xóa mềm cơ sở nuôi',
+      message: `Chuyển cơ sở "${fac.facility_name}" vào Thùng rác xóa mềm?`,
+      detail: 'Cơ sở sẽ được ẩn khỏi danh sách đang hoạt động và có thể khôi phục trong Tab 8 (Đồng bộ & Sao lưu).',
+      confirmLabel: 'Xác nhận xóa',
+      cancelLabel: 'Hủy',
+      tone: 'danger',
+      onConfirm: async () => {
+        await db.facilities.update(fac.id, {
+          is_deleted: true,
+          updated_at: new Date().toISOString(),
+          version: (fac.version || 1) + 1,
+          sync_status: 'pending'
+        });
+        await logAudit('SOFT_DELETE', 'facilities', fac.id, `Xóa mềm cơ sở ${fac.facility_name}`);
+        await runDataAudit();
+        if (selectedId === fac.id) setSelectedId(null);
+        showToast(`Đã chuyển "${fac.facility_name}" vào thùng rác`);
+      }
     });
-    await logAudit('SOFT_DELETE', 'facilities', fac.id, `Xóa mềm cơ sở ${fac.facility_name}`);
-    await runDataAudit();
-    if (selectedId === fac.id) setSelectedId(null);
-    showToast(`Đã chuyển "${fac.facility_name}" vào thùng rác`);
   };
 
   const toggleColInCurrentTemplate = (colKey: string) => {
@@ -1108,12 +1183,27 @@ export const FacilitiesModule: React.FC<Props> = ({
               {filtered.length}/{enriched.length} cơ sở
             </span>
             {viewMode === 'table' && (
-              <button
-                onClick={handleExportFilteredExcel}
-                className="h-9 px-3 rounded-lg border border-forest-300 bg-white hover:bg-forest-50 text-forest-800 text-xs sm:text-sm font-medium flex items-center gap-1.5"
-              >
-                <Download className="w-4 h-4" /> Xuất Excel
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={() => setOnlyMatchedSpecies((prev) => !prev)}
+                  className={`h-9 px-3 rounded-lg border text-xs sm:text-sm font-medium flex items-center gap-1.5 transition ${
+                    onlyMatchedSpecies
+                      ? 'bg-amber-600 text-white border-amber-600 shadow-sm'
+                      : 'border-forest-300 bg-white hover:bg-forest-50 text-forest-800'
+                  }`}
+                  title="Khi bật: trong từng cơ sở chỉ hiển thị các dòng loài thỏa mãn điều kiện lọc hiện tại (không làm mất dữ liệu gốc)"
+                >
+                  {onlyMatchedSpecies ? <Check className="w-3.5 h-3.5" /> : null}
+                  Chỉ hiển thị loài lọc
+                </button>
+                <button
+                  onClick={handleExportFilteredExcel}
+                  className="h-9 px-3 rounded-lg border border-forest-300 bg-white hover:bg-forest-50 text-forest-800 text-xs sm:text-sm font-medium flex items-center gap-1.5"
+                >
+                  <Download className="w-4 h-4" /> Xuất Excel
+                </button>
+              </>
             )}
             <button
               onClick={() =>
@@ -1394,7 +1484,9 @@ export const FacilitiesModule: React.FC<Props> = ({
               </thead>
               <tbody>
                 {filtered.map((f, fIdx) => {
-                  const spRows = hasSpeciesCol && f.species_rows.length > 0 ? f.species_rows : [null];
+                  const visibleSp = getVisibleSpeciesRows(f);
+                  const isSpeciesFiltered = onlyMatchedSpecies && visibleSp.length < f.species_rows.length;
+                  const spRows = hasSpeciesCol && visibleSp.length > 0 ? visibleSp : [null];
                   return spRows.map((spRow, rowIdx) => (
                     <tr key={`${f.id}-${spRow?.inv_id || 'empty'}-${rowIdx}`} className="hover:bg-forest-50/60">
                       {rowIdx === 0 && (
@@ -1418,9 +1510,16 @@ export const FacilitiesModule: React.FC<Props> = ({
                               } ${c.k === 'facility_name' ? 'sticky left-12 z-10 bg-white shadow-[2px_0_4px_-2px_rgba(0,0,0,0.08)]' : ''}`}
                             >
                               {c.k === 'facility_name' ? (
-                                <button onClick={() => setSelectedId(f.id)} className="font-medium text-forest-700 hover:underline text-left">
-                                  {f.facility_name}
-                                </button>
+                                <div>
+                                  <button onClick={() => setSelectedId(f.id)} className="font-medium text-forest-700 hover:underline text-left">
+                                    {f.facility_name}
+                                  </button>
+                                  {isSpeciesFiltered && (
+                                    <div className="text-[10px] text-amber-700 font-medium">
+                                      Đang lọc {visibleSp.length}/{f.species_rows.length} loài
+                                    </div>
+                                  )}
+                                </div>
                               ) : ['activity_status', 'code_status_label', 'cites_code_status', 'violation_status'].includes(c.k) ? (
                                 val ? <StatusBadge value={String(val)} /> : <span className="text-slate-400">—</span>
                               ) : c.isDate ? (
@@ -1777,6 +1876,7 @@ export const FacilitiesModule: React.FC<Props> = ({
           </form>
         </div>
       )}
+      <ConfirmActionModal state={confirmAction} onCancel={() => setConfirmAction(null)} />
     </div>
   );
 };

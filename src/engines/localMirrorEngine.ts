@@ -927,33 +927,138 @@ export async function emptySoftDeleteTrashEverywhere(accessToken?: string): Prom
     db.species.filter((s) => s.is_deleted).toArray()
   ]);
 
-  let driveTrashedCount = 0;
-  let windowsDeletedCount = 0;
+  const totalDeleted = deletedFacilities.length + deletedSpecies.length;
+  if (totalDeleted === 0) {
+    return {
+      deletedFacilitiesCount: 0,
+      deletedSpeciesCount: 0,
+      driveTrashedCount: 0,
+      windowsDeletedCount: 0,
+      syncedDrive: false
+    };
+  }
+
+  const deletedFacIds = deletedFacilities.map((f) => f.id);
+  const deletedSpIds = deletedSpecies.map((s) => s.id);
   const token = (accessToken || getSessionDriveToken() || '').trim() || undefined;
 
+  // 1. Collect all Drive folder IDs, Windows folder paths, and attachment Drive file IDs in ONE batch
+  const [relatedDocs, facMetaList, winHandleInfo] = await Promise.all([
+    deletedFacIds.length ? db.documents.where('facility_id').anyOf(deletedFacIds).toArray() : Promise.resolve([]),
+    deletedFacIds.length
+      ? db.local_sync_meta.bulkGet(deletedFacIds.map((id) => `fac_dir:${id}`))
+      : Promise.resolve([]),
+    isWindowsDesktop() ? getSavedWindowsMirrorHandle() : Promise.resolve({ handle: null, permissionState: 'denied' as const })
+  ]);
+
+  const driveIdsToUncache = new Set<string>();
+  for (const d of relatedDocs) {
+    if (d.drive_file_id) driveIdsToUncache.add(d.drive_file_id);
+  }
   for (const f of deletedFacilities) {
-    const res = await permanentlyDeleteFacilityEverywhere(f.id, token);
-    if (res.driveTrashed) driveTrashedCount++;
-    if (res.windowsDeleted) windowsDeletedCount++;
+    if (f.attachments) {
+      Object.values(f.attachments).forEach((a) => a?.drive_file_id && driveIdsToUncache.add(a.drive_file_id));
+    }
   }
 
-  for (const s of deletedSpecies) {
-    await db.species.delete(s.id);
-    await logAudit('PERMANENT_DELETE_SPECIES', 'species', s.id, `Xóa vĩnh viễn loài "${s.vietnamese_name}" (dọn sạch thùng rác)`);
+  // 2. Run external Drive/Windows folder cleanups concurrently (never serial await per facility!)
+  let driveTrashedCount = 0;
+  let windowsDeletedCount = 0;
+  const externalTasks: Array<Promise<void>> = [];
+
+  if (navigator.onLine && token) {
+    for (const f of deletedFacilities) {
+      if (f.drive_folder_id) {
+        externalTasks.push(
+          trashDriveFileOrFolder(token, f.drive_folder_id)
+            .then(() => {
+              driveTrashedCount++;
+            })
+            .catch(() => {})
+        );
+      }
+    }
+  }
+  if (winHandleInfo.handle && winHandleInfo.permissionState === 'granted') {
+    const winHandle = winHandleInfo.handle;
+    deletedFacilities.forEach((f, idx) => {
+      const facMeta = facMetaList[idx];
+      const targetLocalRel =
+        facMeta?.local_rel_path ||
+        (facMeta?.local_unit_name && facMeta?.local_facility_folder
+          ? `QL_DVHD/HoSo/${facMeta.local_unit_name}/${facMeta.local_facility_folder}`
+          : f.local_folder_rel_path);
+      if (targetLocalRel) {
+        externalTasks.push(
+          deleteLocalFacilityFolder(winHandle, targetLocalRel)
+            .then((ok) => {
+              if (ok) windowsDeletedCount++;
+            })
+            .catch(() => {})
+        );
+      }
+    });
+  }
+  if (externalTasks.length > 0) {
+    await Promise.allSettled(externalTasks);
   }
 
-  const totalDeleted = deletedFacilities.length + deletedSpecies.length;
-  if (totalDeleted > 0) {
-    await logAudit(
-      'EMPTY_TRASH',
-      'system',
-      'trash',
-      `Xóa vĩnh viễn toàn bộ thùng rác: ${deletedFacilities.length} cơ sở, ${deletedSpecies.length} loài`
-    );
-  }
+  // 3. Batch-delete ALL records across ALL related tables in ONE SINGLE IndexedDB readwrite transaction!
+  const uncacheIds = [...driveIdsToUncache];
+  const facDirMetaKeys = deletedFacIds.map((id) => `fac_dir:${id}`);
+  await db.transaction(
+    'rw',
+    [
+      db.facilities,
+      db.species,
+      db.facility_species,
+      db.inventory,
+      db.documents,
+      db.violations,
+      db.facility_owner_history,
+      db.facility_code_history,
+      db.pending_uploads,
+      db.local_sync_meta,
+      db.offline_preview_cache
+    ],
+    async () => {
+      const ops: Array<Promise<any>> = [];
+      if (deletedFacIds.length > 0) {
+        ops.push(
+          db.facilities.bulkDelete(deletedFacIds),
+          db.facility_species.where('facility_id').anyOf(deletedFacIds).delete(),
+          db.inventory.where('facility_id').anyOf(deletedFacIds).delete(),
+          db.documents.where('facility_id').anyOf(deletedFacIds).delete(),
+          db.violations.where('facility_id').anyOf(deletedFacIds).delete(),
+          db.facility_owner_history.where('facility_id').anyOf(deletedFacIds).delete(),
+          db.facility_code_history.where('facility_id').anyOf(deletedFacIds).delete(),
+          db.pending_uploads.where('facility_id').anyOf(deletedFacIds).delete(),
+          db.local_sync_meta.bulkDelete(facDirMetaKeys)
+        );
+      }
+      if (deletedSpIds.length > 0) {
+        ops.push(db.species.bulkDelete(deletedSpIds));
+      }
+      if (uncacheIds.length > 0) {
+        ops.push(
+          db.offline_preview_cache.bulkDelete(uncacheIds),
+          db.local_sync_meta.bulkDelete(uncacheIds)
+        );
+      }
+      await Promise.all(ops);
+    }
+  );
+
+  // 4. Write 1 single audit log entry & trigger 1 single Drive sync cycle at the end
+  await logAudit(
+    'EMPTY_TRASH',
+    'system',
+    'trash',
+    `Xóa vĩnh viễn toàn bộ thùng rác (lô): ${deletedFacilities.length} cơ sở, ${deletedSpecies.length} loài`
+  );
 
   let syncedDrive = false;
-  if (token && navigator.onLine && totalDeleted > 0) {
+  if (token && navigator.onLine) {
     try {
       await runFullSyncCycle({
         accessToken: token,

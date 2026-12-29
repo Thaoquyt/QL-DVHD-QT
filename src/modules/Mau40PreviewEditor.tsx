@@ -19,6 +19,7 @@ import {
 } from '../engines/reportDataEngine';
 import { exportMau40ReportExcel } from '../utils/excelStyleHelper';
 import { exportMau40Word } from '../utils/mau40WordHelper';
+import { exportMau40Pdf } from '../utils/reportPdfPrintHelper';
 import { formatDateForFilename } from '../utils/formatters';
 import { DateInputVN } from '../components/DateInputVN';
 import { getBuiltinReportDueDates, setBuiltinReportDueDate } from '../utils/offlineGuard';
@@ -67,6 +68,14 @@ export const Mau40PreviewEditor: React.FC<Props> = ({ units, showToast }) => {
     return 'pending';
   });
   const testV3Active = testV3Status !== 'reverted';
+
+  // *Test đánh số trang Word & PDF (cỡ nhỏ 8.5pt, trừ trang đầu, nằm trong lề dưới không ảnh hưởng nội dung)
+  const [testPageNumStatus, setTestPageNumStatus] = useState<'pending' | 'accepted' | 'reverted'>(() => {
+    const saved = localStorage.getItem('report_test_pagenum_status');
+    if (saved === 'accepted' || saved === 'reverted') return saved;
+    return 'pending';
+  });
+  const testPageNumActive = testPageNumStatus !== 'reverted';
 
   const loadFromDb = async (
     targetUnitId = unitId,
@@ -261,7 +270,11 @@ export const Mau40PreviewEditor: React.FC<Props> = ({ units, showToast }) => {
         .replace(/[^a-zA-Z0-9]+/g, '_')
         .slice(0, 35);
       const fname = `Bao_cao_Mau_40_${unitSlug}_${formatDateForFilename()}.docx`;
-      await exportMau40Word(draft, fname, { testWord13AndT12: testWord13Active, testV3: testV3Active });
+      await exportMau40Word(draft, fname, {
+        testWord13AndT12: testWord13Active,
+        testV3: testV3Active,
+        testPageNum: testPageNumActive
+      });
       await logAudit(
         'EXPORT_MAU_40_WORD',
         'reports',
@@ -329,6 +342,33 @@ export const Mau40PreviewEditor: React.FC<Props> = ({ units, showToast }) => {
               <FileText className="w-4 h-4" />
               {exportingWord ? 'Đang tạo file Word...' : 'Xuất Word (.docx)'}
             </button>
+            <button
+              type="button"
+              onClick={async () => {
+                if (!draft) return;
+                try {
+                  const unitSlug = (draft.unit_name || 'HaiPhong')
+                    .normalize('NFD')
+                    .replace(/[\u0300-\u036f]/g, '')
+                    .replace(/[đĐ]/g, 'd')
+                    .replace(/[^a-zA-Z0-9]+/g, '_')
+                    .slice(0, 35);
+                  const yearTag = reportDate?.slice(0, 4) || String(new Date().getFullYear());
+                  const pdfName = `Mau_40_${unitSlug}_${yearTag}_${formatDateForFilename()}.pdf`;
+                  await exportMau40Pdf(draft, pdfName, {
+                    testWord13AndT12: testWord13Active,
+                    testV3: testV3Active,
+                    testPageNum: testPageNumActive
+                  });
+                  showToast(`Đã tạo và tải xuống file PDF "${pdfName}"!`);
+                } catch (err: any) {
+                  showToast(`Lỗi xuất PDF Mẫu 40: ${err?.message || 'Thử lại sau'}`);
+                }
+              }}
+              className="h-9 px-4 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 shadow-sm"
+            >
+              <FileText className="w-4 h-4" /> Xuất PDF
+            </button>
           </div>
         </div>
 
@@ -340,8 +380,10 @@ export const Mau40PreviewEditor: React.FC<Props> = ({ units, showToast }) => {
               onChange={(e) => setUnitId(e.target.value)}
               className="w-full h-9 rounded-lg border border-emerald-300 bg-white px-2.5"
             >
-              <option value="__ALL__">Toàn chi cục (Chi cục Kiểm lâm TP Hải Phòng)</option>
-              {units.map((u) => (
+              <option value="__ALL__">Chi cục Kiểm lâm Hải Phòng</option>
+              {units
+                .filter((u) => !/^chi\s*cục\s*kiểm\s*lâm\s*(tp\.?\s*|thành\s*phố\s*)?hải\s*phòng$/i.test(u.name.trim()))
+                .map((u) => (
                 <option key={u.id} value={u.id}>
                   {u.name}
                 </option>
@@ -372,7 +414,7 @@ export const Mau40PreviewEditor: React.FC<Props> = ({ units, showToast }) => {
           </div>
 
           <div>
-            <label className="block font-medium text-slate-700 mb-1">Ngày nộp hàng năm (dd/mm · nhắc trước 2 ngày)</label>
+            <label className="block font-medium text-slate-700 mb-1">Hạn nộp báo cáo</label>
             <input
               value={dueDate}
               onChange={(e) => {
@@ -466,6 +508,38 @@ export const Mau40PreviewEditor: React.FC<Props> = ({ units, showToast }) => {
                   setTestWord13Status('reverted');
                   localStorage.setItem('mau40_test_word13_status', 'reverted');
                   showToast('Đã chọn Không — quay lại định dạng Word Mẫu 40 trước khi *Test!');
+                }}
+                className="h-8 px-3 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 font-semibold inline-flex items-center gap-1"
+              >
+                <Undo2 className="w-3.5 h-3.5" /> Không
+              </button>
+            </div>
+          </div>
+        )}
+        {/* *Test đánh số trang Word & PDF Banner: Chấp nhận / Không */}
+        {testPageNumStatus === 'pending' && (
+          <div className="pt-2.5 border-t border-emerald-200/80 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="text-indigo-950 bg-indigo-50 border border-indigo-300 rounded-lg px-2.5 py-1.5 flex-1 min-w-[260px]">
+              <b>*Test (Đánh số trang Word &amp; PDF):</b> Tự động đánh số trang cỡ nhỏ (8.5pt, căn giữa lề dưới), <b>không đánh số trang đầu</b>, nằm hoàn toàn trong vùng lề sẵn có nên không làm thay đổi hay xuống dòng nội dung.
+            </div>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setTestPageNumStatus('accepted');
+                  localStorage.setItem('report_test_pagenum_status', 'accepted');
+                  showToast('Đã Chấp nhận áp dụng cố định đánh số trang khi xuất Word & PDF!');
+                }}
+                className="h-8 px-3 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white font-semibold inline-flex items-center gap-1"
+              >
+                <Check className="w-3.5 h-3.5" /> Chấp nhận
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setTestPageNumStatus('reverted');
+                  localStorage.setItem('report_test_pagenum_status', 'reverted');
+                  showToast('Đã chọn Không — tắt đánh số trang khi xuất Word & PDF!');
                 }}
                 className="h-8 px-3 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 font-semibold inline-flex items-center gap-1"
               >

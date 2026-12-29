@@ -74,6 +74,7 @@ import {
 } from '../utils/offlineGuard';
 import { formatDateVN, formatDateTimeVN } from '../utils/formatters';
 import { DateInputVN } from '../components/DateInputVN';
+import { ConfirmActionModal, type ConfirmActionState } from '../components/ConfirmActionModal';
 
 interface Props {
   storageStatus: StorageStatus;
@@ -102,6 +103,8 @@ export const SyncBackupModule: React.FC<Props> = ({
   onSafeSyncAndClose,
   showToast
 }) => {
+  const [confirmAction, setConfirmAction] = useState<ConfirmActionState | null>(null);
+  const [emptyingTrash, setEmptyingTrash] = useState(false);
   // Never store accessToken in IndexedDB business records per PRD VII.10 (sessionStorage only)
   const [googleClientId, setGoogleClientId] = useState<string>(getStoredGoogleClientId);
   const [signingInGoogle, setSigningInGoogle] = useState(false);
@@ -1511,24 +1514,37 @@ export const SyncBackupModule: React.FC<Props> = ({
               {trashTotalCount > 0 && (
                 <button
                   type="button"
-                  onClick={async () => {
-                    const ok = window.confirm(
-                      `XÓA VĨNH VIỄN TẤT CẢ ${trashTotalCount} mục trong Thùng rác (${trashFacCount} cơ sở nuôi, ${trashSpCount} loài)?\n\n⚠️ Cảnh báo: Hành động này KHÔNG THỂ HOÀN TÁC! Toàn bộ bản ghi trong IndexedDB, thư mục tương ứng trên Google Drive (nếu đang kết nối) và trên ổ cứng Windows (nếu đang cấp quyền) sẽ bị xóa vĩnh viễn.`
-                    );
-                    if (!ok) return;
-                    const res = await emptySoftDeleteTrashEverywhere(accessToken.trim() || undefined);
-                    await runDataAudit();
-                    showToast(
-                      `Đã xóa vĩnh viễn toàn bộ thùng rác (${res.deletedFacilitiesCount} cơ sở, ${res.deletedSpeciesCount} loài)${
-                        res.driveTrashedCount > 0 ? ` · Dọn ${res.driveTrashedCount} thư mục Drive` : ''
-                      }${res.windowsDeletedCount > 0 ? ` · Dọn ${res.windowsDeletedCount} thư mục Windows` : ''}${
-                        res.syncedDrive ? ' · Đã đồng bộ Google Drive!' : '!'
-                      }`
-                    );
-                  }}
-                  className="h-7 px-2.5 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-semibold inline-flex items-center gap-1 shadow-sm"
+                  disabled={emptyingTrash}
+                  onClick={() =>
+                    setConfirmAction({
+                      title: `Xác nhận xóa vĩnh viễn toàn bộ Thùng rác (${trashTotalCount} mục)`,
+                      message: `Xóa vĩnh viễn tất cả ${trashFacCount} cơ sở nuôi và ${trashSpCount} loài trong Thùng rác?`,
+                      detail:
+                        'Hành động này KHÔNG THỂ HOÀN TÁC. Toàn bộ bản ghi trong IndexedDB, thư mục tương ứng trên Google Drive (nếu đang kết nối) và trên ổ cứng Windows (nếu đang cấp quyền) sẽ bị xóa vĩnh viễn theo lô.',
+                      confirmLabel: 'Xác nhận xóa tất cả',
+                      cancelLabel: 'Hủy',
+                      tone: 'danger',
+                      onConfirm: async () => {
+                        setEmptyingTrash(true);
+                        try {
+                          const res = await emptySoftDeleteTrashEverywhere(accessToken.trim() || undefined);
+                          await runDataAudit();
+                          showToast(
+                            `Đã xóa vĩnh viễn toàn bộ thùng rác (${res.deletedFacilitiesCount} cơ sở, ${res.deletedSpeciesCount} loài)${
+                              res.driveTrashedCount > 0 ? ` · Dọn ${res.driveTrashedCount} thư mục Drive` : ''
+                            }${res.windowsDeletedCount > 0 ? ` · Dọn ${res.windowsDeletedCount} thư mục Windows` : ''}${
+                              res.syncedDrive ? ' · Đã đồng bộ Google Drive!' : '!'
+                            }`
+                          );
+                        } finally {
+                          setEmptyingTrash(false);
+                        }
+                      }
+                    })
+                  }
+                  className="h-7 px-2.5 rounded-lg bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center gap-1 shadow-sm"
                 >
-                  <Trash2 className="w-3.5 h-3.5" /> Xóa tất cả ({trashTotalCount})
+                  <Trash2 className="w-3.5 h-3.5" /> {emptyingTrash ? 'Đang xóa...' : `Xóa tất cả (${trashTotalCount})`}
                 </button>
               )}
             </div>
@@ -1553,21 +1569,31 @@ export const SyncBackupModule: React.FC<Props> = ({
                       <RotateCcw className="w-3 h-3" /> Khôi phục
                     </button>
                     <button
-                      onClick={async () => {
-                        if (
-                          !window.confirm(
-                            `XÓA VĨNH VIỄN cơ sở "${f.facility_name}"?\nHành động này không thể hoàn tác và sẽ xóa luôn hồ sơ liên quan, thư mục tương ứng trên Google Drive (nếu đang kết nối) và ổ cứng Windows (nếu đang cấp quyền).`
-                          )
-                        ) {
-                          return;
-                        }
-                        const res = await permanentlyDeleteFacilityEverywhere(f.id, accessToken.trim() || undefined);
-                        await runDataAudit();
-                        showToast(
-                          `Đã xóa vĩnh viễn cơ sở "${f.facility_name}"${res.driveTrashed ? ' · Đã xóa thư mục trên Drive' : ''}${res.windowsDeleted ? ' · Đã xóa thư mục trên ổ cứng Windows' : ''}!`
-                        );
-                      }}
-                      className="text-red-600 hover:underline font-medium inline-flex items-center gap-1"
+                      disabled={emptyingTrash}
+                      onClick={() =>
+                        setConfirmAction({
+                          title: 'Xác nhận xóa vĩnh viễn cơ sở nuôi',
+                          message: `Xóa vĩnh viễn cơ sở "${f.facility_name}" khỏi Thùng rác?`,
+                          detail:
+                            'Hành động này không thể hoàn tác và sẽ xóa luôn hồ sơ liên quan, thư mục tương ứng trên Google Drive (nếu đang kết nối) và ổ cứng Windows (nếu đang cấp quyền).',
+                          confirmLabel: 'Xác nhận xóa',
+                          cancelLabel: 'Hủy',
+                          tone: 'danger',
+                          onConfirm: async () => {
+                            setEmptyingTrash(true);
+                            try {
+                              const res = await permanentlyDeleteFacilityEverywhere(f.id, accessToken.trim() || undefined);
+                              await runDataAudit();
+                              showToast(
+                                `Đã xóa vĩnh viễn cơ sở "${f.facility_name}"${res.driveTrashed ? ' · Đã xóa thư mục trên Drive' : ''}${res.windowsDeleted ? ' · Đã xóa thư mục trên ổ cứng Windows' : ''}!`
+                              );
+                            } finally {
+                              setEmptyingTrash(false);
+                            }
+                          }
+                        })
+                      }
+                      className="text-red-600 hover:underline font-medium inline-flex items-center gap-1 disabled:opacity-40"
                     >
                       <Trash2 className="w-3 h-3" /> Xóa vĩnh viễn
                     </button>
@@ -1593,16 +1619,24 @@ export const SyncBackupModule: React.FC<Props> = ({
                       <RotateCcw className="w-3 h-3" /> Khôi phục
                     </button>
                     <button
-                      onClick={async () => {
-                        if (!window.confirm(`XÓA VĨNH VIỄN loài "${s.vietnamese_name}" khỏi IndexedDB? Hành động này không thể hoàn tác.`)) {
-                          return;
-                        }
-                        await db.species.delete(s.id);
-                        await logAudit('PERMANENT_DELETE_SPECIES', 'species', s.id, `Xóa vĩnh viễn loài "${s.vietnamese_name}"`);
-                        await runDataAudit();
-                        showToast(`Đã xóa vĩnh viễn loài "${s.vietnamese_name}"!`);
-                      }}
-                      className="text-red-600 hover:underline font-medium inline-flex items-center gap-1"
+                      disabled={emptyingTrash}
+                      onClick={() =>
+                        setConfirmAction({
+                          title: 'Xác nhận xóa vĩnh viễn loài',
+                          message: `Xóa vĩnh viễn loài "${s.vietnamese_name}" khỏi IndexedDB?`,
+                          detail: 'Hành động này không thể hoàn tác.',
+                          confirmLabel: 'Xác nhận xóa',
+                          cancelLabel: 'Hủy',
+                          tone: 'danger',
+                          onConfirm: async () => {
+                            await db.species.delete(s.id);
+                            await logAudit('PERMANENT_DELETE_SPECIES', 'species', s.id, `Xóa vĩnh viễn loài "${s.vietnamese_name}"`);
+                            await runDataAudit();
+                            showToast(`Đã xóa vĩnh viễn loài "${s.vietnamese_name}"!`);
+                          }
+                        })
+                      }
+                      className="text-red-600 hover:underline font-medium inline-flex items-center gap-1 disabled:opacity-40"
                     >
                       <Trash2 className="w-3 h-3" /> Xóa vĩnh viễn
                     </button>
@@ -1728,6 +1762,7 @@ export const SyncBackupModule: React.FC<Props> = ({
           </div>
         </div>
       )}
+      <ConfirmActionModal state={confirmAction} onCancel={() => setConfirmAction(null)} />
     </div>
   );
 };
