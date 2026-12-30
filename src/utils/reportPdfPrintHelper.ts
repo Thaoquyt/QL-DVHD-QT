@@ -513,7 +513,7 @@ export async function exportMau40Pdf(
       emptyCell(),
       makeCell(t12.totalIndividuals.toLocaleString('vi-VN'), { bold: true, fontSize: t12Pt }),
       makeCell(t12.totalFacilities.toLocaleString('vi-VN'), { bold: true, fontSize: t12Pt }),
-      makeCell(finalTotalNote, { italics: true, alignment: t12NoteAlign, fontSize: t12Pt })
+      makeCell(finalTotalNote, { italics: true, alignment: t12NoteAlign, fontSize: 10.5 })
     ]
   ];
 

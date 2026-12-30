@@ -118,7 +118,7 @@ export async function exportMau40Word(
   fileName: string,
   options: Mau40WordOptions = {}
 ): Promise<void> {
-  const testOn = Boolean(options.testWord13AndT12);
+  const testOn = options.testWord13AndT12 !== false;
   const testV3On = options.testV3 ?? (draft.test_v3_enabled !== false);
   const testPageNum = options.testPageNum !== false;
   const hdrSize = testOn ? 26 : 22; // 13pt vs 11pt
@@ -453,7 +453,7 @@ export async function exportMau40Word(
         cell(finalTotalNote, {
           align: t12NoteAlign,
           italic: true,
-          size: testV3On ? 22 : (testOn ? 18 : 19),
+          size: 21, // 10.5pt ưu tiên riêng cho ô Ghi chú dòng Tổng để gọn 1 dòng (toàn bảng 1.2 vẫn 11pt = 22)
           characterSpacing: testOn ? -8 : undefined
         })
       ]

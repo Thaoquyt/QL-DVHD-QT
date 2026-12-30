@@ -1475,10 +1475,11 @@ export async function exportMau40ReportExcel(
   };
   // Col 5 (Tổng số cơ sở nuôi): DISTINCT unique facility count (NOT SUM of species appearances!)
   ws.getCell(r, 11).value = t12Data.totalFacilities;
-  // Col 6 (Ghi chú M:O): explain unique facility count when any facility raises >= 2 species
-  const totalRowNote =
+  // Col 6 (Ghi chú M:O): ưu tiên cỡ 10.5pt (rút gọn bỏ chữ "có") trên 1 dòng, trong khi toàn bảng 1.2 cỡ 11pt
+  const rawTotalNote =
     draft.table12_total_note !== undefined ? draft.table12_total_note : t12Data.autoTotalNote;
-  ws.getCell(r, 13).value = totalRowNote || '';
+  const totalRowNote = String(rawTotalNote || '').replace(/\(\s*có\s+/gi, '(');
+  ws.getCell(r, 13).value = totalRowNote;
   styleRange(r, 1, r, 15, {
     font: { size: t12Font, bold: true },
     alignment: { horizontal: 'center' },
@@ -1489,14 +1490,14 @@ export async function exportMau40ReportExcel(
   ws.getCell(r, 11).numFmt = '#,##0';
   ws.getCell(r, 13).font = {
     name: 'Times New Roman',
-    size: testV3On ? 11 : (applyPatchV2 ? 10.5 : 11.5),
+    size: 10.5,
     italic: true,
     bold: false
   };
   ws.getCell(r, 13).alignment = {
-    horizontal: testV3On ? 'center' : 'left',
+    horizontal: 'center',
     vertical: 'middle',
-    wrapText: testV3On ? true : !applyPatchV2
+    wrapText: false
   };
   ws.getRow(r).height = 21;
   r += 2;
