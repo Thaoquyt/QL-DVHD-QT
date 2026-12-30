@@ -57,6 +57,7 @@ import {
 } from './engines/localMirrorEngine';
 import {
   checkLegalRegistryUpdates,
+  dismissLegalProposalAndDoc,
   getLegalBannerAlerts,
   LEGAL_ALERTS_EVENT,
   reconcileLegalStatesInDb,
@@ -923,15 +924,16 @@ export const App: React.FC = () => {
             }
 
             if (!legalBannerDismissed && infoAlerts.length > 0) {
+              const firstInfo = infoAlerts[0];
               return (
                 <div className="mb-4 p-3 rounded-xl bg-sky-50 border border-sky-300 flex flex-wrap items-center justify-between gap-2 text-xs text-sky-950 shadow-sm">
                   <div className="space-y-0.5 flex-1 min-w-[220px]">
                     <div className="font-semibold text-sky-900">
-                      ⚖️ Thông báo cập nhật Pháp lý mới ban hành ({infoAlerts.length}):
+                      ⚖️ Thông báo cập nhật Pháp lý mới ({infoAlerts.length}):
                     </div>
-                    <div className="text-sky-900">{infoAlerts[0].message}</div>
+                    <div className="text-sky-900">{firstInfo.message}</div>
                   </div>
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
                     <button
                       type="button"
                       onClick={() => {
@@ -940,13 +942,38 @@ export const App: React.FC = () => {
                       }}
                       className="h-8 px-3 rounded-lg bg-sky-700 hover:bg-sky-800 text-white font-semibold"
                     >
-                      Xem tác động ngay
+                      Xem chi tiết
                     </button>
+                    {(firstInfo.proposalId || firstInfo.docId) && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const ok = await confirm({
+                            title: 'Đánh dấu đã xem / Bỏ qua gói pháp lý',
+                            message: `Bạn có chắc muốn đánh dấu đã xem / bỏ qua thông báo cho gói "${firstInfo.docCode}"? Trạng thái này sẽ được lưu và đồng bộ lên Google Drive để các máy khác không bị nhắc lại.`,
+                            confirmLabel: 'Xác nhận bỏ qua',
+                            cancelLabel: 'Hủy',
+                            tone: 'warning'
+                          });
+                          if (!ok) return;
+                          await dismissLegalProposalAndDoc({
+                            proposalId: firstInfo.proposalId,
+                            docId: firstInfo.docId,
+                            docCode: firstInfo.docCode
+                          });
+                          showToast(`Đã đánh dấu đã xem / bỏ qua "${firstInfo.docCode}" (sẽ đồng bộ lên Google Drive).`);
+                        }}
+                        className="h-8 px-3 rounded-lg bg-white hover:bg-sky-100 text-sky-800 border border-sky-300 font-semibold"
+                        title="Đánh dấu đã xem / bỏ qua gói này và đồng bộ sang các máy khác"
+                      >
+                        Đánh dấu đã xem / Bỏ qua
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => setLegalBannerDismissed(true)}
                       className="w-8 h-8 grid place-items-center rounded-lg hover:bg-sky-100 text-sky-700"
-                      title="Ẩn tạm thời (sẽ tự bật lại khi đến ngày hiệu lực)"
+                      title="Ẩn tạm thời trong phiên này"
                     >
                       <X className="w-4 h-4" />
                     </button>

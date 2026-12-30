@@ -97,7 +97,7 @@ const API = 'https://www.googleapis.com/drive/v3/files/';
 const API_LIST = 'https://www.googleapis.com/drive/v3/files';
 const UP = 'https://www.googleapis.com/upload/drive/v3/files/';
 const UP_CREATE = 'https://www.googleapis.com/upload/drive/v3/files';
-const SKIP = new Set(['updated_at', 'version', 'resolved_against', 'sync_status']);
+const SKIP = new Set(['created_at', 'updated_at', 'version', 'resolved_against', 'sync_status']);
 const GIS_SCRIPT_URL = 'https://accounts.google.com/gsi/client';
 export const GOOGLE_DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.file';
 
@@ -341,7 +341,42 @@ const req = async (
 };
 
 const tm = (x: string | number): number => (typeof x === 'number' ? x : Date.parse(x)) || 0;
-const eq = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
+
+/**
+ * Chuẩn hóa giá trị JSON (sắp xếp thứ tự key đệ quy, tự parse chuỗi JSON mảng/object như `changes_json`)
+ * để bỏ qua các khác biệt vô nghĩa do thứ tự key JSON khác nhau khi so sánh xung đột.
+ */
+export function canonicalJsonValue(val: unknown): unknown {
+  if (typeof val === 'string') {
+    const trimmed = val.trim();
+    if (
+      (trimmed.startsWith('{') && trimmed.endsWith('}')) ||
+      (trimmed.startsWith('[') && trimmed.endsWith(']'))
+    ) {
+      try {
+        return canonicalJsonValue(JSON.parse(trimmed));
+      } catch {
+        return val;
+      }
+    }
+    return val;
+  }
+  if (Array.isArray(val)) {
+    return val.map((item) => canonicalJsonValue(item));
+  }
+  if (val && typeof val === 'object') {
+    const sorted: Record<string, unknown> = {};
+    for (const k of Object.keys(val as Record<string, unknown>).sort()) {
+      const v = (val as Record<string, unknown>)[k];
+      if (v !== undefined) sorted[k] = canonicalJsonValue(v);
+    }
+    return sorted;
+  }
+  return val;
+}
+
+const eq = (a: unknown, b: unknown): boolean =>
+  JSON.stringify(canonicalJsonValue(a)) === JSON.stringify(canonicalJsonValue(b));
 
 const diff = (a: SyncRecord, b: SyncRecord): string[] =>
   [...new Set([...Object.keys(a), ...Object.keys(b)])].filter((k) => !SKIP.has(k) && !eq(a[k], b[k]));
@@ -1153,13 +1188,15 @@ export function mergeTableRecords(
   table: string,
   localRecords: SyncRecord[],
   cloudMap: Map<string, { rec: SyncRecord; deviceName: string; deviceType: DeviceType }>,
-  base: Record<string, number>
+  base: Record<string, number>,
+  options?: { isFreshDevice?: boolean }
 ): { out: SyncRecord[]; conflicts: ConflictItem[]; conflictKeys: string[] } {
   const L = new Map((localRecords ?? []).map((r) => [r.id, r]));
   const C = cloudMap ?? new Map();
   const out: SyncRecord[] = [];
   const conflicts: ConflictItem[] = [];
   const conflictKeys: string[] = [];
+  const isFreshDevice = Boolean(options?.isFreshDevice);
 
   for (const id of new Set([...L.keys(), ...C.keys()])) {
     const l = L.get(id);
@@ -1176,6 +1213,18 @@ export function mergeTableRecords(
           out.push(lCustom ? l : c);
           continue;
         }
+      }
+      // Máy mới mở lần đầu (0 cơ sở nuôi): ưu tiên giữ bản Drive cho các bản ghi pháp lý seed mặc định (ldoc-* / lprop-*)
+      // thay vì tạo xung đột giả trên created_at hoặc mảng rà soát tạm.
+      if (
+        isFreshDevice &&
+        (table === 'legal_documents' ||
+          table === 'legal_update_proposals' ||
+          id.startsWith('ldoc-') ||
+          id.startsWith('lprop-'))
+      ) {
+        out.push(c);
+        continue;
       }
       if (eq(l, c)) out.push(c);
       else if (l.resolved_against === c.version) out.push(l);
@@ -1358,6 +1407,7 @@ export async function syncDeviceFileWithDrive(
 
   // Strip large base64 strings from local payload before comparing & uploading
   const cleanLocalData = stripLargeBase64ForSync(localData);
+  const isFreshDevice = (cleanLocalData.facilities || []).filter((f) => !f.is_deleted).length === 0;
   const base = loadBase(`dev:${dongBoFolderId}:${shortId}`);
   const merged: Record<string, SyncRecord[]> = {};
   const conflicts: ConflictItem[] = [];
@@ -1368,7 +1418,8 @@ export async function syncDeviceFileWithDrive(
       table,
       cleanLocalData[table] ?? [],
       cloudCombined[table] ?? new Map(),
-      base
+      base,
+      { isFreshDevice }
     );
     merged[table] = res.out;
     conflicts.push(...res.conflicts);

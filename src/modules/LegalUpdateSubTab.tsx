@@ -32,6 +32,7 @@ import {
   checkLegalRegistryUpdates,
   deletePendingLegalDocument,
   dismissDetectedLegalAlert,
+  dismissLegalProposalAndDoc,
   downloadLegalImportTemplateExcel,
   exportAffectedFacilitiesExcel,
   getAutoCheckLegalEnabled,
@@ -74,6 +75,7 @@ const CHANGE_BADGE: Record<LegalChangeKind, { label: string; cls: string }> = {
   OLD_SCI_DUPLICATE: { label: 'Trùng tên khoa học cũ với bản ghi đã có', cls: 'bg-rose-50 text-rose-900 border-rose-300' },
   PRIORITY_UPDATED: { label: 'Chuẩn hóa cờ Ưu tiên / Tên KH cũ', cls: 'bg-cyan-100 text-cyan-900 border-cyan-300' },
   IMPORT_EXCEPTION_NOTE: { label: 'Lưu ý ngoại lệ NK CITES II', cls: 'bg-yellow-100 text-yellow-900 border-yellow-400' },
+  TAXONOMIC_SPLIT_WARNING: { label: 'Cần kiểm tra tách loài', cls: 'bg-amber-100 text-amber-950 border-amber-400' },
   RENAMED: { label: 'Đổi tên tiếng Việt / Đồng nghĩa', cls: 'bg-amber-100 text-amber-900 border-amber-300' }
 };
 
@@ -90,6 +92,7 @@ const STAT_CHIP_ORDER: Array<{ kind: LegalChangeKind; shortLabel: string }> = [
   { kind: 'OLD_SCI_DUPLICATE', shortLabel: 'Trùng tên khoa học cũ với bản ghi đã có' },
   { kind: 'PRIORITY_UPDATED', shortLabel: 'Chuẩn hóa nền TT 85' },
   { kind: 'IMPORT_EXCEPTION_NOTE', shortLabel: 'Lưu ý ngoại lệ NK CITES II' },
+  { kind: 'TAXONOMIC_SPLIT_WARNING', shortLabel: 'Cần kiểm tra tách loài' },
   { kind: 'RENAMED', shortLabel: 'Đổi tên tiếng Việt' },
   { kind: 'GENUS_UNCHANGED', shortLabel: 'Khớp theo Giống (giữ nguyên nhóm)' }
 ];
@@ -297,7 +300,13 @@ export const LegalUpdateSubTab: React.FC<Props> = ({ onOpenFacility, showToast }
   const isRowChecked = (entry: LegalDiffEntry) => {
     if (entry.id in checkedIds) return checkedIds[entry.id];
     if (entry.default_unchecked) return false;
-    if (entry.change_kind === 'GENUS_SUGGESTED' || entry.change_kind === 'OLD_SCI_DUPLICATE') return false;
+    if (
+      entry.change_kind === 'GENUS_SUGGESTED' ||
+      entry.change_kind === 'OLD_SCI_DUPLICATE' ||
+      entry.change_kind === 'TAXONOMIC_SPLIT_WARNING'
+    ) {
+      return false;
+    }
     if (isSpeciesPlusProposal && !isLocalEntry(entry)) return false;
     return true;
   };
@@ -827,12 +836,11 @@ export const LegalUpdateSubTab: React.FC<Props> = ({ onOpenFacility, showToast }
                           warningDetail:
                             'Gói đề xuất này sẽ được đánh dấu Bỏ qua và các thay đổi loài trong gói sẽ KHÔNG được áp dụng vào hệ thống.',
                           onConfirm: async () => {
-                            await db.legal_update_proposals.update(activeProposal.id, {
-                              status: 'DISMISSED',
-                              updated_at: new Date().toISOString(),
-                              version: (activeProposal.version || 1) + 1
+                            await dismissLegalProposalAndDoc({
+                              proposalId: activeProposal.id,
+                              docCode: activeProposal.doc_code
                             });
-                            showToast(`Đã bỏ qua đề xuất ${activeProposal.doc_code}.`);
+                            showToast(`Đã bỏ qua đề xuất ${activeProposal.doc_code} (sẽ đồng bộ lên Google Drive).`);
                           }
                         })
                       }
@@ -1024,7 +1032,8 @@ export const LegalUpdateSubTab: React.FC<Props> = ({ onOpenFacility, showToast }
                   onClick={() => {
                     const next: Record<string, boolean> = {};
                     parsedEntries.forEach((e) => {
-                      next[e.id] = isSpeciesPlusProposal ? isLocalEntry(e) : true;
+                      const blocked = e.default_unchecked || e.change_kind === 'TAXONOMIC_SPLIT_WARNING';
+                      next[e.id] = blocked ? false : isSpeciesPlusProposal ? isLocalEntry(e) : true;
                     });
                     setCheckedIds(next);
                   }}

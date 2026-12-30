@@ -36,6 +36,7 @@ export type LegalChangeKind =
   | 'OLD_SCI_DUPLICATE'   // Trùng tên khoa học cũ với bản ghi đích danh đã có (VD: Amyda cartilaginea vs Amyda ornata)
   | 'PRIORITY_UPDATED'    // Chuẩn hóa cờ Ưu tiên bảo vệ / Tên KH cũ / Tên khác (TT 85)
   | 'IMPORT_EXCEPTION_NOTE' // Lưu ý ngoại lệ NK CITES II (không đổi nhóm/tên)
+  | 'TAXONOMIC_SPLIT_WARNING' // Cần kiểm tra tách loài (VD: Species+ Python molurus vs Trăn đất Python bivittatus)
   | 'RENAMED';            // Đổi tên tiếng Việt / Đồng nghĩa
 
 export type VnMatchTier = 'species_exact' | 'species_old_name' | 'genus_rule' | 'delisted' | 'added_ref';
@@ -44,7 +45,7 @@ export const IMPORT_EXCEPTION_LABEL =
   'Lưu ý: Trừ mẫu vật có nguồn gốc nhập khẩu thuộc Phụ lục II CITES';
 export const DEFAULT_TT85_APPENDIX_URL = '/data/tt85_2025_animals.json';
 export const DEFAULT_TT66_APPENDIX_URL = '/data/tt66_2026_animals.json';
-export const CURRENT_LEGAL_MATCHER_VERSION = 4;
+export const CURRENT_LEGAL_MATCHER_VERSION = 5;
 
 /**
  * Trả về ngày hiện tại theo múi giờ nội địa của thiết bị (`YYYY-MM-DD`, VD UTC+7 tại Việt Nam)
@@ -397,6 +398,18 @@ function buildRecommendation(kind: LegalChangeKind, domain: LegalDomain, newLabe
  * Computes detailed Diff (UPGRADED / DOWNGRADED / ADDED / RENAMED / REMOVED)
  * and scans live operational impact across `inventory` (total > 0) and `facilities`.
  */
+function hasSpeciesPlusTaxonomicSplitNote(note?: string): boolean {
+  const s = String(note || '').trim();
+  if (!s) return false;
+  return (
+    /originally\s+listed\s+as/i.test(s) ||
+    /\belevated\s+to\b/i.test(s) ||
+    /\bsplit\s+(from|in|into)\b/i.test(s) ||
+    /following\s+taxonomic\s+changes/i.test(s) ||
+    /\b(subspecies|ssp\.)\b/i.test(s)
+  );
+}
+
 export async function computeLegalProposalDiff(
   domain: LegalDomain,
   incomingItems: LegalSpeciesInputItem[]
@@ -413,25 +426,33 @@ export async function computeLegalProposalDiff(
   ]);
 
   const facMap = new Map(facilities.map((f) => [f.id, f]));
-  const spByNorm = new Map<string, Species>();
+  const spByPrimary = new Map<string, Species>();
+  const spByOldSci = new Map<string, Species>();
   for (const sp of speciesList) {
     const norm = normalizeScientificName(sp.scientific_name);
-    if (norm.primary) spByNorm.set(norm.primary, sp);
-    for (const syn of norm.synonyms) spByNorm.set(syn, sp);
+    if (norm.primary) spByPrimary.set(norm.primary, sp);
+    for (const syn of norm.synonyms) spByOldSci.set(syn, sp);
     for (const oldSci of sp.old_scientific_names || []) {
       const oldNorm = normalizeScientificName(oldSci).primary;
-      if (oldNorm) spByNorm.set(oldNorm, sp);
+      if (oldNorm && !spByPrimary.has(oldNorm)) spByOldSci.set(oldNorm, sp);
     }
   }
-  const refByNorm = new Map<string, (typeof refsList)[number]>();
+  const refByPrimary = new Map<string, (typeof refsList)[number]>();
+  const refByOldSci = new Map<string, (typeof refsList)[number]>();
   for (const r of refsList) {
     const norm = normalizeScientificName(r.scientific_name);
-    if (norm.primary) refByNorm.set(norm.primary, r);
-    for (const syn of norm.synonyms) refByNorm.set(syn, r);
+    if (norm.primary) refByPrimary.set(norm.primary, r);
+    for (const syn of norm.synonyms) refByOldSci.set(syn, r);
     for (const oldSci of r.old_scientific_names || []) {
       const oldNorm = normalizeScientificName(oldSci).primary;
-      if (oldNorm) refByNorm.set(oldNorm, r);
+      if (oldNorm && !refByPrimary.has(oldNorm)) refByOldSci.set(oldNorm, r);
     }
+  }
+
+  const incomingPrimarySet = new Set<string>();
+  for (const item of incomingItems) {
+    const p = normalizeScientificName(item.scientific_name).primary;
+    if (p) incomingPrimarySet.add(p);
   }
 
   const entries: LegalDiffEntry[] = [];
@@ -447,34 +468,52 @@ export async function computeLegalProposalDiff(
     PRIORITY_REMOVED: 0,
     NORMALIZED_PRIORITY: 0,
     GENUS_UNCHANGED: 0,
-    PRIORITY_UPDATED: 0
+    PRIORITY_UPDATED: 0,
+    TAXONOMIC_SPLIT_WARNING: 0
   };
 
   for (const item of incomingItems) {
     const norm = normalizeScientificName(item.scientific_name);
     if (!norm.primary) continue;
 
-    let matchedSp = spByNorm.get(norm.primary);
+    let matchedSp = spByPrimary.get(norm.primary);
+    let spMatchedViaOldSci = false;
     if (!matchedSp) {
       for (const syn of norm.synonyms) {
-        if (spByNorm.has(syn)) {
-          matchedSp = spByNorm.get(syn);
+        if (spByPrimary.has(syn)) {
+          matchedSp = spByPrimary.get(syn);
           break;
         }
       }
     }
+    if (!matchedSp) {
+      matchedSp = spByOldSci.get(norm.primary);
+      if (matchedSp) spMatchedViaOldSci = true;
+    }
 
-    let matchedRef = refByNorm.get(norm.primary);
+    let matchedRef = refByPrimary.get(norm.primary);
+    let refMatchedViaOldSci = false;
     if (!matchedRef) {
       for (const syn of norm.synonyms) {
-        if (refByNorm.has(syn)) {
-          matchedRef = refByNorm.get(syn);
+        if (refByPrimary.has(syn)) {
+          matchedRef = refByPrimary.get(syn);
           break;
         }
       }
+    }
+    if (!matchedRef) {
+      matchedRef = refByOldSci.get(norm.primary);
+      if (matchedRef) refMatchedViaOldSci = true;
     }
 
     const inLocalCatalog = Boolean(matchedSp || matchedRef);
+    const matchedViaOldSci =
+      inLocalCatalog &&
+      (!matchedSp || spMatchedViaOldSci) &&
+      (!matchedRef || refMatchedViaOldSci);
+    const localPrimaryNorm = normalizeScientificName(
+      matchedSp?.scientific_name || matchedRef?.scientific_name || ''
+    ).primary;
     const oldVn = matchedSp
       ? matchedSp.vn_classification || (matchedSp.vn_priority ? 'Ưu tiên bảo vệ' : '')
       : matchedRef
@@ -485,7 +524,8 @@ export async function computeLegalProposalDiff(
         ? (item.vn_group || '').trim() || oldVn
         : (item.vn_group || '').trim() || (inLocalCatalog ? oldVn : '');
     const oldCites = (matchedSp?.cites_appendix || matchedRef?.cites_appendix || 'Không').trim();
-    const newCites = (item.cites_appendix || '').trim() || oldCites;
+    const rawNewCites = (item.cites_appendix || '').trim() || oldCites;
+    let newCites = rawNewCites;
     const oldName = (matchedSp?.vietnamese_name || matchedRef?.vietnamese_name || '').trim();
     // NEVER copy scientific_name into vietnamese_name when Vietnamese name is missing!
     const incomingVnName = (item.vietnamese_name || '').trim();
@@ -493,9 +533,32 @@ export async function computeLegalProposalDiff(
     const vnNameActuallyChanged =
       Boolean(oldName) && Boolean(incomingVnName) && incomingVnName.toLowerCase() !== oldName.toLowerCase();
 
+    const hasSplitNote = hasSpeciesPlusTaxonomicSplitNote(item.note);
+    const isBurmesePythonMolurusConflict =
+      domain === 'CITES_APPENDIX' &&
+      norm.primary === 'python molurus' &&
+      (/burmese\s+python/i.test(item.note || '') ||
+        localPrimaryNorm === 'python bivittatus' ||
+        oldName.toLowerCase() === 'trăn đất');
+    const incomingHasCurrentPrimary = Boolean(
+      localPrimaryNorm && localPrimaryNorm !== norm.primary && incomingPrimarySet.has(localPrimaryNorm)
+    );
+
     let changeKind: LegalChangeKind | null = null;
+    let defaultUnchecked = false;
+    let matchTier: VnMatchTier | undefined = matchedViaOldSci ? 'species_old_name' : undefined;
+    let matchBadgeLabel: string | undefined;
+    let entryNote = item.note || '';
+
     if (!inLocalCatalog) {
-      changeKind = 'ADDED';
+      if (isBurmesePythonMolurusConflict) {
+        changeKind = 'TAXONOMIC_SPLIT_WARNING';
+        defaultUnchecked = true;
+        matchBadgeLabel = 'Cần kiểm tra tách loài';
+        entryNote = `⚠️ Cần kiểm tra tách loài: Species+ ghi nhận "${item.scientific_name}" (CITES ${rawNewCites}) có tên tiếng Anh "Burmese Python" dễ nhầm với Trăn đất (Python bivittatus — CITES II). Không tự động áp dụng. ${entryNote}`.trim();
+      } else {
+        changeKind = 'ADDED';
+      }
     } else if (domain === 'VN_APPENDIX') {
       const rOld = getVnRank(oldVn);
       const rNew = getVnRank(newVn);
@@ -504,8 +567,24 @@ export async function computeLegalProposalDiff(
       else if (vnNameActuallyChanged) changeKind = 'RENAMED';
     } else {
       const rOld = getCitesRank(oldCites);
-      const rNew = getCitesRank(newCites);
-      if (rNew > rOld) {
+      const rNew = getCitesRank(rawNewCites);
+      if (isBurmesePythonMolurusConflict) {
+        // Explicit guard: Burmese Python (Trăn đất = Python bivittatus, CITES II) vs Python molurus (CITES I)
+        changeKind = 'TAXONOMIC_SPLIT_WARNING';
+        defaultUnchecked = true;
+        matchTier = 'species_old_name';
+        matchBadgeLabel = 'Cần kiểm tra tách loài';
+        newCites = oldCites; // Do NOT auto-propose upgrading Trăn đất from II -> I
+        entryNote = `⚠️ Cần kiểm tra tách loài: Species+ ghi nhận "${item.scientific_name}" (CITES ${rawNewCites}) xung đột tên tiếng Anh "Burmese Python" với Trăn đất Việt Nam (Python bivittatus — CITES ${oldCites}). Không tự động nâng bậc. ${entryNote}`.trim();
+      } else if (matchedViaOldSci && rNew > rOld && (hasSplitNote || incomingHasCurrentPrimary)) {
+        // NEVER auto-propose a CITES upgrade based on old_scientific_names when Species+ notes a taxonomic split
+        changeKind = 'TAXONOMIC_SPLIT_WARNING';
+        defaultUnchecked = true;
+        matchTier = 'species_old_name';
+        matchBadgeLabel = 'Cần kiểm tra tách loài';
+        newCites = oldCites; // Keep current CITES until officer explicitly reviews
+        entryNote = `⚠️ Cần kiểm tra tách loài: "${item.scientific_name}" (CITES ${rawNewCites}) chỉ khớp qua tên khoa học cũ và có ghi chú tách loài trên Species+ — không tự động đề xuất nâng bậc CITES. ${entryNote}`.trim();
+      } else if (rNew > rOld) {
         changeKind = 'UPGRADED';
       } else if (rNew < rOld) {
         changeKind = rNew === 0 ? 'REMOVED' : 'DOWNGRADED';
@@ -522,9 +601,10 @@ export async function computeLegalProposalDiff(
     counts[changeKind]++;
 
     // Operational impact scan (facilities with active inventory > 0)
+    // Skip inflating urgent facility impact for TAXONOMIC_SPLIT_WARNING informational warnings
     const affectedList: AffectedFacilityImpact[] = [];
     let totalInd = 0;
-    if (matchedSp) {
+    if (matchedSp && changeKind !== 'TAXONOMIC_SPLIT_WARNING') {
       const spInvs = inventories.filter((i) => i.species_id === matchedSp!.id && (i.total || 0) > 0);
       const byFac = new Map<string, number>();
       for (const inv of spInvs) {
@@ -554,6 +634,7 @@ export async function computeLegalProposalDiff(
       ref_id: matchedRef?.id,
       in_local_catalog: inLocalCatalog,
       scientific_name: item.scientific_name.trim(),
+      scientific_name_old: matchedViaOldSci ? item.scientific_name.trim() : undefined,
       normalized_scientific_name: norm.primary,
       vietnamese_name_old: oldName || '—',
       vietnamese_name_new: newName,
@@ -562,7 +643,10 @@ export async function computeLegalProposalDiff(
       cites_old: inLocalCatalog ? oldCites || 'Không' : '—',
       cites_new: newCites,
       change_kind: changeKind,
-      note: item.note || '',
+      match_tier: matchTier,
+      match_badge_label: matchBadgeLabel,
+      default_unchecked: defaultUnchecked || undefined,
+      note: entryNote,
       affected_facilities_count: affectedList.length,
       total_individuals: totalInd,
       affected_facilities: affectedList
@@ -575,6 +659,7 @@ export async function computeLegalProposalDiff(
   if (counts.ADDED) parts.push(`${counts.ADDED} loài mới`);
   if (counts.RENAMED) parts.push(`${counts.RENAMED} đổi tên`);
   if (counts.REMOVED) parts.push(`${counts.REMOVED} đưa ra khỏi phụ lục`);
+  if (counts.TAXONOMIC_SPLIT_WARNING) parts.push(`${counts.TAXONOMIC_SPLIT_WARNING} cần kiểm tra tách loài`);
 
   return {
     entries,
@@ -637,8 +722,19 @@ async function upsertDocAndProposal(
     });
   }
 
-  // Skip generating a new proposal if document was already APPLIED or ACTIVE
-  if (existingDoc?.status === 'APPLIED' || existingDoc?.status === 'ACTIVE') {
+  // Skip generating a new proposal if document was already APPLIED, ACTIVE or DISMISSED
+  if (existingDoc?.status === 'APPLIED' || existingDoc?.status === 'ACTIVE' || existingDoc?.status === 'DISMISSED') {
+    return { proposal: null, isNewProposal: false };
+  }
+  const existingDismissedProp = await db.legal_update_proposals
+    .filter(
+      (p) =>
+        !p.is_deleted &&
+        p.doc_code.trim().toLowerCase() === docPayload.code.trim().toLowerCase() &&
+        (p.status === 'DISMISSED' || p.status === 'APPLIED')
+    )
+    .first();
+  if (existingDismissedProp) {
     return { proposal: null, isNewProposal: false };
   }
 
@@ -1071,6 +1167,7 @@ export async function exportAffectedFacilitiesExcel(
     OLD_SCI_DUPLICATE: 'Trùng tên khoa học cũ với bản ghi đã có',
     PRIORITY_UPDATED: 'Chuẩn hóa cờ Ưu tiên / Tên KH cũ',
     IMPORT_EXCEPTION_NOTE: 'Lưu ý ngoại lệ NK CITES II',
+    TAXONOMIC_SPLIT_WARNING: 'Cần kiểm tra tách loài',
     RENAMED: 'Đổi tên tiếng Việt / Đồng nghĩa'
   };
 
@@ -1596,11 +1693,73 @@ export async function applyLegalProposal(
 export interface LegalBannerAlert {
   id: string;
   docCode: string;
+  proposalId?: string;
+  docId?: string;
   message: string;
-  isUrgent: boolean; // true = READY_TO_APPLY / today >= effective_date (cam/đỏ, tự bật lại kể cả đã ẩn); false = info (xanh/vàng nhạt, có thể ẩn tạm)
+  isUrgent: boolean; // true = READY_TO_APPLY / today >= effective_date VÀ affectedFacilitiesCount > 0; false = info (nhẹ, có thể bỏ qua/đánh dấu đã xem)
   level: 'info' | 'urgent';
   daysLeft?: number;
   affectedFacilitiesCount?: number;
+}
+
+/**
+ * Đánh dấu đã xem / bỏ qua một gói đề xuất pháp lý (VD: gói CITES-SPECIESPLUS-* có 0 cơ sở ảnh hưởng).
+ * Cập nhật status = 'DISMISSED', tăng version và đặt sync_status = 'pending' trên cả `legal_update_proposals`
+ * lẫn `legal_documents` để tự động đồng bộ qua Google Drive sang mọi thiết bị khác.
+ */
+export async function dismissLegalProposalAndDoc(params: {
+  proposalId?: string;
+  docId?: string;
+  docCode: string;
+}): Promise<void> {
+  const now = new Date().toISOString();
+  const codeLower = String(params.docCode || '').trim().toLowerCase();
+
+  const [props, docs] = await Promise.all([
+    db.legal_update_proposals
+      .filter(
+        (p) =>
+          !p.is_deleted &&
+          (p.id === params.proposalId || (codeLower !== '' && p.doc_code.trim().toLowerCase() === codeLower))
+      )
+      .toArray(),
+    db.legal_documents
+      .filter(
+        (d) =>
+          !d.is_deleted &&
+          (d.id === params.docId || (codeLower !== '' && d.code.trim().toLowerCase() === codeLower))
+      )
+      .toArray()
+  ]);
+
+  await db.transaction('rw', [db.legal_update_proposals, db.legal_documents], async () => {
+    for (const p of props) {
+      if (p.status === 'APPLIED') continue;
+      await db.legal_update_proposals.update(p.id, {
+        status: 'DISMISSED',
+        updated_at: now,
+        version: (p.version || 1) + 1,
+        sync_status: 'pending'
+      });
+    }
+    for (const d of docs) {
+      if (d.status === 'ACTIVE' || d.status === 'APPLIED') continue;
+      await db.legal_documents.update(d.id, {
+        status: 'DISMISSED',
+        updated_at: now,
+        version: (d.version || 1) + 1,
+        sync_status: 'pending'
+      });
+    }
+  });
+
+  await logAudit(
+    'DISMISS_LEGAL_PROPOSAL',
+    'legal_documents',
+    params.docId || params.proposalId || params.docCode,
+    `Đánh dấu đã xem / bỏ qua gói pháp lý "${params.docCode}"`
+  );
+  emitLegalAlertsChanged();
 }
 
 /**
@@ -1669,13 +1828,18 @@ export async function reconcileLegalStatesInDb(): Promise<void> {
     try {
       if (sp.doc_code === '66/2026/TT-BNNMT') {
         await loadTT66OfficialAppendixProposal();
-      } else if (sp.doc_code === 'CITES-CoP20-2027') {
+      } else if (
+        sp.doc_code === 'CITES-CoP20-2027' ||
+        sp.doc_code.toUpperCase().startsWith('CITES-SPECIESPLUS-')
+      ) {
         const res = await fetch(resolvePublicUrl('/data/legal_registry.json'), { cache: 'no-store' });
         if (res.ok) {
           const reg = await res.json();
-          const copDoc = (reg?.documents || []).find((d: any) => d?.code === 'CITES-CoP20-2027');
-          if (copDoc) {
-            await upsertDocAndProposal(copDoc);
+          const matchDoc = (reg?.documents || []).find(
+            (d: any) => String(d?.code || '').trim().toLowerCase() === sp.doc_code.trim().toLowerCase()
+          );
+          if (matchDoc) {
+            await upsertDocAndProposal(matchDoc);
           }
         }
       }
@@ -1693,7 +1857,7 @@ export async function reconcileLegalStatesInDb(): Promise<void> {
     ]);
     const doneOrActiveCodes = new Set(
       latestDocs
-        .filter((d) => d.status === 'ACTIVE' || d.status === 'APPLIED')
+        .filter((d) => d.status === 'ACTIVE' || d.status === 'APPLIED' || d.status === 'DISMISSED')
         .map((d) => d.code.trim().toLowerCase())
     );
     const existingPropCodes = new Set(
@@ -1801,17 +1965,25 @@ export async function getLegalBannerAlerts(): Promise<LegalBannerAlert[]> {
 
   for (const { prop: p, liveAffectedCount } of effectivePendingProposals) {
     seenCodes.add(p.doc_code.toLowerCase());
+    const matchedDoc = docByCode.get(p.doc_code.trim().toLowerCase());
+    if (matchedDoc?.status === 'DISMISSED') continue;
     const effMs = Date.parse(p.effective_date);
     const daysLeft = Number.isFinite(effMs) ? Math.ceil((effMs - todayMs) / 86400_000) : 0;
     const isDue = p.effective_date <= todayISO;
+    // Chỉ hiện thanh đỏ khẩn cấp khi đã đến ngày hiệu lực VÀ có ít nhất 1 cơ sở nuôi bị ảnh hưởng
+    const isUrgent = isDue && liveAffectedCount > 0;
     alerts.push({
       id: `prop-${p.id}`,
       docCode: p.doc_code,
-      message: isDue
+      proposalId: p.id,
+      docId: matchedDoc?.id,
+      message: isUrgent
         ? `Văn bản ${p.doc_code} ĐÃ ĐẾN NGÀY HIỆU LỰC (${formatDateVN(p.effective_date)}) · Ảnh hưởng ${liveAffectedCount} cơ sở — Bấm để duyệt áp dụng ngay`
-        : `Văn bản mới ban hành: ${p.doc_code} (còn ${daysLeft} ngày đến hiệu lực ${formatDateVN(p.effective_date)}) · Ảnh hưởng ${liveAffectedCount} cơ sở — Xem tác động ngay`,
-      isUrgent: isDue,
-      level: isDue ? 'urgent' : 'info',
+        : isDue
+          ? `Gói cập nhật ${p.doc_code} (hiệu lực ${formatDateVN(p.effective_date)}) · Không ảnh hưởng cơ sở nuôi nào (0 cơ sở) — Có thể đánh dấu đã xem / bỏ qua`
+          : `Văn bản mới ban hành: ${p.doc_code} (còn ${daysLeft} ngày đến hiệu lực ${formatDateVN(p.effective_date)}) · Ảnh hưởng ${liveAffectedCount} cơ sở — Xem tác động ngay`,
+      isUrgent,
+      level: isUrgent ? 'urgent' : 'info',
       daysLeft,
       affectedFacilitiesCount: liveAffectedCount
     });
@@ -1825,14 +1997,19 @@ export async function getLegalBannerAlerts(): Promise<LegalBannerAlert[]> {
     const isDue = d.status === 'READY_TO_APPLY' || (Boolean(d.effective_date) && d.effective_date <= todayISO);
     const matchedProp = propByCode.get(d.code.toLowerCase());
     const affCount = matchedProp?.liveAffectedCount || 0;
+    const isUrgent = isDue && affCount > 0;
     alerts.push({
       id: `doc-${d.id}`,
       docCode: d.code,
-      message: isDue
+      proposalId: matchedProp?.prop.id,
+      docId: d.id,
+      message: isUrgent
         ? `Văn bản ${d.code} ĐÃ ĐẾN NGÀY HIỆU LỰC (${formatDateVN(d.effective_date)}) · Ảnh hưởng ${affCount} cơ sở — Bấm để rà soát & áp dụng`
-        : `Văn bản mới ban hành: ${d.code} (còn ${daysLeft} ngày đến hiệu lực ${formatDateVN(d.effective_date)}) · Ảnh hưởng ${affCount} cơ sở — Xem tác động ngay`,
-      isUrgent: isDue,
-      level: isDue ? 'urgent' : 'info',
+        : isDue
+          ? `Gói cập nhật ${d.code} (hiệu lực ${formatDateVN(d.effective_date)}) · Không ảnh hưởng cơ sở nuôi nào (0 cơ sở) — Có thể đánh dấu đã xem / bỏ qua`
+          : `Văn bản mới ban hành: ${d.code} (còn ${daysLeft} ngày đến hiệu lực ${formatDateVN(d.effective_date)}) · Ảnh hưởng ${affCount} cơ sở — Xem tác động ngay`,
+      isUrgent,
+      level: isUrgent ? 'urgent' : 'info',
       daysLeft,
       affectedFacilitiesCount: affCount
     });

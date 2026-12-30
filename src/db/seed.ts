@@ -671,6 +671,112 @@ async function runSeedDefaultReferenceData(): Promise<{
     }
   }
 
+  // Idempotent normalization: Trăn đất -> Python bivittatus (old_scientific_names: ["Python molurus"]), VN: IIB, CITES: II
+  // per Thông tư 85/2025/TT-BNNMT ("Python bivittatus (trước đây là Python molurus)")
+  {
+    const normLow = (s?: string) => String(s || '').normalize('NFC').trim().replace(/\s+/g, ' ').toLowerCase();
+    const tranRefs = await db.classification_refs
+      .filter((r) => {
+        if (r.is_deleted) return false;
+        const vn = normLow(r.vietnamese_name);
+        const sci = normLow(r.scientific_name);
+        return vn === 'trăn đất' || sci === 'python bivittatus' || (sci === 'python molurus' && (!vn || vn === 'trăn đất'));
+      })
+      .toArray();
+    if (tranRefs.length > 0) {
+      const canonical =
+        tranRefs.find((r) => normLow(r.scientific_name) === 'python bivittatus') || tranRefs[0];
+      const mergedOld: string[] = [];
+      const seenOld = new Set<string>();
+      const pushOld = (v?: string) => {
+        const clean = String(v || '').trim();
+        const low = normLow(clean);
+        if (!low || low === 'python bivittatus' || seenOld.has(low)) return;
+        seenOld.add(low);
+        mergedOld.push(clean);
+      };
+      for (const r of tranRefs) {
+        for (const o of r.old_scientific_names || []) pushOld(o);
+      }
+      pushOld('Python molurus');
+      const curOld = (canonical.old_scientific_names || []).map((x) => normLow(x));
+      const oldChanged =
+        curOld.length !== mergedOld.length ||
+        mergedOld.some((m, idx) => normLow(m) !== curOld[idx]);
+      const needsFix =
+        canonical.vietnamese_name !== 'Trăn đất' ||
+        canonical.scientific_name !== 'Python bivittatus' ||
+        oldChanged ||
+        canonical.vn_group !== 'IIB' ||
+        Boolean(canonical.vn_priority) !== false ||
+        canonical.cites_appendix !== 'II';
+      if (needsFix) {
+        await db.classification_refs.update(canonical.id, {
+          vietnamese_name: 'Trăn đất',
+          scientific_name: 'Python bivittatus',
+          old_scientific_names: mergedOld,
+          vn_group: 'IIB',
+          vn_priority: false,
+          cites_appendix: 'II',
+          updated_at: now,
+          version: (canonical.version || 1) + 1,
+          sync_status: 'pending'
+        });
+      }
+      for (const dup of tranRefs) {
+        if (dup.id === canonical.id) continue;
+        await db.classification_refs.update(dup.id, {
+          is_deleted: true,
+          updated_at: now,
+          version: (dup.version || 1) + 1,
+          sync_status: 'pending'
+        });
+      }
+    }
+
+    const tranSpecies = await db.species
+      .filter((s) => {
+        if (s.is_deleted) return false;
+        const vn = normLow(s.vietnamese_name);
+        const sci = normLow(s.scientific_name);
+        return vn === 'trăn đất' || sci === 'python bivittatus' || (sci === 'python molurus' && (!vn || vn === 'trăn đất'));
+      })
+      .toArray();
+    for (const sp of tranSpecies) {
+      const mergedOld: string[] = [];
+      const seenOld = new Set<string>();
+      const pushOld = (v?: string) => {
+        const clean = String(v || '').trim();
+        const low = normLow(clean);
+        if (!low || low === 'python bivittatus' || seenOld.has(low)) return;
+        seenOld.add(low);
+        mergedOld.push(clean);
+      };
+      for (const o of sp.old_scientific_names || []) pushOld(o);
+      pushOld('Python molurus');
+      const curOld = (sp.old_scientific_names || []).map((x) => normLow(x));
+      const oldChanged =
+        curOld.length !== mergedOld.length ||
+        mergedOld.some((m, idx) => normLow(m) !== curOld[idx]);
+      const needsFix =
+        sp.scientific_name !== 'Python bivittatus' ||
+        oldChanged ||
+        sp.vn_classification !== 'IIB' ||
+        sp.cites_appendix !== 'II';
+      if (needsFix) {
+        await db.species.update(sp.id, {
+          scientific_name: 'Python bivittatus',
+          old_scientific_names: mergedOld,
+          vn_classification: 'IIB',
+          cites_appendix: 'II',
+          updated_at: now,
+          version: (sp.version || 1) + 1,
+          sync_status: 'pending'
+        });
+      }
+    }
+  }
+
   // 4. Seed breeding_purposes if empty & sync names-only into field_registry (breeding_purpose)
   const purposeCount = await db.breeding_purposes.count();
   if (purposeCount === 0) {

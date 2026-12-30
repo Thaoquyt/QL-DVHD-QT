@@ -153,6 +153,114 @@ export const SyncBackupModule: React.FC<Props> = ({
   const [syncProgress, setSyncProgress] = useState('');
   const [migratingBase64, setMigratingBase64] = useState(false);
   const [fieldChoices, setFieldChoices] = useState<Record<string, 'local' | 'drive'>>({});
+  const [expandedConflictFields, setExpandedConflictFields] = useState<Record<string, boolean>>({});
+
+  const parseStructuredVal = (v: unknown): { kind: 'array'; data: any[] } | { kind: 'object'; data: Record<string, any> } | null => {
+    if (Array.isArray(v)) return { kind: 'array', data: v };
+    if (v && typeof v === 'object') return { kind: 'object', data: v as Record<string, any> };
+    if (typeof v === 'string') {
+      const t = v.trim();
+      if ((t.startsWith('[') && t.endsWith(']')) || (t.startsWith('{') && t.endsWith('}'))) {
+        try {
+          const parsed = JSON.parse(t);
+          if (Array.isArray(parsed)) return { kind: 'array', data: parsed };
+          if (parsed && typeof parsed === 'object') return { kind: 'object', data: parsed };
+        } catch {
+          return null;
+        }
+      }
+    }
+    return null;
+  };
+
+  const describeComplexConflictField = (localVal: unknown, cloudVal: unknown) => {
+    const lStruct = parseStructuredVal(localVal);
+    const cStruct = parseStructuredVal(cloudVal);
+    if (!lStruct && !cStruct) return null;
+
+    if (lStruct?.kind === 'array' || cStruct?.kind === 'array') {
+      const lArr = lStruct?.kind === 'array' ? lStruct.data : [];
+      const cArr = cStruct?.kind === 'array' ? cStruct.data : [];
+      const keyOf = (item: any, idx: number) => {
+        if (item && typeof item === 'object') {
+          return String(
+            item.scientific_name ||
+              item.id ||
+              item.vietnamese_name_new ||
+              item.vietnamese_name_old ||
+              item.vietnamese_name ||
+              item.code ||
+              idx
+          )
+            .trim()
+            .toLowerCase();
+        }
+        return `${idx}:${String(item)}`;
+      };
+      const labelOf = (item: any, fallbackKey: string) => {
+        if (item && typeof item === 'object') {
+          const vn = item.vietnamese_name_new || item.vietnamese_name_old || item.vietnamese_name || item.label || item.name || '';
+          const sci = item.scientific_name || '';
+          if (vn && sci) return `${vn} (${sci})`;
+          return String(vn || sci || item.code || item.id || fallbackKey);
+        }
+        return String(item ?? fallbackKey);
+      };
+
+      const lMap = new Map(lArr.map((it, idx) => [keyOf(it, idx), it]));
+      const cMap = new Map(cArr.map((it, idx) => [keyOf(it, idx), it]));
+      const diffRows: Array<{ label: string; detail: string }> = [];
+
+      for (const k of new Set([...lMap.keys(), ...cMap.keys()])) {
+        const li = lMap.get(k);
+        const ci = cMap.get(k);
+        if (li === undefined && ci !== undefined) {
+          diffRows.push({ label: labelOf(ci, k), detail: 'Chỉ có trên Drive' });
+        } else if (ci === undefined && li !== undefined) {
+          diffRows.push({ label: labelOf(li, k), detail: 'Chỉ có trên máy này' });
+        } else if (li && ci && typeof li === 'object' && typeof ci === 'object') {
+          const keys = [...new Set([...Object.keys(li), ...Object.keys(ci)])];
+          const changed = keys.filter((fk) => JSON.stringify(li[fk]) !== JSON.stringify(ci[fk]));
+          if (changed.length > 0) {
+            const parts = changed.slice(0, 4).map((fk) => {
+              const lv = typeof li[fk] === 'object' ? JSON.stringify(li[fk]) : String(li[fk] ?? '—');
+              const cv = typeof ci[fk] === 'object' ? JSON.stringify(ci[fk]) : String(ci[fk] ?? '—');
+              return `${fk}: "${lv.slice(0, 40)}" ↔ "${cv.slice(0, 40)}"`;
+            });
+            diffRows.push({
+              label: labelOf(li || ci, k),
+              detail: parts.join(' · ') + (changed.length > 4 ? ` (+${changed.length - 4} trường)` : '')
+            });
+          }
+        } else if (JSON.stringify(li) !== JSON.stringify(ci)) {
+          diffRows.push({ label: labelOf(li ?? ci, k), detail: `"${String(li)}" ↔ "${String(ci)}"` });
+        }
+      }
+
+      return {
+        localSummary: `Danh sách ${lArr.length} mục · khác ${diffRows.length} mục`,
+        cloudSummary: `Danh sách ${cArr.length} mục · khác ${diffRows.length} mục`,
+        diffRows
+      };
+    }
+
+    const lObj = lStruct?.kind === 'object' ? lStruct.data : {};
+    const cObj = cStruct?.kind === 'object' ? cStruct.data : {};
+    const allKeys = [...new Set([...Object.keys(lObj), ...Object.keys(cObj)])];
+    const diffRows: Array<{ label: string; detail: string }> = [];
+    for (const k of allKeys) {
+      if (JSON.stringify(lObj[k]) !== JSON.stringify(cObj[k])) {
+        const lv = typeof lObj[k] === 'object' ? JSON.stringify(lObj[k]) : String(lObj[k] ?? '—');
+        const cv = typeof cObj[k] === 'object' ? JSON.stringify(cObj[k]) : String(cObj[k] ?? '—');
+        diffRows.push({ label: k, detail: `"${lv.slice(0, 60)}" ↔ "${cv.slice(0, 60)}"` });
+      }
+    }
+    return {
+      localSummary: `Đối tượng ${Object.keys(lObj).length} trường · khác ${diffRows.length} trường`,
+      cloudSummary: `Đối tượng ${Object.keys(cObj).length} trường · khác ${diffRows.length} trường`,
+      diffRows
+    };
+  };
   const [attachmentInfo, setAttachmentInfo] = useState<string>('');
   const [brandNameInput, setBrandNameInput] = useState<string>('');
   const [brandInitialized, setBrandInitialized] = useState(false);
@@ -945,43 +1053,88 @@ export const SyncBackupModule: React.FC<Props> = ({
               </div>
             </div>
 
-            {activeConflict.diffFields.map((field) => (
+            {activeConflict.diffFields.map((field) => {
+              const complexInfo = describeComplexConflictField(
+                activeConflict.local[field],
+                activeConflict.cloud[field]
+              );
+              const isExpanded = Boolean(expandedConflictFields[field]);
+              return (
               <div
                 key={field}
-                className="grid md:grid-cols-[190px_1fr_1fr] border-b border-forest-100 bg-amber-50/50 border-l-4 border-l-amber-400 text-sm"
+                className="border-b border-forest-100 bg-amber-50/50 border-l-4 border-l-amber-400 text-sm"
               >
-                <div className="p-3 font-semibold text-amber-900 flex items-center gap-1.5">
-                  <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
-                  {field}
+                <div className="grid md:grid-cols-[190px_1fr_1fr]">
+                  <div className="p-3 font-semibold text-amber-900 flex flex-col gap-1">
+                    <span className="flex items-center gap-1.5">
+                      <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+                      <span className="break-all">{field}</span>
+                    </span>
+                    {complexInfo && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setExpandedConflictFields((prev) => ({ ...prev, [field]: !prev[field] }))
+                        }
+                        className="self-start text-[11px] font-medium text-forest-700 hover:text-forest-900 underline"
+                      >
+                        {isExpanded ? 'Ẩn chi tiết' : `Xem chi tiết (${complexInfo.diffRows.length} dòng lệch)`}
+                      </button>
+                    )}
+                  </div>
+                  <label className="p-3 md:border-l border-forest-200 flex items-start gap-2 cursor-pointer hover:bg-forest-50">
+                    <input
+                      type="radio"
+                      name={`cf-${field}`}
+                      checked={fieldChoices[field] === 'local'}
+                      onChange={() => setFieldChoices({ ...fieldChoices, [field]: 'local' })}
+                      className="mt-1 accent-[#2f7a47] w-4 h-4 shrink-0"
+                    />
+                    <div className="min-w-0">
+                      <span className="md:hidden block text-xs text-slate-500">Bản trên máy</span>
+                      <span className="font-medium break-words">
+                        {complexInfo ? complexInfo.localSummary : String(activeConflict.local[field] ?? '—')}
+                      </span>
+                    </div>
+                  </label>
+                  <label className="p-3 md:border-l border-forest-200 flex items-start gap-2 cursor-pointer hover:bg-forest-50">
+                    <input
+                      type="radio"
+                      name={`cf-${field}`}
+                      checked={fieldChoices[field] === 'drive'}
+                      onChange={() => setFieldChoices({ ...fieldChoices, [field]: 'drive' })}
+                      className="mt-1 accent-[#2f7a47] w-4 h-4 shrink-0"
+                    />
+                    <div className="min-w-0">
+                      <span className="md:hidden block text-xs text-slate-500">Bản trên Drive</span>
+                      <span className="font-medium break-words">
+                        {complexInfo ? complexInfo.cloudSummary : String(activeConflict.cloud[field] ?? '—')}
+                      </span>
+                    </div>
+                  </label>
                 </div>
-                <label className="p-3 md:border-l border-forest-200 flex items-start gap-2 cursor-pointer hover:bg-forest-50">
-                  <input
-                    type="radio"
-                    name={`cf-${field}`}
-                    checked={fieldChoices[field] === 'local'}
-                    onChange={() => setFieldChoices({ ...fieldChoices, [field]: 'local' })}
-                    className="mt-1 accent-[#2f7a47] w-4 h-4"
-                  />
-                  <div>
-                    <span className="md:hidden block text-xs text-slate-500">Bản trên máy</span>
-                    <span className="font-medium">{String(activeConflict.local[field] ?? '—')}</span>
+                {complexInfo && isExpanded && (
+                  <div className="px-4 py-2.5 bg-white/90 border-t border-amber-200 text-xs space-y-1.5 max-h-60 overflow-y-auto scroll-thin">
+                    {complexInfo.diffRows.length === 0 ? (
+                      <div className="text-slate-500 italic">Không có phần tử khác biệt về nội dung.</div>
+                    ) : (
+                      complexInfo.diffRows.slice(0, 50).map((row, idx) => (
+                        <div key={idx} className="flex flex-wrap gap-x-2 gap-y-0.5 py-1 border-b border-slate-100 last:border-b-0">
+                          <span className="font-semibold text-forest-900">{idx + 1}. {row.label}:</span>
+                          <span className="text-slate-700 break-words">{row.detail}</span>
+                        </div>
+                      ))
+                    )}
+                    {complexInfo.diffRows.length > 50 && (
+                      <div className="text-[11px] text-slate-500 italic">
+                        ...và {complexInfo.diffRows.length - 50} mục khác biệt nữa.
+                      </div>
+                    )}
                   </div>
-                </label>
-                <label className="p-3 md:border-l border-forest-200 flex items-start gap-2 cursor-pointer hover:bg-forest-50">
-                  <input
-                    type="radio"
-                    name={`cf-${field}`}
-                    checked={fieldChoices[field] === 'drive'}
-                    onChange={() => setFieldChoices({ ...fieldChoices, [field]: 'drive' })}
-                    className="mt-1 accent-[#2f7a47] w-4 h-4"
-                  />
-                  <div>
-                    <span className="md:hidden block text-xs text-slate-500">Bản trên Drive</span>
-                    <span className="font-medium">{String(activeConflict.cloud[field] ?? '—')}</span>
-                  </div>
-                </label>
+                )}
               </div>
-            ))}
+              );
+            })}
 
             <div className="p-3.5 bg-forest-50 border-t border-forest-200 flex flex-col md:flex-row md:items-center justify-between gap-3">
               <div className="text-xs text-slate-600">

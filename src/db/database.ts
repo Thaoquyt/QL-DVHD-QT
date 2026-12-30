@@ -414,7 +414,7 @@ export interface LegalUpdateBatchRecord extends BaseEntity {
 
 export type LegalDomain = 'VN_APPENDIX' | 'CITES_APPENDIX';
 export type LegalRelationType = 'BASE' | 'REPLACES' | 'AMENDS';
-export type LegalDocumentStatus = 'ACTIVE' | 'PENDING_EFFECTIVE' | 'READY_TO_APPLY' | 'APPLIED' | 'SUPERSEDED';
+export type LegalDocumentStatus = 'ACTIVE' | 'PENDING_EFFECTIVE' | 'READY_TO_APPLY' | 'APPLIED' | 'SUPERSEDED' | 'DISMISSED';
 
 export interface LegalDocumentRecord extends BaseEntity {
   code: string; // e.g. '85/2025/TT-BNNMT', '66/2026/TT-BNNMT', 'CITES-CoP20'
