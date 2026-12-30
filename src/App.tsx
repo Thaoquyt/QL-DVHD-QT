@@ -63,6 +63,15 @@ import {
   shouldRunScheduledLegalCheck
 } from './engines/legalUpdateEngine';
 import { ensureCitesIndexCached } from './engines/citesIndexEngine';
+import {
+  AUDIT_LOG_AUTO_EXPORTED_EVENT,
+  checkAndRotateAuditLogs
+} from './engines/auditLogRotation';
+import {
+  DEFAULT_APP_NAME,
+  DEFAULT_APP_SUBTITLE,
+  readCachedBrandingFromLocalStorage
+} from './utils/uiConfigSync';
 import { MODULES, type ModuleId } from './types/navigation';
 import { DashboardModule } from './modules/DashboardModule';
 import { FacilitiesModule } from './modules/FacilitiesModule';
@@ -247,13 +256,14 @@ export const App: React.FC = () => {
       .sort((a, b) => b.effective_date.localeCompare(a.effective_date))[0];
     const activeCircular =
       activeVnDoc?.code || activeBatch?.document_name || firstVnRef?.vn_document_ref || '85/2025/TT-BNNMT';
+    const cachedBrand = readCachedBrandingFromLocalStorage();
     return {
       openWarnings,
       lastSyncedAt: syncMeta?.last_synced_at || '',
       driveFolderId: syncMeta?.drive_folder_id || '',
-      appName: branding?.app_name || 'Quản lý cơ sở nuôi động vật hoang dã',
-      appSubtitle: branding?.app_subtitle || 'Offline-first · Kiểm lâm Việt Nam',
-      logoBase64: branding?.logo_base64 || null,
+      appName: branding?.app_name || cachedBrand?.app_name || DEFAULT_APP_NAME,
+      appSubtitle: branding?.app_subtitle || cachedBrand?.app_subtitle || DEFAULT_APP_SUBTITLE,
+      logoBase64: branding?.logo_base64 ?? cachedBrand?.app_logo_data_url ?? null,
       activeCircular,
       facCount,
       mergePreviewSnap,
@@ -262,6 +272,12 @@ export const App: React.FC = () => {
       winHandle
     };
   }, [winPermTick]);
+
+  // Keep browser tab title synced live with customized app_name
+  useEffect(() => {
+    const title = liveBadges?.appName || readCachedBrandingFromLocalStorage()?.app_name || DEFAULT_APP_NAME;
+    if (title) document.title = title;
+  }, [liveBadges?.appName]);
 
   // Listen for Drive OAuth2 session expiry/reconnection events
   useEffect(() => {
@@ -329,6 +345,26 @@ export const App: React.FC = () => {
   useEffect(() => {
     if (bootstrapping) return;
     void reconcileLegalStatesInDb();
+  }, [bootstrapping]);
+
+  // Listen for auto-exported 100-row Audit Log batches & rotate legacy >100 logs once after startup
+  useEffect(() => {
+    const onAutoExported = (e: Event) => {
+      const detail = (e as CustomEvent<{ count: number; fileName: string }>).detail;
+      if (detail?.count) {
+        showToast(
+          `Đã tự động xuất ${detail.count} nhật ký thao tác ra file Excel (${detail.fileName}) và giữ lại 100 bản ghi gần nhất!`
+        );
+      }
+    };
+    window.addEventListener(AUDIT_LOG_AUTO_EXPORTED_EVENT, onAutoExported);
+    return () => window.removeEventListener(AUDIT_LOG_AUTO_EXPORTED_EVENT, onAutoExported);
+  }, [showToast]);
+
+  useEffect(() => {
+    if (bootstrapping) return;
+    const t = window.setTimeout(() => void checkAndRotateAuditLogs(), 2500);
+    return () => window.clearTimeout(t);
   }, [bootstrapping]);
 
   // Auto-sync triggers: (1) app open online, (2) back online, (3) 8s debounce after edits, (4) every 5 minutes
@@ -423,6 +459,13 @@ export const App: React.FC = () => {
   const handleRollbackTestMerge = async () => {
     const snap = await db.import_snapshots.get('merge_preview_snapshot');
     if (!snap) return;
+    const ok = await confirm({
+      title: 'Xác nhận hoàn tác / phục hồi nguyên trạng',
+      message: 'Phục hồi toàn bộ dữ liệu về nguyên trạng 100% trước khi Thử gộp trường dữ liệu lõi?',
+      tone: 'warning',
+      confirmLabel: 'Xác nhận phục hồi'
+    });
+    if (!ok) return;
     const parsed = JSON.parse(snap.snapshot_json);
     await db.transaction(
       'rw',

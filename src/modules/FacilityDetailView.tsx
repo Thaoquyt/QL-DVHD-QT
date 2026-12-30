@@ -983,12 +983,28 @@ export const FacilityDetailView: React.FC<Props> = ({
             )}
           </div>
 
-          {customFacFields.map((cf) => (
-            <div key={cf.id}>
-              <label className="block text-slate-500 mb-1 font-medium">{cf.label}</label>
-              <input value={form[cf.key] ?? ''} onChange={(e) => updateField(cf.key, e.target.value)} className="w-full h-9 rounded-lg border border-slate-300 px-2.5" />
-            </div>
-          ))}
+          {customFacFields
+            .filter((cf) => {
+              // Chỉ render trường mở rộng THỰC SỰ thuộc thực thể 'facility', loại trừ tuyệt đối các trường cố định & 12 trường của thực thể Loài / Đơn vị quản lý / Phân loại
+              const excludedKeys = new Set([
+                'lat', 'lng', 'coord_google_x', 'coord_google_y', 'coord_vn2000_x', 'coord_vn2000_y',
+                'facility_name', 'facility_code', 'activity_status', 'management_unit', 'province', 'commune', 'village', 'address_full',
+                'owner_name', 'owner_type', 'owner_phone', 'owner_cccd', 'owner_cccd_issue_date', 'owner_cccd_place',
+                'owner_province', 'owner_commune', 'owner_village', 'owner_address_detail', 'owner_tax_code',
+                'business_reg_number', 'business_reg_issue_date', 'note', 'notes',
+                // 12 trường thuộc thực thể Loài / Đơn vị quản lý / Phân loại VN & CITES
+                'cites_appendix', 'cites_note', 'address', 'area', 'leader_name', 'name', 'phone',
+                'legal_basis', 'vn_group', 'vn_priority', 'vietnamese_name', 'scientific_name',
+                'vn_classification', 'cites_classification', 'species_code', 'doc_category', 'doc_number'
+              ]);
+              return cf.entity_type === 'facility' && cf.is_custom === true && !excludedKeys.has(cf.key);
+            })
+            .map((cf) => (
+              <div key={cf.id}>
+                <label className="block text-slate-500 mb-1 font-medium">{cf.label}</label>
+                <input value={form[cf.key] ?? ''} onChange={(e) => updateField(cf.key, e.target.value)} className="w-full h-9 rounded-lg border border-slate-300 px-2.5" />
+              </div>
+            ))}
         </div>
       </div>
 
@@ -1342,8 +1358,22 @@ export const FacilityDetailView: React.FC<Props> = ({
                         owner_village: prev.village || '',
                         owner_address_detail: prev.address_full || ''
                       }));
-                      setDirty(true);
+                    } else {
+                      // Khi bỏ tick "Cùng tên": xóa trắng toàn bộ các ô thông tin trong bảng Chủ sở hữu (không ảnh hưởng Thông tin chung cơ sở nuôi)
+                      setForm((prev) => ({
+                        ...prev,
+                        owner_name: '',
+                        owner_phone: '',
+                        owner_cccd: '',
+                        owner_cccd_issue_date: '',
+                        owner_cccd_place: '',
+                        owner_province: '',
+                        owner_commune: '',
+                        owner_village: '',
+                        owner_address_detail: ''
+                      }));
                     }
+                    setDirty(true);
                   }}
                   className="accent-[#2f7a47] w-3.5 h-3.5"
                 />

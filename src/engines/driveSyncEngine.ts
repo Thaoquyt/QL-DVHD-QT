@@ -12,6 +12,13 @@ import {
   type DeviceType
 } from '../utils/offlineGuard';
 import { formatDateVN } from '../utils/formatters';
+import {
+  buildAppBrandingPayload,
+  DEFAULT_APP_EPOCH,
+  DEFAULT_APP_NAME,
+  DEFAULT_APP_SUBTITLE,
+  isCustomizedBranding
+} from '../utils/uiConfigSync';
 
 export const SYNC_SCHEMA_VERSION = 6;
 
@@ -1003,10 +1010,16 @@ function parseDeviceInfoFromFileName(fileName: string, fileId: string, modifiedT
 
 /**
  * So sánh bản ghi giữa các peer theo thứ tự ưu tiên nghiêm ngặt:
+ * 0) Riêng bản ghi `branding`: bản đã tùy chỉnh (`is_customized: true`) LUÔN thắng bản mặc định.
  * 1) So `version` trước (version cao hơn LUÔN thắng, bất kể đồng hồ lệch).
  * 2) Chỉ so `updated_at` khi `version` bằng nhau.
  */
 export function shouldPeerRecordWin(candidate: SyncRecord, current: SyncRecord): boolean {
+  if (candidate?.id === 'branding' || current?.id === 'branding') {
+    const cCustom = isCustomizedBranding(candidate as any);
+    const pCustom = isCustomizedBranding(current as any);
+    if (cCustom !== pCustom) return cCustom;
+  }
   const cVer = Number(candidate?.version || 0);
   const pVer = Number(current?.version || 0);
   if (cVer !== pVer) return cVer > pVer;
@@ -1044,12 +1057,40 @@ export function parseSyncPayload(raw: unknown): {
     if (table.startsWith('__') || !Array.isArray(recs)) continue;
     tables[table] = recs
       .filter((r: any) => r && typeof r === 'object' && typeof r.id === 'string' && r.id.trim() !== '')
-      .map((r: any) => ({
-        ...r,
-        version: Number(r.version) || 1,
-        is_deleted: Boolean(r.is_deleted),
-        updated_at: r.updated_at || new Date(0).toISOString()
-      }));
+      .map((r: any) => {
+        const isDefaultBranding = r.id === 'branding' && !isCustomizedBranding(r);
+        return {
+          ...r,
+          version: isDefaultBranding ? 0 : (Number(r.version) || 1),
+          is_deleted: Boolean(r.is_deleted),
+          updated_at: isDefaultBranding ? DEFAULT_APP_EPOCH : (r.updated_at || new Date(0).toISOString())
+        };
+      });
+  }
+
+  // Tương thích cả payload mới có `app_branding` ở cấp gốc lẫn file cũ chỉ có `app_settings`
+  if (obj.app_branding && typeof obj.app_branding === 'object') {
+    const ab = obj.app_branding;
+    const isCustom = isCustomizedBranding(ab);
+    const brandingRec: SyncRecord = {
+      id: 'branding',
+      key: 'branding',
+      app_name: String(ab.app_name || '').trim() || DEFAULT_APP_NAME,
+      app_subtitle: String(ab.app_subtitle || '').trim() || DEFAULT_APP_SUBTITLE,
+      logo_base64: ab.app_logo_data_url ?? ab.logo_base64 ?? null,
+      is_customized: isCustom,
+      version: isCustom ? Math.max(1, Number(ab.version || 1)) : 0,
+      updated_at: isCustom ? String(ab.updated_at || new Date().toISOString()) : DEFAULT_APP_EPOCH,
+      created_at: isCustom ? String(ab.updated_at || new Date().toISOString()) : DEFAULT_APP_EPOCH,
+      is_deleted: false
+    };
+    tables.app_settings = tables.app_settings || [];
+    const idx = tables.app_settings.findIndex((x) => x.id === 'branding');
+    if (idx < 0) {
+      tables.app_settings.push(brandingRec);
+    } else if (shouldPeerRecordWin(brandingRec, tables.app_settings[idx])) {
+      tables.app_settings[idx] = brandingRec;
+    }
   }
 
   return { schemaVersion, deviceMeta, tables };
@@ -1079,6 +1120,15 @@ export function mergeTableRecords(
     if (l && !c) out.push(l);
     else if (c && !l) out.push(c);
     else if (l && c) {
+      // Quy tắc chống ghi đè ngược cho app_branding: bản đã tùy chỉnh LUÔN thắng bản mặc định
+      if (table === 'app_settings' && id === 'branding') {
+        const lCustom = isCustomizedBranding(l as any);
+        const cCustom = isCustomizedBranding(c as any);
+        if (lCustom !== cCustom) {
+          out.push(lCustom ? l : c);
+          continue;
+        }
+      }
       if (eq(l, c)) out.push(c);
       else if (l.resolved_against === c.version) out.push(l);
       else {
@@ -1299,6 +1349,7 @@ export async function syncDeviceFileWithDrive(
   }
 
   const nowIso = new Date().toISOString();
+  const mergedBranding = (merged.app_settings || []).find((x) => x.id === 'branding');
   const uploadBody = {
     __schema_version: SYNC_SCHEMA_VERSION,
     __device_meta: {
@@ -1308,6 +1359,7 @@ export async function syncDeviceFileWithDrive(
       device_type: deviceType,
       synced_at: nowIso
     },
+    app_branding: buildAppBrandingPayload(mergedBranding as any),
     ...stripLargeBase64ForSync(merged)
   };
 

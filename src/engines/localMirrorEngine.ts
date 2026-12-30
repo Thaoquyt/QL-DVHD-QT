@@ -7,6 +7,7 @@ import {
 } from '../db/database';
 import { deduplicateFieldRegistry, upsertFieldRegistryByKey } from '../db/seed';
 import {
+  applyIncomingBrandingRecord,
   ensureFacilitiesColTemplatesInDb,
   hydrateFacilitiesColTemplatesFromDb
 } from '../utils/uiConfigSync';
@@ -1318,6 +1319,14 @@ export async function runFullSyncCycle(params: {
           await upsertFieldRegistryByKey(
             syncRes.merged[t].map((r) => ({ ...r, sync_status: 'synced' })) as any
           );
+        } else if (t === 'app_settings') {
+          for (const rec of syncRes.merged[t]) {
+            if (rec.id === 'branding') {
+              await applyIncomingBrandingRecord(rec as any, 'synced');
+            } else {
+              await db.app_settings.put({ ...(rec as any), sync_status: 'synced' });
+            }
+          }
         } else {
           await (db as any)[t].bulkPut(syncRes.merged[t].map((r) => ({ ...r, sync_status: 'synced' })));
         }

@@ -36,6 +36,8 @@ import {
 } from '../utils/formatters';
 import { SmartAutocomplete } from '../components/AutocompleteInput';
 import { ConfirmActionModal, type ConfirmActionState } from '../components/ConfirmActionModal';
+import { useConfirm } from '../components/ConfirmProvider';
+import { findDuplicateFacilities, type DuplicateFacilityHit } from '../engines/excelEngine';
 import { sortFacilitiesABC } from '../utils/facilitySort';
 import { StatusBadge } from '../types/navigation';
 import { isSpeciesPriorityForDoc, usesSeparatePriorityField } from '../engines/legalUpdateEngine';
@@ -275,6 +277,7 @@ export const FacilitiesModule: React.FC<Props> = ({
   registerSaveHandler,
   showToast
 }) => {
+  const confirm = useConfirm();
   const [viewMode, setViewMode] = useState<'table' | 'map'>('table');
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [query, setQuery] = useState('');
@@ -290,6 +293,10 @@ export const FacilitiesModule: React.FC<Props> = ({
 
   // Add Facility Quick Modal + Filter Species Toggle + Confirm Modal
   const [addFacModal, setAddFacModal] = useState<Partial<Facility> | null>(null);
+  const [manualDupPrompt, setManualDupPrompt] = useState<{
+    pendingRec: Facility;
+    hits: DuplicateFacilityHit<Facility>[];
+  } | null>(null);
   const [coordAuditOpen, setCoordAuditOpen] = useState(false);
   const [onlyMatchedSpecies, setOnlyMatchedSpecies] = useState(false);
   const [confirmAction, setConfirmAction] = useState<ConfirmActionState | null>(null);
@@ -413,7 +420,13 @@ export const FacilitiesModule: React.FC<Props> = ({
         regKey: cf.key
       }));
 
-    const customFields = facReg.filter((r) => r.is_custom);
+    const NON_FACILITY_OR_FIXED_KEYS = new Set([
+      'lat', 'lng', 'cites_appendix', 'cites_note', 'address', 'area', 'leader_name', 'name', 'phone',
+      'legal_basis', 'vn_group', 'vn_priority', 'vietnamese_name', 'scientific_name', 'species_code'
+    ]);
+    const customFields = facReg.filter(
+      (r) => r.entity_type === 'facility' && r.is_custom === true && !NON_FACILITY_OR_FIXED_KEYS.has(r.key)
+    );
 
     const docCatField = reg.find((r) => r.entity_type === 'document' && r.key === 'doc_category');
     const cats =
@@ -434,10 +447,8 @@ export const FacilitiesModule: React.FC<Props> = ({
 
   const currentTemplate = templates[tplIdx] || templates[0];
 
-  // Display-only column filter state for "Các cột đang ẩn" search & autocomplete (never mutates saved templates!)
+  // Display-only search filter inside "Các cột đang ẩn" (lọc trực tiếp danh sách cột ẩn phía dưới, không dropdown, không đổi bảng chính hay mẫu cột đã lưu)
   const [hiddenColQuery, setHiddenColQuery] = useState('');
-  const [hiddenColDropdownOpen, setHiddenColDropdownOpen] = useState(false);
-  const [focusedHiddenColKeys, setFocusedHiddenColKeys] = useState<string[]>([]);
 
   const normViText = (s: string) =>
     String(s || '')
@@ -463,7 +474,7 @@ export const FacilitiesModule: React.FC<Props> = ({
     void saveFacilitiesColTemplatesToDb(next);
   };
 
-  // Ordered, clustered active columns (saved template — never mutated by temporary column focus)
+  // Ordered, clustered active columns (saved template — never mutated by hidden-column search)
   const activeCols = useMemo(() => {
     const colMap = new Map(allCols.map((c) => [c.k, c]));
     const ordered = currentTemplate.cols
@@ -473,32 +484,7 @@ export const FacilitiesModule: React.FC<Props> = ({
     return clusterColumnsByTier(ordered);
   }, [allCols, currentTemplate]);
 
-  // Temporary display-only columns when searching/selecting in "Các cột đang ẩn"
-  const isColumnFocusActive = hiddenColQuery.trim().length > 0 || focusedHiddenColKeys.length > 0;
-  const displayedCols = useMemo(() => {
-    if (!isColumnFocusActive) return activeCols;
-    const colMap = new Map(allCols.map((c) => [c.k, c]));
-    const matched: ColumnDef[] = [];
-    const seen = new Set<string>();
-    const addCol = (c?: ColumnDef) => {
-      if (c && !seen.has(c.k)) {
-        seen.add(c.k);
-        matched.push(c);
-      }
-    };
-    // Always keep facility_name as context anchor so rows remain identifiable
-    addCol(colMap.get('facility_name'));
-    if (focusedHiddenColKeys.length > 0) {
-      for (const k of focusedHiddenColKeys) addCol(colMap.get(k));
-    } else {
-      const q = normViText(hiddenColQuery);
-      for (const c of allCols) {
-        const hay = normViText(`${c.l} ${c.g.join(' ')} ${c.k}`);
-        if (hay.includes(q)) addCol(c);
-      }
-    }
-    return matched.length > 0 ? clusterColumnsByTier(matched) : activeCols;
-  }, [isColumnFocusActive, activeCols, allCols, focusedHiddenColKeys, hiddenColQuery]);
+  const displayedCols = activeCols;
 
   // Partition activeCols into contiguous top-level (L1) groups for 1-based group numbering & jump-to-position
   const colGroupMeta = useMemo(() => {
@@ -966,26 +952,25 @@ export const FacilitiesModule: React.FC<Props> = ({
   };
 
   const handleSoftDelete = async (fac: Facility) => {
-    setConfirmAction({
+    const ok = await confirm({
       title: 'Xác nhận xóa mềm cơ sở nuôi',
       message: `Chuyển cơ sở "${fac.facility_name}" vào Thùng rác xóa mềm?`,
       detail: 'Cơ sở sẽ được ẩn khỏi danh sách đang hoạt động và có thể khôi phục trong Tab 8 (Đồng bộ & Sao lưu).',
       confirmLabel: 'Xác nhận xóa',
       cancelLabel: 'Hủy',
-      tone: 'danger',
-      onConfirm: async () => {
-        await db.facilities.update(fac.id, {
-          is_deleted: true,
-          updated_at: new Date().toISOString(),
-          version: (fac.version || 1) + 1,
-          sync_status: 'pending'
-        });
-        await logAudit('SOFT_DELETE', 'facilities', fac.id, `Xóa mềm cơ sở ${fac.facility_name}`);
-        await runDataAudit();
-        if (selectedId === fac.id) setSelectedId(null);
-        showToast(`Đã chuyển "${fac.facility_name}" vào thùng rác`);
-      }
+      tone: 'danger'
     });
+    if (!ok) return;
+    await db.facilities.update(fac.id, {
+      is_deleted: true,
+      updated_at: new Date().toISOString(),
+      version: (fac.version || 1) + 1,
+      sync_status: 'pending'
+    });
+    await logAudit('SOFT_DELETE', 'facilities', fac.id, `Xóa mềm cơ sở ${fac.facility_name}`);
+    await runDataAudit();
+    if (selectedId === fac.id) setSelectedId(null);
+    showToast(`Đã chuyển "${fac.facility_name}" vào thùng rác`);
   };
 
   const toggleColInCurrentTemplate = (colKey: string) => {
@@ -1240,10 +1225,10 @@ export const FacilitiesModule: React.FC<Props> = ({
                 <button
                   type="button"
                   onClick={() => setOnlyMatchedSpecies((prev) => !prev)}
-                  className={`h-9 px-3 rounded-lg border text-xs sm:text-sm font-medium flex items-center gap-1.5 transition ${
+                  className={`h-9 px-3 rounded-lg text-xs sm:text-sm font-medium flex items-center gap-1.5 transition ${
                     onlyMatchedSpecies
-                      ? 'bg-[#EBF2E6] border-[#A3BC95] text-[#35522E] shadow-sm font-semibold'
-                      : 'bg-[#F7FAF5] hover:bg-[#EBF2E6]/70 border-[#D2DFC9] text-[#536E4C]'
+                      ? 'bg-[#FFEDD5] border-2 border-[#35522E] text-[#9A3412] shadow-sm font-semibold'
+                      : 'bg-[#FFF9F2] hover:bg-[#FFEDD5]/70 border border-[#35522E]/45 text-[#9A3412]/80'
                   }`}
                   title="Khi bật: trong từng cơ sở chỉ hiển thị các dòng loài thỏa mãn điều kiện lọc hiện tại (không làm mất dữ liệu gốc)"
                 >
@@ -1473,11 +1458,11 @@ export const FacilitiesModule: React.FC<Props> = ({
               })}
             </div>
 
-            {/* Hidden columns quick-add strip with search & Vietnamese autocomplete focus filter */}
+            {/* Hidden columns quick-add strip with direct inline filtering (no dropdown, display-only) */}
             {(() => {
               const activeKeySet = new Set(activeCols.map((x) => x.k));
               const hiddenCols = allCols.filter((x) => !activeKeySet.has(x.k));
-              if (!hiddenCols.length && !isColumnFocusActive) return null;
+              if (!hiddenCols.length) return null;
               const qNorm = normViText(hiddenColQuery);
               const matchedHiddenCols = qNorm
                 ? hiddenCols.filter((c) => normViText(`${c.l} ${c.g.join(' ')} ${c.k}`).includes(qNorm))
@@ -1486,99 +1471,61 @@ export const FacilitiesModule: React.FC<Props> = ({
                 <div className="pt-2 border-t border-forest-100 space-y-2">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="text-[11px] font-semibold text-slate-600">
-                      Các cột đang ẩn ({hiddenCols.length} cột — tìm nhanh để lọc xem trên bảng hoặc bấm + để thêm vào mẫu):
+                      Các cột đang ẩn ({qNorm ? `${matchedHiddenCols.length}/${hiddenCols.length}` : hiddenCols.length} cột — bấm để thêm lại vào bảng):
                     </div>
-                    {isColumnFocusActive && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setHiddenColQuery('');
-                          setFocusedHiddenColKeys([]);
-                          setHiddenColDropdownOpen(false);
-                        }}
-                        className="h-7 px-2.5 rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 text-[11px] font-semibold inline-flex items-center gap-1"
-                      >
-                        <X className="w-3 h-3" /> Xóa lọc cột / Quay lại mẫu &ldquo;{currentTemplate.name}&rdquo;
-                      </button>
-                    )}
                   </div>
 
-                  {/* Search + Autocomplete for hidden columns (supports Vietnamese with/without diacritics) */}
+                  {/* Direct inline filter input (supports Vietnamese with/without diacritics, no dropdown) */}
                   <div className="relative max-w-md">
                     <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                     <input
                       type="text"
                       value={hiddenColQuery}
-                      onFocus={() => setHiddenColDropdownOpen(true)}
-                      onBlur={() => setTimeout(() => setHiddenColDropdownOpen(false), 160)}
-                      onChange={(e) => {
-                        setHiddenColQuery(e.target.value);
-                        setFocusedHiddenColKeys([]);
-                        setHiddenColDropdownOpen(true);
-                      }}
-                      placeholder="Tìm tên cột đang ẩn (có dấu hoặc không dấu, VD: giay phep, cccd, toa do...)"
+                      onChange={(e) => setHiddenColQuery(e.target.value)}
+                      placeholder="Tìm lọc cột đang ẩn (có dấu hoặc không dấu, VD: giay phep, cccd, toa do...)"
                       className="w-full h-8 pl-8 pr-7 rounded-lg border border-forest-300 bg-white text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-forest-400"
                     />
                     {hiddenColQuery && (
                       <button
                         type="button"
-                        onClick={() => {
-                          setHiddenColQuery('');
-                          setFocusedHiddenColKeys([]);
-                        }}
+                        onClick={() => setHiddenColQuery('')}
                         className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700"
-                        title="Xóa từ khóa lọc cột"
+                        title="Xóa từ khóa tìm kiếm"
                       >
                         <X className="w-3.5 h-3.5" />
                       </button>
                     )}
-                    {hiddenColDropdownOpen && matchedHiddenCols.length > 0 && (
-                      <div className="absolute z-30 left-0 right-0 mt-1 max-h-52 overflow-y-auto scroll-thin rounded-lg border border-forest-200 bg-white shadow-lg py-1">
-                        {matchedHiddenCols.slice(0, 20).map((c) => (
+                  </div>
+
+                  <div className="flex flex-wrap gap-1.5 max-h-36 overflow-y-auto scroll-thin">
+                    {(() => {
+                      // Đếm số lần xuất hiện cùng (nhóm, nhãn) để phân biệt rõ bằng [key] nếu có 2 cột thực sự khác nhau trùng tên
+                      const labelCounts = new Map<string, number>();
+                      for (const c of matchedHiddenCols) {
+                        const sig = `${c.g.join('›')}|${c.l.trim().toLowerCase()}`;
+                        labelCounts.set(sig, (labelCounts.get(sig) || 0) + 1);
+                      }
+                      return matchedHiddenCols.map((c) => {
+                        const sig = `${c.g.join('›')}|${c.l.trim().toLowerCase()}`;
+                        const isDupLabel = (labelCounts.get(sig) || 0) > 1;
+                        return (
                           <button
                             key={c.k}
                             type="button"
-                            onMouseDown={(e) => {
-                              e.preventDefault();
-                              setHiddenColQuery(c.l);
-                              setFocusedHiddenColKeys([c.k]);
-                              setHiddenColDropdownOpen(false);
-                            }}
-                            className="w-full px-3 py-1.5 text-left hover:bg-forest-50 text-xs flex items-center justify-between gap-2"
+                            onClick={() => toggleColInCurrentTemplate(c.k)}
+                            className="px-2.5 py-1 rounded-full border border-dashed border-forest-300 bg-white hover:bg-forest-50 text-[11px] text-forest-800 inline-flex items-center gap-1"
+                            title={`Mã cột: ${c.k} — Bấm để thêm cột này vào bảng`}
                           >
-                            <span className="truncate">
-                              {c.g.length > 0 && (
-                                <span className="text-slate-400">{c.g.join(' › ')} · </span>
-                              )}
-                              <b className="text-forest-900">{c.l}</b>
-                            </span>
-                            <span className="text-[10px] text-forest-700 shrink-0">Lọc xem nhanh</span>
+                            <Plus className="w-3 h-3 text-forest-600" />
+                            {c.g.length > 0 && <span className="text-slate-400">{c.g.join(' › ')} ·</span>}
+                            <span>{c.l}</span>
+                            {isDupLabel && (
+                              <span className="text-[10px] font-mono text-slate-400">({c.k})</span>
+                            )}
                           </button>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-
-                  {isColumnFocusActive && (
-                    <div className="text-[11px] text-forest-800 bg-[#EBF2E6] border border-[#A3BC95] rounded-lg px-2.5 py-1.5">
-                      Đang tạm lọc hiển thị <b>{displayedCols.length} cột</b> liên quan trên bảng (không thay đổi dữ liệu hay mẫu cột gốc đã lưu).
-                    </div>
-                  )}
-
-                  <div className="flex flex-wrap gap-1.5 max-h-36 overflow-y-auto scroll-thin">
-                    {matchedHiddenCols.map((c) => (
-                      <button
-                        key={c.k}
-                        type="button"
-                        onClick={() => toggleColInCurrentTemplate(c.k)}
-                        className="px-2.5 py-1 rounded-full border border-dashed border-forest-300 bg-white hover:bg-forest-50 text-[11px] text-forest-800 inline-flex items-center gap-1"
-                        title="Bấm để thêm cố định cột này vào mẫu cột đang chọn"
-                      >
-                        <Plus className="w-3 h-3 text-forest-600" />
-                        {c.g.length > 0 && <span className="text-slate-400">{c.g.join(' › ')} ·</span>}
-                        <span>{c.l}</span>
-                      </button>
-                    ))}
+                        );
+                      });
+                    })()}
                     {matchedHiddenCols.length === 0 && qNorm && (
                       <span className="text-[11px] text-slate-400 italic">
                         Không có cột đang ẩn nào khớp từ khóa &ldquo;{hiddenColQuery}&rdquo;.
@@ -1923,6 +1870,11 @@ export const FacilitiesModule: React.FC<Props> = ({
                 violation_status: 'Chưa xử phạt',
                 note: ''
               };
+              const dupHits = findDuplicateFacilities(rec, raw.facilities);
+              if (dupHits.length > 0) {
+                setManualDupPrompt({ pendingRec: rec, hits: dupHits });
+                return;
+              }
               await db.facilities.put(rec);
               await logAudit('CREATE_FACILITY', 'facilities', rec.id, `Thêm mới cơ sở ${rec.facility_name}`);
               await runDataAudit();
@@ -2017,6 +1969,111 @@ export const FacilitiesModule: React.FC<Props> = ({
           </form>
         </div>
       )}
+      {manualDupPrompt && (
+        <div className="fixed inset-0 z-[9500] bg-black/55 p-3 grid place-items-center">
+          <div className="w-full max-w-lg bg-white rounded-xl shadow-2xl border-2 border-amber-400 overflow-hidden">
+            <div className="px-4 py-3 bg-amber-50 border-b border-amber-200 flex items-center justify-between">
+              <h3 className="font-semibold text-amber-950 text-sm">
+                Phát hiện cơ sở trùng thông tin đã có ({manualDupPrompt.hits.length})
+              </h3>
+              <button
+                type="button"
+                onClick={() => setManualDupPrompt(null)}
+                className="text-slate-500 hover:text-slate-700"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div className="p-4 space-y-3 text-xs text-slate-700 max-h-[65vh] overflow-y-auto">
+              <p className="font-medium text-slate-900">
+                Cơ sở mới <b>&ldquo;{manualDupPrompt.pendingRec.facility_name}&rdquo;</b> trùng thông tin với cơ sở đang hoạt động sau:
+              </p>
+              <div className="space-y-2">
+                {manualDupPrompt.hits.slice(0, 5).map((hit) => (
+                  <div key={hit.existing.id} className="p-2.5 rounded-lg border border-amber-200 bg-amber-50/50 space-y-1">
+                    <div className="font-semibold text-forest-900">
+                      {hit.existing.facility_name}
+                      {hit.existing.facility_code ? ` · Mã: ${hit.existing.facility_code}` : ''}
+                    </div>
+                    <div className="text-[11px] text-slate-600">
+                      Chủ cơ sở: <b>{hit.existing.owner_name || '—'}</b> · Địa bàn:{' '}
+                      {[hit.existing.village, hit.existing.commune, hit.existing.province].filter(Boolean).join(', ') || '—'}
+                    </div>
+                    <div className="flex flex-wrap gap-1 pt-0.5">
+                      {hit.reasons.map((r, i) => (
+                        <span key={i} className="px-2 py-0.5 rounded bg-amber-200/80 text-amber-950 text-[10px] font-semibold">
+                          Trùng {r.label}: {r.value}
+                        </span>
+                      ))}
+                    </div>
+                    <div className="pt-1">
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const target = hit.existing;
+                          const inc = manualDupPrompt.pendingRec;
+                          const patch: Partial<Facility> = {
+                            updated_at: new Date().toISOString(),
+                            version: (target.version || 1) + 1,
+                            sync_status: 'pending'
+                          };
+                          if (!target.facility_code && inc.facility_code) {
+                            patch.facility_code = inc.facility_code;
+                            patch.code_status = 'Hiện hành';
+                          }
+                          if (!target.owner_name && inc.owner_name) patch.owner_name = inc.owner_name;
+                          if (!target.owner_phone && inc.owner_phone) patch.owner_phone = inc.owner_phone;
+                          if (!target.province && inc.province) patch.province = inc.province;
+                          if (!target.commune && inc.commune) patch.commune = inc.commune;
+                          if (!target.village && inc.village) patch.village = inc.village;
+                          if (!target.address_full && inc.address_full) patch.address_full = inc.address_full;
+                          if (!target.management_unit && inc.management_unit) patch.management_unit = inc.management_unit;
+                          await db.facilities.update(target.id, patch);
+                          await logAudit('MERGE_FACILITY_MANUAL', 'facilities', target.id, `Gộp thông tin thêm mới vào cơ sở đã có "${target.facility_name}"`);
+                          await runDataAudit();
+                          setManualDupPrompt(null);
+                          setAddFacModal(null);
+                          setSelectedId(target.id);
+                          showToast(`Đã gộp & mở cơ sở đã có "${target.facility_name}"!`);
+                        }}
+                        className="h-8 px-3 rounded-lg bg-forest-600 hover:bg-forest-700 text-white text-xs font-semibold"
+                      >
+                        Gộp vào cơ sở này
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+            <div className="px-4 py-3 bg-slate-50 border-t border-slate-200 flex flex-wrap justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setManualDupPrompt(null)}
+                className="h-9 px-3 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-xs font-medium text-slate-700"
+              >
+                Hủy để sửa lại
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  const rec = manualDupPrompt.pendingRec;
+                  await db.facilities.put(rec);
+                  await logAudit('CREATE_FACILITY', 'facilities', rec.id, `Thêm mới cơ sở ${rec.facility_name} (xác nhận tách riêng)`);
+                  await runDataAudit();
+                  setManualDupPrompt(null);
+                  setAddFacModal(null);
+                  setSelectedId(rec.id);
+                  showToast(`Đã tạo cơ sở mới "${rec.facility_name}"!`);
+                }}
+                className="h-9 px-3.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold"
+              >
+                Vẫn thêm mới thành cơ sở riêng
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       <ConfirmActionModal state={confirmAction} onCancel={() => setConfirmAction(null)} />
     </div>
   );

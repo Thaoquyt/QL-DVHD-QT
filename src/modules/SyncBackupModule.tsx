@@ -77,8 +77,13 @@ import {
 import { formatDateVN, formatDateTimeVN } from '../utils/formatters';
 import { deduplicateFieldRegistry, upsertFieldRegistryByKey } from '../db/seed';
 import {
+  applyIncomingBrandingRecord,
+  buildAppBrandingPayload,
+  DEFAULT_APP_NAME,
+  DEFAULT_APP_SUBTITLE,
   ensureFacilitiesColTemplatesInDb,
-  hydrateFacilitiesColTemplatesFromDb
+  hydrateFacilitiesColTemplatesFromDb,
+  mirrorBrandingToLocalStorage
 } from '../utils/uiConfigSync';
 import { DateInputVN } from '../components/DateInputVN';
 import { ConfirmActionModal, type ConfirmActionState } from '../components/ConfirmActionModal';
@@ -194,35 +199,51 @@ export const SyncBackupModule: React.FC<Props> = ({
 
   const handleSaveBrandName = async (e: React.FormEvent) => {
     e.preventDefault();
-    const cleanName = brandNameInput.trim() || 'Quản lý cơ sở nuôi động vật hoang dã';
+    const cleanName = brandNameInput.trim() || DEFAULT_APP_NAME;
     const cur = await db.app_settings.get('branding');
-    await db.app_settings.put({
-      ...createBaseMeta({ id: 'branding', created_at: cur?.created_at, version: (cur?.version || 0) + 1 }),
+    const nextRec = {
+      ...createBaseMeta({
+        id: 'branding',
+        created_at: cur?.created_at,
+        version: Math.max(2, (cur?.version || 0) + 1),
+        sync_status: 'pending'
+      }),
       key: 'branding',
       app_name: cleanName,
-      app_subtitle: cur?.app_subtitle || 'Kiểm lâm Việt Nam',
-      logo_base64: cur?.logo_base64 ?? null
-    });
-    showToast(`Đã cập nhật tên phần mềm thành "${cleanName}"`);
+      app_subtitle: cur?.app_subtitle || DEFAULT_APP_SUBTITLE,
+      logo_base64: cur?.logo_base64 ?? null,
+      is_customized: true
+    };
+    await db.app_settings.put(nextRec);
+    mirrorBrandingToLocalStorage(nextRec);
+    showToast(`Đã cập nhật tên phần mềm thành "${cleanName}" (sẽ tự đồng bộ sang các thiết bị khác)`);
   };
 
   const handleUploadLogo = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
     try {
-      const blob = await compressImage(file, 160, 0.85);
+      const blob = await compressImage(file, 256, 0.85);
       const reader = new FileReader();
       reader.onload = async () => {
         const b64 = String(reader.result || '');
         const cur = await db.app_settings.get('branding');
-        await db.app_settings.put({
-          ...createBaseMeta({ id: 'branding', created_at: cur?.created_at, version: (cur?.version || 0) + 1 }),
+        const nextRec = {
+          ...createBaseMeta({
+            id: 'branding',
+            created_at: cur?.created_at,
+            version: Math.max(2, (cur?.version || 0) + 1),
+            sync_status: 'pending'
+          }),
           key: 'branding',
-          app_name: cur?.app_name || 'Quản lý cơ sở nuôi động vật hoang dã',
-          app_subtitle: cur?.app_subtitle || 'Kiểm lâm Việt Nam',
-          logo_base64: b64
-        });
-        showToast('Đã nén nhỏ và cập nhật Logo phần mềm vào IndexedDB!');
+          app_name: cur?.app_name || DEFAULT_APP_NAME,
+          app_subtitle: cur?.app_subtitle || DEFAULT_APP_SUBTITLE,
+          logo_base64: b64,
+          is_customized: true
+        };
+        await db.app_settings.put(nextRec);
+        mirrorBrandingToLocalStorage(nextRec);
+        showToast('Đã nén nhẹ Logo (≤256px) và lưu vào IndexedDB (sẽ tự đồng bộ sang mọi thiết bị)!');
       };
       reader.readAsDataURL(blob);
     } catch {
@@ -231,19 +252,35 @@ export const SyncBackupModule: React.FC<Props> = ({
   };
 
   const handleResetLogo = async () => {
-    const cur = await db.app_settings.get('branding');
-    await db.app_settings.put({
-      ...createBaseMeta({ id: 'branding', created_at: cur?.created_at, version: (cur?.version || 0) + 1 }),
-      key: 'branding',
-      app_name: cur?.app_name || 'Quản lý cơ sở nuôi động vật hoang dã',
-      app_subtitle: cur?.app_subtitle || 'Kiểm lâm Việt Nam',
-      logo_base64: null
+    const ok = await confirm({
+      title: 'Khôi phục logo mặc định',
+      message: 'Bạn có chắc muốn gỡ logo tùy chỉnh hiện tại và khôi phục về logo mặc định của phần mềm?',
+      tone: 'warning',
+      confirmLabel: 'Xác nhận khôi phục'
     });
+    if (!ok) return;
+    const cur = await db.app_settings.get('branding');
+    const nextRec = {
+      ...createBaseMeta({
+        id: 'branding',
+        created_at: cur?.created_at,
+        version: Math.max(2, (cur?.version || 0) + 1),
+        sync_status: 'pending'
+      }),
+      key: 'branding',
+      app_name: cur?.app_name || DEFAULT_APP_NAME,
+      app_subtitle: cur?.app_subtitle || DEFAULT_APP_SUBTITLE,
+      logo_base64: null,
+      is_customized: true
+    };
+    await db.app_settings.put(nextRec);
+    mirrorBrandingToLocalStorage(nextRec);
     showToast('Đã khôi phục logo mặc định!');
   };
 
   const exportFullBackupJson = async (filenamePrefix = 'wildlife_backup') => {
     await ensureFacilitiesColTemplatesInDb();
+    const curBranding = await db.app_settings.get('branding');
     const payload: Record<string, any> = {
       __schema_version: 6,
       meta: {
@@ -251,7 +288,8 @@ export const SyncBackupModule: React.FC<Props> = ({
         app_version: typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.0.0',
         exported_at: new Date().toISOString(),
         app: 'Quản lý cơ sở nuôi động vật hoang dã VN'
-      }
+      },
+      app_branding: buildAppBrandingPayload(curBranding)
     };
     const tablesToExport = [...new Set([...SYNC_TABLES, 'field_registry', 'reports', 'report_templates', 'app_settings'])];
     for (const t of tablesToExport) {
@@ -307,10 +345,26 @@ export const SyncBackupModule: React.FC<Props> = ({
       if (Array.isArray(restorePreview.parsed[t]) && (db as any)[t]) {
         if (t === 'field_registry') {
           await upsertFieldRegistryByKey(restorePreview.parsed[t]);
+        } else if (t === 'app_settings') {
+          for (const rec of restorePreview.parsed[t]) {
+            if (rec?.id === 'branding') {
+              await applyIncomingBrandingRecord(rec, 'synced');
+            } else {
+              await db.app_settings.put(rec);
+            }
+          }
         } else {
           await (db as any)[t].bulkPut(restorePreview.parsed[t]);
         }
       }
+    }
+    if (restorePreview.parsed.app_branding && typeof restorePreview.parsed.app_branding === 'object') {
+      await applyIncomingBrandingRecord(restorePreview.parsed.app_branding, 'synced');
+    }
+    const latestBranding = await db.app_settings.get('branding');
+    if (latestBranding?.app_name) {
+      setBrandNameInput(latestBranding.app_name);
+      mirrorBrandingToLocalStorage(latestBranding);
     }
     await deduplicateFieldRegistry();
     await hydrateFacilitiesColTemplatesFromDb();
@@ -717,123 +771,100 @@ export const SyncBackupModule: React.FC<Props> = ({
         </div>
       </div>
 
-      {/* Sample Testing Data & PWA Storage Protection Card */}
-      <div className="grid lg:grid-cols-2 gap-4">
-        <div className="bg-white rounded-xl border-2 border-forest-300 p-4 space-y-3">
-          <div className="flex items-start gap-3">
-            <div className="w-10 h-10 rounded-lg bg-forest-100 text-forest-700 grid place-items-center shrink-0">
-              <Database className="w-5 h-5" />
-            </div>
-            <div>
-              <h2 className="font-semibold text-forest-900">Dữ liệu mẫu kiểm thử hệ thống (PRD Mục XI)</h2>
-              <p className="text-xs text-slate-600 mt-0.5">
-                Nạp bộ dữ liệu chuẩn từ <code>wildlife_management_sample.json</code> gồm 10 cơ sở nuôi, 15 loài, 16 bản ghi tồn kho 5 nhóm, 20 giao dịch biến động và 5 quyết định xử phạt (kèm sẵn các tình huống cảnh báo rà soát).
-              </p>
-            </div>
+      {/* PWA Storage Protection & Data Wipe Card */}
+      <div className="bg-white rounded-xl border border-forest-200 p-4 space-y-3">
+        <div className="flex items-start gap-3">
+          <div className="w-10 h-10 rounded-lg bg-forest-100 text-forest-700 grid place-items-center shrink-0">
+            <HardDrive className="w-5 h-5" />
           </div>
-          <div className="flex flex-wrap gap-2 pt-1">
-            <button
-              onClick={onLoadSample}
-              disabled={loadingSample}
-              className="h-10 px-4 rounded-lg bg-forest-600 hover:bg-forest-700 text-white text-sm font-medium flex items-center gap-2 shadow-sm disabled:opacity-50"
-            >
-              <Database className="w-4 h-4" />
-              {loadingSample ? 'Đang nạp dữ liệu mẫu...' : 'Nạp dữ liệu mẫu kiểm thử'}
-            </button>
-            <button
-              onClick={() => {
-                setWipeBackupDone(false);
-                setWipeModalOpen(true);
-              }}
-              className="h-10 px-3 rounded-lg border border-red-200 text-red-600 hover:bg-red-50 text-xs font-medium"
-            >
-              Xóa toàn bộ dữ liệu (Yêu cầu Backup trước)
-            </button>
-          </div>
-        </div>
-
-        <div className="bg-white rounded-xl border border-forest-200 p-4 space-y-3">
-          <div className="flex items-start gap-3">
-            <div className="w-10 h-10 rounded-lg bg-forest-100 text-forest-700 grid place-items-center shrink-0">
-              <HardDrive className="w-5 h-5" />
-            </div>
-            <div className="flex-1">
-              <h2 className="font-semibold text-forest-900">Cài đặt PWA Offline & Bảo vệ bộ nhớ IndexedDB</h2>
-              <p className="text-xs text-slate-600 mt-0.5">
-                Trạng thái <code>navigator.storage.persist()</code>:{' '}
-                <b className={storageStatus.persisted ? 'text-forest-700' : 'text-amber-700'}>
-                  {storageStatus.persisted
-                    ? 'Đã kích hoạt bảo vệ chống trình duyệt tự xóa'
-                    : 'Đã gửi yêu cầu bảo vệ bộ nhớ cục bộ'}
-                </b>
-              </p>
-              <div className="text-xs text-slate-500 mt-1">
-                Dung lượng IndexedDB đang dùng: <b>{usedMB} MB</b> / {quotaMB} MB
-                {storageStatus.quotaBytes > 0 && (
-                  <span> ({Math.round((storageStatus.usageBytes / storageStatus.quotaBytes) * 100)}%)</span>
-                )}
-              </div>
-              {storageStatus.quotaBytes > 0 && (
-                <div className="w-full h-2 bg-forest-100 rounded-full overflow-hidden mt-1.5">
-                  <div
-                    className={`h-full ${
-                      storageStatus.usageBytes / storageStatus.quotaBytes > 0.7 ? 'bg-red-500' : 'bg-forest-600'
-                    }`}
-                    style={{ width: `${Math.min(100, Math.max(2, Math.round((storageStatus.usageBytes / storageStatus.quotaBytes) * 100)))}%` }}
-                  />
-                </div>
-              )}
-              <div className="flex flex-wrap items-center gap-2 mt-2 text-xs">
-                <label className="text-slate-600">Nhắc sao lưu sau mỗi:</label>
-                <input
-                  type="number"
-                  min={1}
-                  max={90}
-                  value={remindDays}
-                  onChange={(e) => {
-                    const v = Math.max(1, Number(e.target.value) || 7);
-                    setRemindDays(v);
-                    setBackupRemindDays(v);
-                  }}
-                  className="w-16 h-7 rounded border border-slate-300 px-2 text-center font-semibold"
-                />
-                <span className="text-slate-600">ngày · Sao lưu gần nhất: <b>{getLastBackupAt() ? formatDateTimeVN(getLastBackupAt()) : 'Chưa có'}</b></span>
-              </div>
-              {getSBestMeta() && (
-                <div className="mt-2 pt-2 border-t border-forest-100 flex flex-wrap items-center justify-between gap-2 text-xs">
-                  <span className="text-forest-800">
-                    Bản dự phòng tốt nhất (<b>S_best</b>): <b>{getSBestMeta()?.facilitiesCount}</b> cơ sở ({formatDateTimeVN(getSBestMeta()?.savedAt)})
-                  </span>
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      if (!(await confirm({ title: 'Khôi phục S_best', message: 'Khôi phục dữ liệu từ bản dự phòng tự động S_best?', tone: 'warning', confirmLabel: 'Xác nhận khôi phục' }))) return;
-                      const n = await restoreFromSBest();
-                      await runDataAudit();
-                      showToast(`Đã khôi phục ${n} cơ sở từ bản dự phòng S_best!`);
-                    }}
-                    className="text-forest-700 hover:underline font-semibold"
-                  >
-                    Khôi phục S_best
-                  </button>
-                </div>
-              )}
-            </div>
-          </div>
-          <div className="flex flex-wrap items-center gap-2 pt-1">
-            {installPromptEvent ? (
+          <div className="flex-1">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="font-semibold text-forest-900">Cài đặt PWA Offline &amp; Bảo vệ bộ nhớ IndexedDB</h2>
               <button
-                onClick={onInstallPWA}
-                className="h-9 px-3.5 rounded-lg bg-forest-600 text-white text-xs font-medium flex items-center gap-1.5"
+                type="button"
+                onClick={() => {
+                  setWipeBackupDone(false);
+                  setWipeModalOpen(true);
+                }}
+                className="h-9 px-3 rounded-lg border border-red-200 text-red-600 hover:bg-red-50 text-xs font-medium shrink-0"
               >
-                <Smartphone className="w-4 h-4" /> Cài đặt ứng dụng PWA lên thiết bị
+                Xóa toàn bộ dữ liệu (Yêu cầu Backup trước)
               </button>
-            ) : (
-              <span className="text-xs bg-forest-50 border border-forest-200 text-forest-800 px-3 py-1.5 rounded-lg">
-                Hỗ trợ cài đặt PWA qua biểu tượng “Cài đặt ứng dụng” trên thanh địa chỉ Edge / Chrome / Safari
-              </span>
+            </div>
+            <p className="text-xs text-slate-600 mt-0.5">
+              Trạng thái <code>navigator.storage.persist()</code>:{' '}
+              <b className={storageStatus.persisted ? 'text-forest-700' : 'text-amber-700'}>
+                {storageStatus.persisted
+                  ? 'Đã kích hoạt bảo vệ chống trình duyệt tự xóa'
+                  : 'Đã gửi yêu cầu bảo vệ bộ nhớ cục bộ'}
+              </b>
+            </p>
+            <div className="text-xs text-slate-500 mt-1">
+              Dung lượng IndexedDB đang dùng: <b>{usedMB} MB</b> / {quotaMB} MB
+              {storageStatus.quotaBytes > 0 && (
+                <span> ({Math.round((storageStatus.usageBytes / storageStatus.quotaBytes) * 100)}%)</span>
+              )}
+            </div>
+            {storageStatus.quotaBytes > 0 && (
+              <div className="w-full h-2 bg-forest-100 rounded-full overflow-hidden mt-1.5">
+                <div
+                  className={`h-full ${
+                    storageStatus.usageBytes / storageStatus.quotaBytes > 0.7 ? 'bg-red-500' : 'bg-forest-600'
+                  }`}
+                  style={{ width: `${Math.min(100, Math.max(2, Math.round((storageStatus.usageBytes / storageStatus.quotaBytes) * 100)))}%` }}
+                />
+              </div>
+            )}
+            <div className="flex flex-wrap items-center gap-2 mt-2 text-xs">
+              <label className="text-slate-600">Nhắc sao lưu sau mỗi:</label>
+              <input
+                type="number"
+                min={1}
+                max={90}
+                value={remindDays}
+                onChange={(e) => {
+                  const v = Math.max(1, Number(e.target.value) || 7);
+                  setRemindDays(v);
+                  setBackupRemindDays(v);
+                }}
+                className="w-16 h-7 rounded border border-slate-300 px-2 text-center font-semibold"
+              />
+              <span className="text-slate-600">ngày · Sao lưu gần nhất: <b>{getLastBackupAt() ? formatDateTimeVN(getLastBackupAt()) : 'Chưa có'}</b></span>
+            </div>
+            {getSBestMeta() && (
+              <div className="mt-2 pt-2 border-t border-forest-100 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="text-forest-800">
+                  Bản dự phòng tốt nhất (<b>S_best</b>): <b>{getSBestMeta()?.facilitiesCount}</b> cơ sở ({formatDateTimeVN(getSBestMeta()?.savedAt)})
+                </span>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    if (!(await confirm({ title: 'Khôi phục S_best', message: 'Khôi phục dữ liệu từ bản dự phòng tự động S_best?', tone: 'warning', confirmLabel: 'Xác nhận khôi phục' }))) return;
+                    const n = await restoreFromSBest();
+                    await runDataAudit();
+                    showToast(`Đã khôi phục ${n} cơ sở từ bản dự phòng S_best!`);
+                  }}
+                  className="text-forest-700 hover:underline font-semibold"
+                >
+                  Khôi phục S_best
+                </button>
+              </div>
             )}
           </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-2 pt-1">
+          {installPromptEvent ? (
+            <button
+              onClick={onInstallPWA}
+              className="h-9 px-3.5 rounded-lg bg-forest-600 text-white text-xs font-medium flex items-center gap-1.5"
+            >
+              <Smartphone className="w-4 h-4" /> Cài đặt ứng dụng PWA lên thiết bị
+            </button>
+          ) : (
+            <span className="text-xs bg-forest-50 border border-forest-200 text-forest-800 px-3 py-1.5 rounded-lg">
+              Hỗ trợ cài đặt PWA qua biểu tượng “Cài đặt ứng dụng” trên thanh địa chỉ Edge / Chrome / Safari
+            </span>
+          )}
         </div>
       </div>
 
@@ -1582,6 +1613,13 @@ export const SyncBackupModule: React.FC<Props> = ({
                   <div className="flex items-center gap-2 shrink-0">
                     <button
                       onClick={async () => {
+                        const ok = await confirm({
+                          title: 'Xác nhận khôi phục cơ sở nuôi',
+                          message: `Khôi phục cơ sở "${f.facility_name}" từ Thùng rác về danh sách đang hoạt động?`,
+                          tone: 'primary',
+                          confirmLabel: 'Xác nhận khôi phục'
+                        });
+                        if (!ok) return;
                         await db.facilities.update(f.id, {
                           is_deleted: false,
                           updated_at: new Date().toISOString(),
@@ -1633,6 +1671,13 @@ export const SyncBackupModule: React.FC<Props> = ({
                   <div className="flex items-center gap-2 shrink-0">
                     <button
                       onClick={async () => {
+                        const ok = await confirm({
+                          title: 'Xác nhận khôi phục loài',
+                          message: `Khôi phục loài "${s.vietnamese_name}" từ Thùng rác về danh mục loài?`,
+                          tone: 'primary',
+                          confirmLabel: 'Xác nhận khôi phục'
+                        });
+                        if (!ok) return;
                         await db.species.update(s.id, {
                           is_deleted: false,
                           updated_at: new Date().toISOString(),

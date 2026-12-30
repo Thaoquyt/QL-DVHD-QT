@@ -431,6 +431,15 @@ export const ExcelModule: React.FC<Props> = ({ showToast }) => {
   // ===== Tùy chỉnh & Sắp xếp cột cho file Excel "Tải mẫu trống" (cơ chế ngang giống Tab 2 Cơ sở nuôi) =====
   const LOCKED_TEMPLATE_KEYS = useMemo(() => new Set(['facility_name', 'owner_name']), []);
   const [showTplColPicker, setShowTplColPicker] = useState(false);
+  const [tplHiddenColQuery, setTplHiddenColQuery] = useState('');
+  const normViTplCol = (s: string) =>
+    String(s || '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/đ/g, 'd')
+      .replace(/Đ/g, 'D')
+      .toLowerCase()
+      .trim();
   const [dragTplKey, setDragTplKey] = useState<string | null>(null);
   const [customTplColKeys, setCustomTplColKeys] = useState<string[] | null>(() => {
     try {
@@ -1271,6 +1280,39 @@ export const ExcelModule: React.FC<Props> = ({ showToast }) => {
   const handleApproveNewColumn = async (nc: NewColumnSuggestion) => {
     if (!data) return;
     const facFields = data.registry.filter((r) => (r.entity_type || 'facility') === 'facility');
+    const normLbl = (s?: string | null) =>
+      String(s || '')
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/đ/g, 'd')
+        .replace(/Đ/g, 'D')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .toLowerCase();
+    const headerNorm = normLbl(nc.header);
+
+    // Chặn tạo trường mở rộng trùng nhãn với trường lõi hoặc trường đã có (VD: "Tên tiếng Việt", "Tên khoa học (CITES)")
+    const builtinSpeciesLabelMatch =
+      ['ten tieng viet', 'ten viet nam', 'ten pho thong'].includes(headerNorm)
+        ? facFields.find((f) => f.key === 'species_vietnamese_name')
+        : ['ten khoa hoc', 'ten khoa hoc (cites)', 'ten khoa hoc cites'].includes(headerNorm)
+          ? facFields.find((f) => f.key === 'species_scientific_name')
+          : undefined;
+    const existingMatch =
+      builtinSpeciesLabelMatch ||
+      facFields.find(
+        (f) =>
+          normLbl(f.label) === headerNorm ||
+          (f.aliases || []).some((a) => normLbl(a) === headerNorm)
+      );
+
+    if (existingMatch) {
+      showToast(
+        `Không thể thêm mới: cột "${nc.header}" trùng với trường "${existingMatch.label}" (${existingMatch.key}) đã có trong hệ thống! Hãy chọn "Gộp vào cột có sẵn" hoặc "Bỏ qua".`
+      );
+      return;
+    }
+
     const nextOrder = Math.max(0, ...facFields.map((r) => r.order || 0)) + 1;
     await upsertFieldRegistryByKey([
       {
@@ -2297,7 +2339,14 @@ export const ExcelModule: React.FC<Props> = ({ showToast }) => {
                   </button>
                   <button
                     type="button"
-                    onClick={() => {
+                    onClick={async () => {
+                      const ok = await confirm({
+                        title: 'Khôi phục cấu hình cột mẫu trống mặc định',
+                        message: 'Khôi phục toàn bộ thứ tự và danh sách cột mẫu trống về mặc định ban đầu?',
+                        tone: 'warning',
+                        confirmLabel: 'Xác nhận khôi phục'
+                      });
+                      if (!ok) return;
                       saveTplColKeys(null);
                       showToast('Đã khôi phục toàn bộ cột mẫu trống về mặc định!');
                     }}
@@ -2419,14 +2468,40 @@ export const ExcelModule: React.FC<Props> = ({ showToast }) => {
                 })}
               </div>
 
-              {/* Hidden columns quick-add strip */}
-              {hiddenTemplateFields.length > 0 && (
-                <div className="pt-2 border-t border-forest-100 space-y-1.5">
+              {/* Hidden columns quick-add strip with direct inline search filter (identical to Tab 2, no dropdown) */}
+              {hiddenTemplateFields.length > 0 && (() => {
+                const qNorm = normViTplCol(tplHiddenColQuery);
+                const matchedHiddenTpl = qNorm
+                  ? hiddenTemplateFields.filter((c) =>
+                      normViTplCol(`${c.label} ${c.group_l1 || ''} ${c.group_l2 || ''} ${c.key}`).includes(qNorm)
+                    )
+                  : hiddenTemplateFields;
+                return (
+                <div className="pt-2 border-t border-forest-100 space-y-2">
                   <div className="text-[11px] font-semibold text-slate-600">
-                    Các cột đang ẩn ({hiddenTemplateFields.length} cột — bấm để thêm lại vào file mẫu):
+                    Các cột đang ẩn ({qNorm ? `${matchedHiddenTpl.length}/${hiddenTemplateFields.length}` : hiddenTemplateFields.length} cột — bấm để thêm lại vào file mẫu):
                   </div>
-                  <div className="flex flex-wrap gap-1.5">
-                    {hiddenTemplateFields.map((c) => {
+                  <div className="relative max-w-md">
+                    <input
+                      type="text"
+                      value={tplHiddenColQuery}
+                      onChange={(e) => setTplHiddenColQuery(e.target.value)}
+                      placeholder="Tìm lọc cột đang ẩn (có dấu hoặc không dấu, VD: giay phep, cccd, toa do...)"
+                      className="w-full h-8 pl-3 pr-7 rounded-lg border border-forest-300 bg-white text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-forest-400"
+                    />
+                    {tplHiddenColQuery && (
+                      <button
+                        type="button"
+                        onClick={() => setTplHiddenColQuery('')}
+                        className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700"
+                        title="Xóa từ khóa tìm kiếm"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap gap-1.5 max-h-36 overflow-y-auto scroll-thin">
+                    {matchedHiddenTpl.map((c) => {
                       const tiers = [c.group_l1, c.group_l2].filter(Boolean);
                       return (
                         <button
@@ -2441,9 +2516,15 @@ export const ExcelModule: React.FC<Props> = ({ showToast }) => {
                         </button>
                       );
                     })}
+                    {matchedHiddenTpl.length === 0 && qNorm && (
+                      <span className="text-[11px] text-slate-400 italic">
+                        Không có cột đang ẩn nào khớp từ khóa &ldquo;{tplHiddenColQuery}&rdquo;.
+                      </span>
+                    )}
                   </div>
                 </div>
-              )}
+                );
+              })()}
             </div>
           )}
 

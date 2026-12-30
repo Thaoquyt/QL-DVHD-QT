@@ -405,24 +405,145 @@ const cleanMatchVal = (v: unknown, isCode = false): string => {
   return normIdPart(s);
 };
 
+const stripVietnamesePersonPrefix = (s: string): string => {
+  let out = normIdPart(s);
+  if (!out) return '';
+  // Bỏ các tiền tố phổ biến để bắt trùng "Hộ ông Nguyễn Văn A" <-> "Nguyễn Văn A" <-> "Ông Nguyễn Văn A"
+  const prefixes = ['hộ gia đình ', 'ho gia dinh ', 'hộ ông ', 'ho ong ', 'hộ bà ', 'ho ba ', 'hộ ', 'ho ', 'ông ', 'ong ', 'bà ', 'ba '];
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const p of prefixes) {
+      if (out.startsWith(p)) {
+        out = out.slice(p.length).trim();
+        changed = true;
+      }
+    }
+  }
+  return out;
+};
+
+const normalizeCodeCompare = (v: unknown): string => {
+  const sanitized = sanitizeFacilityCode(String(v ?? ''));
+  return sanitized ? sanitized.replace(/\s+/g, '').toLowerCase() : '';
+};
+
+export interface DuplicateFacilityCandidate {
+  facility_name?: string;
+  owner_name?: string;
+  facility_code?: string;
+  breeding_code_number?: string;
+  cites_code?: string;
+  cites_code_number?: string;
+}
+
+export interface DuplicateFacilityHit<T = Record<string, any>> {
+  existing: T;
+  reasons: Array<{ field: 'facility_name' | 'owner_name' | 'code'; label: string; value: string }>;
+}
+
+/**
+ * Hàm kiểm tra trùng cơ sở dùng chung cho cả Nhập Excel và Thêm cơ sở thủ công:
+ * - Chỉ đối chiếu với các cơ sở đang hoạt động (bỏ qua cơ sở đang ở Thùng rác `is_deleted`).
+ * - Chuẩn hóa NFC/lowercase/gộp khoảng trắng, bỏ tiền tố ("hộ ông", "hộ bà", "hộ gia đình", "hộ", "ông", "bà")
+ *   cho Tên cơ sở & Tên chủ cơ sở; bỏ khoảng trắng & không phân biệt hoa thường cho Mã số.
+ * - Kích hoạt đề xuất khi trùng ít nhất 1 trong 3 tiêu chí: Tên cơ sở, Tên chủ cơ sở, Mã số (mã nuôi trồng / mã CITES).
+ */
+export function findDuplicateFacilities<T extends Record<string, any>>(
+  candidate: DuplicateFacilityCandidate,
+  existingActiveFacilities: T[]
+): DuplicateFacilityHit<T>[] {
+  const cFacNameRaw = clean(candidate.facility_name);
+  const cFacName = normIdPart(cFacNameRaw);
+  const cFacNameCore = stripVietnamesePersonPrefix(cFacNameRaw);
+
+  const cOwnerRaw = clean(candidate.owner_name);
+  const cOwner = normIdPart(cOwnerRaw);
+  const cOwnerCore = stripVietnamesePersonPrefix(cOwnerRaw);
+
+  const cCodes = [
+    normalizeCodeCompare(candidate.breeding_code_number ?? candidate.facility_code),
+    normalizeCodeCompare(candidate.cites_code_number ?? candidate.cites_code)
+  ].filter(Boolean);
+
+  const hits: DuplicateFacilityHit<T>[] = [];
+
+  for (const ef of existingActiveFacilities) {
+    if (!ef || ef.is_deleted) continue;
+    const reasons: DuplicateFacilityHit<T>['reasons'] = [];
+
+    const eFacNameRaw = clean(ef.facility_name);
+    const eFacName = normIdPart(eFacNameRaw);
+    const eFacNameCore = stripVietnamesePersonPrefix(eFacNameRaw);
+    if (
+      (cFacName && eFacName && cFacName === eFacName) ||
+      (cFacNameCore && eFacNameCore && cFacNameCore === eFacNameCore)
+    ) {
+      reasons.push({ field: 'facility_name', label: 'Tên cơ sở', value: eFacNameRaw || cFacNameRaw });
+    }
+
+    const eOwnerRaw = clean(ef.owner_name);
+    const eOwner = normIdPart(eOwnerRaw);
+    const eOwnerCore = stripVietnamesePersonPrefix(eOwnerRaw);
+    if (
+      (cOwner && eOwner && cOwner === eOwner) ||
+      (cOwnerCore && eOwnerCore && cOwnerCore === eOwnerCore)
+    ) {
+      reasons.push({ field: 'owner_name', label: 'Tên chủ cơ sở', value: eOwnerRaw || cOwnerRaw });
+    }
+
+    const eCodeMainRaw = sanitizeFacilityCode(ef.breeding_code_number ?? ef.facility_code);
+    const eCodeCitesRaw = sanitizeFacilityCode(ef.cites_code_number ?? ef.cites_code);
+    const eCodes = [normalizeCodeCompare(eCodeMainRaw), normalizeCodeCompare(eCodeCitesRaw)].filter(Boolean);
+    const matchedCode = cCodes.find((cc) => eCodes.includes(cc));
+    if (matchedCode) {
+      reasons.push({
+        field: 'code',
+        label: 'Mã số',
+        value: eCodeMainRaw || eCodeCitesRaw || String(candidate.breeding_code_number || candidate.facility_code || candidate.cites_code || '')
+      });
+    }
+
+    if (reasons.length > 0) {
+      hits.push({ existing: ef, reasons });
+    }
+  }
+
+  // Sort by highest number of matching reasons first
+  hits.sort((a, b) => b.reasons.length - a.reasons.length);
+  return hits;
+}
+
 const extract6MatchFields = (row: Record<string, any>) => ({
-  facility_name: { label: 'Tên cơ sở', raw: clean(row.facility_name), norm: cleanMatchVal(row.facility_name) },
-  owner_name: { label: 'Tên chủ sở hữu', raw: clean(row.owner_name), norm: cleanMatchVal(row.owner_name) },
-  owner_phone: { label: 'SĐT chủ cơ sở', raw: clean(row.owner_phone), norm: cleanMatchVal(row.owner_phone).replace(/[^0-9]/g, '') },
+  facility_name: {
+    label: 'Tên cơ sở',
+    raw: clean(row.facility_name),
+    norm: stripVietnamesePersonPrefix(clean(row.facility_name))
+  },
+  owner_name: {
+    label: 'Tên chủ sở hữu',
+    raw: clean(row.owner_name),
+    norm: stripVietnamesePersonPrefix(clean(row.owner_name))
+  },
+  owner_phone: {
+    label: 'SĐT chủ cơ sở',
+    raw: clean(row.owner_phone),
+    norm: cleanMatchVal(row.owner_phone).replace(/[^0-9]/g, '')
+  },
   facility_code: {
     label: 'Mã số',
     raw: sanitizeFacilityCode(row.breeding_code_number ?? row.facility_code),
-    norm: cleanMatchVal(row.breeding_code_number ?? row.facility_code, true)
+    norm: normalizeCodeCompare(row.breeding_code_number ?? row.facility_code)
   },
   license_code: {
-    label: 'Giấy phép',
-    raw: sanitizeFacilityCode(row.business_reg_number || row.cites_code_number || row.cites_code),
-    norm: cleanMatchVal(row.business_reg_number || row.cites_code_number || row.cites_code, true)
+    label: 'Mã CITES / Giấy phép',
+    raw: sanitizeFacilityCode(row.cites_code_number || row.cites_code || row.business_reg_number),
+    norm: normalizeCodeCompare(row.cites_code_number || row.cites_code || row.business_reg_number)
   },
   owner_cccd: {
     label: 'CCCD',
     raw: sanitizeFacilityCode(row.owner_id_number ?? row.owner_cccd),
-    norm: cleanMatchVal(row.owner_id_number ?? row.owner_cccd, true)
+    norm: normalizeCodeCompare(row.owner_id_number ?? row.owner_cccd)
   }
 });
 
@@ -478,11 +599,13 @@ export function detectExistingFacilityDuplicates(
   existingFacilities: Array<Record<string, any>>
 ): ExistingDbDuplicateMatch[] {
   const matches: ExistingDbDuplicateMatch[] = [];
-  const existingExtracted = existingFacilities.map((ef) => ({
-    ef,
-    idKey: buildFacilityIdentityKey(ef),
-    fields: extract6MatchFields(ef)
-  }));
+  const existingExtracted = existingFacilities
+    .filter((ef) => ef && !ef.is_deleted)
+    .map((ef) => ({
+      ef,
+      idKey: buildFacilityIdentityKey(ef),
+      fields: extract6MatchFields(ef)
+    }));
 
   for (const grp of groups) {
     const incFields = extract6MatchFields(grp.facilityRow);
@@ -698,6 +821,8 @@ export async function parseThreeTierExcel(file: File, registry: FieldRegistryIte
     if (k) tiers[t].set(k, [...(tiers[t].get(k) ?? []), f]);
   };
   const BUILTIN_QTY_ALIASES: Record<string, string[]> = {
+    species_vietnamese_name: ['Tên tiếng Việt', 'Tên Việt Nam', 'Tên phổ thông', 'Tên loài'],
+    species_scientific_name: ['Tên khoa học (CITES)', 'Tên khoa học', 'Tên Latin', 'Scientific name'],
     quantity_total: ['Tổng', 'Tổng số', 'Tổng loài', 'Tổng cá thể', 'Tổng số lượng', 'Số lượng', 'SL'],
     quantity_parent_male: ['BM Đực', 'Bố mẹ đực', 'Đực bố mẹ', 'Đực (Bố mẹ)'],
     quantity_parent_female: ['BM Cái', 'Bố mẹ cái', 'Cái bố mẹ', 'Cái (Bố mẹ)'],

@@ -52,9 +52,32 @@ export default defineConfig({
       },
       workbox: {
         globPatterns: ['**/*.{js,mjs,css,html,ico,png,svg,json,woff2,ttf}'],
+        // Exclude mutable legal & core registry JSON from CacheFirst precache so NetworkFirst always fetches latest online
+        globIgnores: [
+          '**/data/legal_registry.json',
+          '**/data/tt66_2026_animals.json',
+          '**/data/tt85_2025_animals.json',
+          '**/data/field_registry_default.json',
+          '**/data/cites_index_compact.json'
+        ],
         maximumFileSizeToCacheInBytes: 8 * 1024 * 1024,
         navigateFallback: 'index.html',
         runtimeCaching: [
+          {
+            urlPattern: /\/data\/(legal_registry|tt66_2026_animals|tt85_2025_animals|field_registry_default|cites_index_compact)\.json$/i,
+            handler: 'NetworkFirst',
+            options: {
+              cacheName: 'legal-and-core-data-cache',
+              networkTimeoutSeconds: 4,
+              expiration: {
+                maxEntries: 20,
+                maxAgeSeconds: 60 * 60 * 24 * 30
+              },
+              cacheableResponse: {
+                statuses: [0, 200]
+              }
+            }
+          },
           {
             urlPattern: /^https:\/\/[abc]\.tile\.openstreetmap\.org\/.*/i,
             handler: 'CacheFirst',

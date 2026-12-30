@@ -323,6 +323,7 @@ export interface AuditLogRecord extends BaseEntity {
   entity_id: string;
   summary: string;
   actor_device: string;
+  exported_to_excel?: boolean;
 }
 
 export type WarningSeverity = 'critical' | 'warning' | 'suggestion';
@@ -379,10 +380,11 @@ export interface BreedingPurposeRecord extends BaseEntity {
 }
 
 export interface AppSettingsRecord extends BaseEntity {
-  key: string; // 'branding' | 'facility_template_meta'
+  key: string; // 'branding' | 'facility_template_meta' | 'facilities_col_templates'
   app_name: string;
   app_subtitle?: string;
   logo_base64?: string | null;
+  is_customized?: boolean;
   extra_json?: string;
 }
 
@@ -766,6 +768,11 @@ export async function logAudit(action: string, entityTable: string, entityId: st
     entity_table: entityTable,
     entity_id: entityId,
     summary,
-    actor_device: customDevName?.trim() || (navigator.userAgent.includes('Mobile') ? 'Điện thoại' : 'Máy tính Windows')
+    actor_device: customDevName?.trim() || (navigator.userAgent.includes('Mobile') ? 'Điện thoại' : 'Máy tính Windows'),
+    exported_to_excel: false
   });
+  // Trigger non-blocking rotation & auto-export check (dynamic import avoids circular dependency)
+  if (typeof window !== 'undefined') {
+    void import('../engines/auditLogRotation').then((m) => m.checkAndRotateAuditLogs());
+  }
 }

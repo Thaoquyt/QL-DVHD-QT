@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useConfirm } from '../components/ConfirmProvider';
 import { useLiveQuery } from 'dexie-react-hooks';
 import * as XLSX from 'xlsx';
@@ -31,8 +31,14 @@ import {
   runDataAudit,
   resetEntityLabelsPreserveAliases,
   isUnifiedVnClassificationField,
-  syncUnifiedVnClassificationFields
+  syncUnifiedVnClassificationFields,
+  upsertFieldRegistryByKey,
+  loadOfficialCoreFieldKeys,
+  isOfficialCoreFieldKey,
+  normalizeFieldRegistryCoreFlags,
+  mergeDuplicateFacilities
 } from '../db/seed';
+import { findDuplicateFacilities } from '../engines/excelEngine';
 import { formatDateTimeVN, formatDateForFilename } from '../utils/formatters';
 import { ConfirmSkipModal, type ConfirmSkipState } from '../components/ConfirmSkipModal';
 import { buildStyledWorksheet, writeStyledWorkbook } from '../utils/excelStyleHelper';
@@ -84,6 +90,39 @@ export const AuditRegistryModule: React.FC<Props> = ({ onOpenFacility, onNavigat
     if (initialSubTab) setSubTab(initialSubTab);
   }, [initialSubTab]);
   const [selectedEntity, setSelectedEntity] = useState<FieldEntityType>('facility');
+  const [fieldScopeFilter, setFieldScopeFilter] = useState<'all' | 'core' | 'custom'>('all');
+
+  // *Test: Đối chiếu Trường lõi theo đúng danh sách 65 mã chuẩn từ field_registry_default.json (có nút Chấp nhận / Không)
+  const TEST_CORE_KEYS_STORAGE = 'wf_test_official_core_keys_v1';
+  const [testCoreStatus, setTestCoreStatus] = useState<'testing' | 'accepted' | 'rejected'>(() => {
+    try {
+      const v = localStorage.getItem(TEST_CORE_KEYS_STORAGE);
+      if (v === 'accepted' || v === 'rejected') return v;
+    } catch {
+      // ignore
+    }
+    return 'testing';
+  });
+  const [officialCoreKeyMap, setOfficialCoreKeyMap] = useState<Map<FieldEntityType, Set<string>> | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    loadOfficialCoreFieldKeys().then((m) => {
+      if (active) setOfficialCoreKeyMap(m);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const useOfficialCoreCheck = testCoreStatus !== 'rejected' && officialCoreKeyMap !== null;
+
+  const isCustomField = (f: FieldRegistryRecord) => {
+    if (useOfficialCoreCheck) {
+      return !isOfficialCoreFieldKey(f.entity_type, f.key, officialCoreKeyMap);
+    }
+    return Boolean(f.is_custom === true || f.is_core === false);
+  };
   const [sevFilter, setSevFilter] = useState<string>('');
   const [statusFilter, setStatusFilter] = useState<string>('open');
   const [scanning, setScanning] = useState(false);
@@ -206,6 +245,18 @@ export const AuditRegistryModule: React.FC<Props> = ({ onOpenFacility, onNavigat
     () => (data?.registry || []).filter((r) => (r.entity_type || 'facility') === selectedEntity),
     [data, selectedEntity]
   );
+
+  const entityCoreCount = useMemo(
+    () => entityFields.filter((f) => !isCustomField(f)).length,
+    [entityFields]
+  );
+  const entityCustomCount = entityFields.length - entityCoreCount;
+
+  const displayedEntityFields = useMemo(() => {
+    if (fieldScopeFilter === 'core') return entityFields.filter((f) => !isCustomField(f));
+    if (fieldScopeFilter === 'custom') return entityFields.filter((f) => isCustomField(f));
+    return entityFields;
+  }, [entityFields, fieldScopeFilter]);
 
   const counts = useMemo(() => {
     const open = (data?.warnings || []).filter((w) => w.status === 'open');
@@ -380,7 +431,7 @@ export const AuditRegistryModule: React.FC<Props> = ({ onOpenFacility, onNavigat
       order: nextOrder
     };
 
-    await db.field_registry.put(rec);
+    await upsertFieldRegistryByKey([rec]);
     await logAudit('ADD_CUSTOM_FIELD', 'field_registry', rec.id, `Thêm trường mở rộng ${rec.label} (${selectedEntity})`);
     setAddFieldOpen(false);
     setNewFieldForm({
@@ -471,6 +522,10 @@ export const AuditRegistryModule: React.FC<Props> = ({ onOpenFacility, onNavigat
   };
 
   const handleDeleteCoreField = async (f: FieldRegistryRecord) => {
+    if (!isCustomField(f) || f.is_system_locked) {
+      showToast('Không thể xóa trường dữ liệu lõi của hệ thống!');
+      return;
+    }
     if (f.is_system_locked) {
       showToast('Trường này đang bị khóa hệ thống, không thể xóa!');
       return;
@@ -717,12 +772,26 @@ export const AuditRegistryModule: React.FC<Props> = ({ onOpenFacility, onNavigat
           </button>
         )}
         {subTab === 'logs' && (
-          <button
-            onClick={handleExportLogsExcel}
-            className="h-9 px-3 rounded-lg bg-forest-600 hover:bg-forest-700 text-white text-xs font-medium flex items-center gap-1.5"
-          >
-            <Download className="w-4 h-4" /> Xuất nhật ký ra Excel
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            {(() => {
+              const totalStored = data.auditLogs.length;
+              const unexportedCount = data.auditLogs.filter((l) => !l.exported_to_excel).length;
+              return (
+                <span
+                  className="h-9 px-3 rounded-lg bg-forest-50 border border-forest-200 text-forest-800 text-xs font-medium inline-flex items-center gap-1.5"
+                  title="Tự động xuất file Excel mỗi khi đủ 100 nhật ký mới chưa xuất và giữ lại tối đa 100 bản ghi gần nhất trong IndexedDB"
+                >
+                  Đang lưu: <b>{totalStored}/100</b> · Chờ xuất lô tiếp theo: <b>{unexportedCount}/100</b>
+                </span>
+              );
+            })()}
+            <button
+              onClick={handleExportLogsExcel}
+              className="h-9 px-3 rounded-lg bg-forest-600 hover:bg-forest-700 text-white text-xs font-medium flex items-center gap-1.5"
+            >
+              <Download className="w-4 h-4" /> Xuất nhật ký ra Excel
+            </button>
+          </div>
         )}
       </div>
 
@@ -905,12 +974,72 @@ export const AuditRegistryModule: React.FC<Props> = ({ onOpenFacility, onNavigat
 
                     <div className="flex flex-wrap items-center gap-2 shrink-0">
                       {w.entity_table === 'facilities' ? (
-                        <button
-                          onClick={() => onOpenFacility(w.entity_id)}
-                          className="h-8 px-3 rounded-lg bg-forest-600 hover:bg-forest-700 text-white text-xs font-medium flex items-center gap-1"
-                        >
-                          <ExternalLink className="w-3.5 h-3.5" /> Mở hồ sơ sửa
-                        </button>
+                        <>
+                          {(w.rule_code === 'FAC_07' || w.rule_code === 'FAC_01') && (
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                const allActiveFacs = await db.facilities.filter((f) => !f.is_deleted).toArray();
+                                const targetFac = allActiveFacs.find((f) => f.id === w.entity_id);
+                                if (!targetFac) return;
+                                const hits = findDuplicateFacilities(
+                                  targetFac,
+                                  allActiveFacs.filter((f) => f.id !== targetFac.id)
+                                );
+                                if (hits.length === 0) {
+                                  await runDataAudit();
+                                  showToast('Không còn cơ sở trùng nào khác — đã làm mới danh sách cảnh báo!');
+                                  return;
+                                }
+                                const keepFac = hits[0].existing;
+                                const [allFs, allInvs, allSp] = await Promise.all([
+                                  db.facility_species.filter((x) => !x.is_deleted).toArray(),
+                                  db.inventory.filter((x) => !x.is_deleted).toArray(),
+                                  db.species.filter((x) => !x.is_deleted).toArray()
+                                ]);
+                                const spById = new Map(allSp.map((s) => [s.id, s]));
+                                const fmtAddr = (f: typeof targetFac) =>
+                                  [f.address_full, f.village, f.commune, f.province].filter(Boolean).join(', ') || 'Chưa có địa chỉ';
+                                const fmtSp = (fid: string) => {
+                                  const sids = new Set<string>();
+                                  allFs.filter((x) => x.facility_id === fid).forEach((x) => sids.add(x.species_id));
+                                  allInvs.filter((x) => x.facility_id === fid).forEach((x) => sids.add(x.species_id));
+                                  if (sids.size === 0) return 'Chưa có loài';
+                                  return [...sids]
+                                    .slice(0, 5)
+                                    .map((sid) => {
+                                      const sp = spById.get(sid);
+                                      const qty = allInvs
+                                        .filter((x) => x.facility_id === fid && x.species_id === sid)
+                                        .reduce((sum, x) => sum + (x.total || 0), 0);
+                                      return `${sp?.vietnamese_name || sp?.scientific_name || sid} (${qty})`;
+                                    })
+                                    .join(', ');
+                                };
+                                const ok = await confirm({
+                                  title: 'Xác nhận gộp cơ sở nuôi trùng',
+                                  message: `Gộp cơ sở "${targetFac.facility_name}" vào cơ sở "${keepFac.facility_name}"?`,
+                                  detail:
+                                    `• Cơ sở bị gộp (sẽ xóa mềm): ${targetFac.facility_name}\n  Địa chỉ: ${fmtAddr(targetFac)}\n  Loài nuôi: ${fmtSp(targetFac.id)}\n• Cơ sở giữ lại: ${keepFac.facility_name}\n  Địa chỉ: ${fmtAddr(keepFac)}\n  Loài nuôi: ${fmtSp(keepFac.id)}\n\nToàn bộ loài nuôi, tồn kho 5 nhóm, giao dịch biến động, vi phạm và giấy tờ sẽ được chuyển an toàn sang cơ sở giữ lại.`,
+                                  tone: 'warning',
+                                  confirmLabel: 'Xác nhận gộp'
+                                });
+                                if (!ok) return;
+                                const res = await mergeDuplicateFacilities(keepFac.id, targetFac.id);
+                                showToast(`Đã gộp "${res.dropName}" vào "${res.keepName}" thành công!`);
+                              }}
+                              className="h-8 px-3 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold flex items-center gap-1"
+                            >
+                              <GitMerge className="w-3.5 h-3.5" /> Gộp cơ sở trùng
+                            </button>
+                          )}
+                          <button
+                            onClick={() => onOpenFacility(w.entity_id)}
+                            className="h-8 px-3 rounded-lg bg-forest-600 hover:bg-forest-700 text-white text-xs font-medium flex items-center gap-1"
+                          >
+                            <ExternalLink className="w-3.5 h-3.5" /> Mở hồ sơ sửa
+                          </button>
+                        </>
                       ) : (
                         <button
                           onClick={() =>
@@ -972,6 +1101,47 @@ export const AuditRegistryModule: React.FC<Props> = ({ onOpenFacility, onNavigat
       ) : subTab === 'registry' ? (
         /* 6-Entity Field Registry Manager (Single Source of Truth: Define Once -> Inherit Across Screens) */
         <div className="space-y-3">
+          {testCoreStatus === 'testing' && (
+            <div className="bg-amber-50 border-2 border-amber-300 rounded-xl px-4 py-2.5 text-xs text-amber-950 flex flex-wrap items-center justify-between gap-2">
+              <span>
+                <b>*Test:</b> Đang tách <b>Trường lõi</b> và <b>Trường mở rộng</b> theo đúng danh sách 65 mã chuẩn của{' '}
+                <code>field_registry_default.json</code> (chưa ghi thay đổi vào IndexedDB). Kiểm tra danh sách xong hãy chọn:
+              </span>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const ok = await confirm({
+                      title: 'Chấp nhận chuẩn hóa Trường lõi / Mở rộng',
+                      message:
+                        'Áp dụng chính thức quy tắc phân loại Trường lõi (65 mã chuẩn) / Trường mở rộng và cập nhật cờ is_core/is_custom trong IndexedDB?',
+                      tone: 'primary',
+                      confirmLabel: 'Chấp nhận'
+                    });
+                    if (!ok) return;
+                    const updated = await normalizeFieldRegistryCoreFlags();
+                    localStorage.setItem(TEST_CORE_KEYS_STORAGE, 'accepted');
+                    setTestCoreStatus('accepted');
+                    showToast(`Đã chấp nhận áp dụng chính thức (chuẩn hóa cờ cho ${updated} trường)!`);
+                  }}
+                  className="h-8 px-3 rounded-lg bg-forest-600 hover:bg-forest-700 text-white font-semibold"
+                >
+                  Chấp nhận
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    localStorage.setItem(TEST_CORE_KEYS_STORAGE, 'rejected');
+                    setTestCoreStatus('rejected');
+                    showToast('Đã hủy bản *Test — quay về cách phân loại trước đó.');
+                  }}
+                  className="h-8 px-3 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 font-semibold"
+                >
+                  Không
+                </button>
+              </div>
+            </div>
+          )}
           <div className="bg-forest-50 border border-forest-200 rounded-xl px-4 py-2.5 text-xs text-forest-900 flex flex-wrap items-center justify-between gap-2">
             <span>
               <b>Mô hình Định nghĩa 1 nơi — Kế thừa đa màn hình:</b> Mỗi trường dữ liệu lõi chỉ định nghĩa gốc tại 1 thực thể chuẩn (ví dụ <i>Phân loại Việt Nam</i>, <i>Loài ưu tiên bảo vệ</i>, <i>Phân loại CITES</i> thuộc nhóm Loài/Phân loại) và được tự động kế thừa sang bảng Cơ sở nuôi, bộ lọc thẻ chip, Tổng quan và Báo cáo định kỳ.
@@ -981,12 +1151,17 @@ export const AuditRegistryModule: React.FC<Props> = ({ onOpenFacility, onNavigat
           <div className="bg-white rounded-xl border border-forest-200 p-3 flex flex-wrap items-center gap-2 justify-between">
             <div className="flex flex-wrap gap-1.5">
               {ENTITIES.map((ent) => {
-                const cnt = data.registry.filter((r) => (r.entity_type || 'facility') === ent.id).length;
+                const entList = data.registry.filter((r) => (r.entity_type || 'facility') === ent.id);
+                const coreCnt = entList.filter((r) => !isCustomField(r)).length;
+                const customCnt = entList.length - coreCnt;
                 const active = ent.id === selectedEntity;
                 return (
                   <button
                     key={ent.id}
-                    onClick={() => setSelectedEntity(ent.id)}
+                    onClick={() => {
+                      setSelectedEntity(ent.id);
+                      setFieldScopeFilter('all');
+                    }}
                     className={`h-9 px-3 rounded-lg text-xs font-medium border transition flex items-center gap-1.5 ${
                       active
                         ? 'bg-forest-600 text-white border-forest-600 shadow-sm'
@@ -995,11 +1170,11 @@ export const AuditRegistryModule: React.FC<Props> = ({ onOpenFacility, onNavigat
                   >
                     <span>{ent.label}</span>
                     <span
-                      className={`px-1.5 py-0.5 rounded-full text-[10px] ${
+                      className={`px-1.5 py-0.5 rounded-full text-[10px] font-semibold ${
                         active ? 'bg-white/20 text-white' : 'bg-white text-forest-700'
                       }`}
                     >
-                      {cnt}
+                      {customCnt > 0 ? `${coreCnt} lõi + ${customCnt} mở rộng` : `${coreCnt} lõi · 0 mở rộng`}
                     </span>
                   </button>
                 );
@@ -1036,12 +1211,55 @@ export const AuditRegistryModule: React.FC<Props> = ({ onOpenFacility, onNavigat
           </div>
 
           <div className="bg-white rounded-xl border border-forest-200 overflow-hidden">
-            <div className="px-4 py-2.5 bg-forest-100 border-b border-forest-200 flex flex-wrap items-center justify-between text-xs text-forest-900">
-              <span className="font-semibold text-sm">
-                Cấu trúc trường của thực thể: {ENTITIES.find((e) => e.id === selectedEntity)?.label} ({entityFields.length} trường)
-              </span>
+            <div className="px-4 py-2.5 bg-forest-100 border-b border-forest-200 flex flex-wrap items-center justify-between gap-2 text-xs text-forest-900">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-semibold text-sm">
+                  Cấu trúc trường của thực thể: {ENTITIES.find((e) => e.id === selectedEntity)?.label} (
+                  {entityCustomCount > 0
+                    ? `${entityCoreCount} lõi + ${entityCustomCount} mở rộng`
+                    : `${entityCoreCount} lõi · 0 mở rộng`}
+                  )
+                </span>
+                <div className="inline-flex rounded-lg border border-forest-300 bg-white p-0.5">
+                  <button
+                    type="button"
+                    onClick={() => setFieldScopeFilter('all')}
+                    className={`h-7 px-2.5 rounded-md text-xs font-medium transition ${
+                      fieldScopeFilter === 'all'
+                        ? 'bg-forest-600 text-white'
+                        : 'text-slate-700 hover:bg-forest-50'
+                    }`}
+                  >
+                    Tất cả ({entityFields.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setFieldScopeFilter('core')}
+                    className={`h-7 px-2.5 rounded-md text-xs font-medium transition ${
+                      fieldScopeFilter === 'core'
+                        ? 'bg-forest-600 text-white'
+                        : 'text-slate-700 hover:bg-forest-50'
+                    }`}
+                  >
+                    Trường lõi ({entityCoreCount})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setFieldScopeFilter('custom')}
+                    className={`h-7 px-2.5 rounded-md text-xs font-medium transition ${
+                      fieldScopeFilter === 'custom'
+                        ? 'bg-amber-600 text-white'
+                        : entityCustomCount > 0
+                          ? 'text-amber-900 bg-amber-50/70 hover:bg-amber-100'
+                          : 'text-slate-500 hover:bg-slate-50'
+                    }`}
+                  >
+                    Trường mở rộng ({entityCustomCount})
+                  </button>
+                </div>
+              </div>
               <span className="flex items-center gap-1 text-amber-800">
-                <Lock className="w-3.5 h-3.5" /> Khóa danh sách chọn với 4 trường hệ thống (Trạng thái, Tình trạng mã, Vi phạm, Chủ là quản lý)
+                <Lock className="w-3.5 h-3.5" /> Trường lõi được bảo vệ không cho xóa
               </span>
             </div>
             <div className="overflow-x-auto scroll-thin">
@@ -1051,7 +1269,7 @@ export const AuditRegistryModule: React.FC<Props> = ({ onOpenFacility, onNavigat
                     <th className="px-3 py-2 text-center font-semibold">TT</th>
                     <th className="px-3 py-2 text-left font-semibold">Mã trường (Key)</th>
                     <th className="px-3 py-2 text-left font-semibold">Tầng nhóm 1 / 2</th>
-                    <th className="px-3 py-2 text-left font-semibold">Tên hiển thị & Tên cũ</th>
+                    <th className="px-3 py-2 text-left font-semibold">Tên hiển thị &amp; Tên cũ</th>
                     <th className="px-3 py-2 text-center font-semibold">Kiểu dữ liệu</th>
                     <th className="px-3 py-2 text-left font-semibold">Danh sách chọn / Aliases Excel</th>
                     <th className="px-3 py-2 text-center font-semibold">Khóa</th>
@@ -1059,14 +1277,22 @@ export const AuditRegistryModule: React.FC<Props> = ({ onOpenFacility, onNavigat
                   </tr>
                 </thead>
                 <tbody>
-                  {entityFields.map((f, idx) => (
+                  {displayedEntityFields.map((f, idx) => {
+                    const custom = isCustomField(f);
+                    const sourceLabel =
+                      f.source === 'excel_import' ? 'Mở rộng · Từ Excel' : 'Mở rộng · Thủ công';
+                    return (
                     <tr key={f.id} className="border-b border-forest-100 hover:bg-forest-50/40">
                       <td className="px-3 py-2 text-center text-xs text-slate-500">{idx + 1}</td>
                       <td className="px-3 py-2 font-mono text-xs text-forest-800">
-                        {f.key}
-                        {f.is_custom && (
-                          <span className="ml-1.5 text-[10px] px-1.5 py-0.5 rounded bg-forest-100 text-forest-700 font-sans">
-                            Mở rộng
+                        <span>{f.key}</span>
+                        {custom ? (
+                          <span className="ml-1.5 text-[10px] px-1.5 py-0.5 rounded bg-amber-100 border border-amber-300 text-amber-900 font-sans font-semibold">
+                            {sourceLabel}
+                          </span>
+                        ) : (
+                          <span className="ml-1.5 text-[10px] px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-600 font-sans">
+                            Trường lõi
                           </span>
                         )}
                         {isUnifiedVnClassificationField(f) && (
@@ -1118,11 +1344,11 @@ export const AuditRegistryModule: React.FC<Props> = ({ onOpenFacility, onNavigat
                           >
                             <Pencil className="w-4 h-4" />
                           </button>
-                          {!f.is_system_locked && (
+                          {custom && !f.is_system_locked && (
                             <button
                               onClick={() => handleDeleteCoreField(f)}
                               className="w-8 h-8 inline-grid place-items-center rounded hover:bg-red-50 text-red-600"
-                              title="Xóa trường dữ liệu lõi (chỉ khi đã xóa sạch dữ liệu liên quan)"
+                              title="Xóa trường mở rộng (chỉ khi đã xóa sạch dữ liệu liên quan)"
                             >
                               <Trash2 className="w-4 h-4" />
                             </button>
@@ -1130,7 +1356,15 @@ export const AuditRegistryModule: React.FC<Props> = ({ onOpenFacility, onNavigat
                         </div>
                       </td>
                     </tr>
-                  ))}
+                    );
+                  })}
+                  {displayedEntityFields.length === 0 && (
+                    <tr>
+                      <td colSpan={8} className="p-6 text-center text-xs text-slate-500">
+                        Không có trường nào trong nhóm lọc này.
+                      </td>
+                    </tr>
+                  )}
                 </tbody>
               </table>
             </div>

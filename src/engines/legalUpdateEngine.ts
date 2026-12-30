@@ -1683,6 +1683,56 @@ export async function reconcileLegalStatesInDb(): Promise<void> {
       // non-fatal if offline or file unavailable
     }
   }
+
+  // Auto-backfill ANY missing legal proposal from legal_registry.json (e.g. 66/2026/TT-BNNMT on a fresh
+  // GitHub Pages browser where CITES proposals already existed or initial fetch occurred before BASE_URL fix)
+  try {
+    const [latestDocs, latestProps] = await Promise.all([
+      db.legal_documents.filter((d) => !d.is_deleted).toArray(),
+      db.legal_update_proposals.filter((p) => !p.is_deleted).toArray()
+    ]);
+    const doneOrActiveCodes = new Set(
+      latestDocs
+        .filter((d) => d.status === 'ACTIVE' || d.status === 'APPLIED')
+        .map((d) => d.code.trim().toLowerCase())
+    );
+    const existingPropCodes = new Set(
+      latestProps.map((p) => p.doc_code.trim().toLowerCase())
+    );
+
+    let backfilledAny = false;
+    try {
+      const regRes = await fetch(resolvePublicUrl('/data/legal_registry.json'), { cache: 'no-store' });
+      if (regRes.ok) {
+        const regJson = await regRes.json();
+        const regDocs: LegalRegistryDocumentPayload[] = Array.isArray(regJson?.documents)
+          ? regJson.documents
+          : [];
+        for (const rd of regDocs) {
+          const codeKey = String(rd?.code || '').trim().toLowerCase();
+          if (!codeKey || doneOrActiveCodes.has(codeKey) || existingPropCodes.has(codeKey)) continue;
+          await upsertDocAndProposal(rd);
+          existingPropCodes.add(codeKey);
+          backfilledAny = true;
+        }
+      }
+    } catch {
+      // fall through to direct TT 66 offline-capable backfill below
+    }
+
+    // Guaranteed fallback for TT 66/2026/TT-BNNMT even if legal_registry.json fetch failed
+    const tt66Key = '66/2026/tt-bnnmt';
+    if (!doneOrActiveCodes.has(tt66Key) && !existingPropCodes.has(tt66Key)) {
+      await loadTT66OfficialAppendixProposal();
+      backfilledAny = true;
+    }
+
+    if (backfilledAny) {
+      emitLegalAlertsChanged();
+    }
+  } catch {
+    // non-fatal
+  }
 }
 
 /**

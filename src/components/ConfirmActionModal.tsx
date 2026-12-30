@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { createPortal } from 'react-dom';
 import { AlertTriangle, CheckCircle2, Trash2, X } from 'lucide-react';
 
 export interface ConfirmActionState {
@@ -41,8 +42,8 @@ export const ConfirmActionModal: React.FC<Props> = ({ state, onCancel, closeOnCo
         ? 'bg-amber-600 hover:bg-amber-700 text-white'
         : 'bg-forest-600 hover:bg-forest-700 text-white';
 
-  return (
-    <div className="fixed inset-0 z-[85] bg-black/50 p-3 grid place-items-center">
+  const modalNode = (
+    <div className="fixed inset-0 z-[9999] bg-black/50 p-3 grid place-items-center">
       <div className="w-full max-w-md bg-white rounded-xl shadow-xl border border-slate-200 overflow-hidden">
         <div className={`px-4 py-3 border-b flex items-center justify-between ${headerClass}`}>
           <h3 className="font-semibold text-sm flex items-center gap-2">
@@ -104,4 +105,6 @@ export const ConfirmActionModal: React.FC<Props> = ({ state, onCancel, closeOnCo
       </div>
     </div>
   );
+
+  return typeof document !== 'undefined' ? createPortal(modalNode, document.body) : modalNode;
 };

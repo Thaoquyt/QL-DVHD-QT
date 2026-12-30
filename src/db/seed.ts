@@ -19,6 +19,16 @@ import {
   type BreedingPurposeRecord
 } from './database';
 import { resolvePublicUrl } from '../utils/publicUrl';
+import { findDuplicateFacilities } from '../engines/excelEngine';
+import {
+  DEFAULT_APP_EPOCH,
+  DEFAULT_APP_NAME,
+  DEFAULT_APP_SUBTITLE,
+  FACILITIES_COL_TEMPLATES_STORAGE_KEY,
+  isCustomizedBranding,
+  mirrorBrandingToLocalStorage,
+  saveFacilitiesColTemplatesToDb
+} from '../utils/uiConfigSync';
 
 export interface StorageStatus {
   persisted: boolean;
@@ -156,6 +166,237 @@ export function getCanonicalFieldRegistryId(entityType: string | undefined, key:
   const normEntity = normalizeFieldEntityType(entityType);
   const normKey = normalizeFieldKey(key);
   return `core_${normEntity}_${normKey}`;
+}
+
+let officialCoreKeysCache: Map<FieldEntityType, Set<string>> | null = null;
+
+/**
+ * Trả về tập hợp mã trường (`key` chuẩn hóa) chính thức của 6 thực thể:
+ * - `facility`: 65 trường hoạt động từ `public/data/field_registry_default.json` (bỏ `farming_forms` đã ẩn)
+ * - 5 thực thể còn lại: từ `EXTRA_ENTITY_FIELDS`
+ */
+export async function loadOfficialCoreFieldKeys(): Promise<Map<FieldEntityType, Set<string>>> {
+  if (officialCoreKeysCache) return officialCoreKeysCache;
+  const map = new Map<FieldEntityType, Set<string>>();
+  const ensureSet = (et: FieldEntityType) => {
+    let s = map.get(et);
+    if (!s) {
+      s = new Set<string>();
+      map.set(et, s);
+    }
+    return s;
+  };
+
+  for (const item of EXTRA_ENTITY_FIELDS) {
+    ensureSet(normalizeFieldEntityType(item.entity_type)).add(normalizeFieldKey(item.key));
+  }
+
+  try {
+    const res = await fetch(resolvePublicUrl('/data/field_registry_default.json'), { cache: 'no-cache' });
+    if (res.ok) {
+      const rawList: any[] = await res.json();
+      const facSet = ensureSet('facility');
+      for (const item of rawList) {
+        const nk = normalizeFieldKey(item?.key);
+        if (nk && nk !== 'farming_forms') facSet.add(nk);
+      }
+    }
+  } catch {
+    // non-fatal offline fallback
+  }
+
+  if ((map.get('facility')?.size || 0) > 0) {
+    officialCoreKeysCache = map;
+  }
+  return map;
+}
+
+export function isOfficialCoreFieldKey(
+  entityType: string | undefined,
+  key: string,
+  officialMap: Map<FieldEntityType, Set<string>> | null
+): boolean {
+  if (!officialMap) return true;
+  const et = normalizeFieldEntityType(entityType);
+  const set = officialMap.get(et);
+  if (!set || set.size === 0) return true;
+  return set.has(normalizeFieldKey(key));
+}
+
+/**
+ * Chuẩn hóa cờ `is_core` / `is_custom` trong IndexedDB khớp 100% với danh sách mã trường chuẩn
+ * (chỉ gọi khi cán bộ bấm "Chấp nhận" áp dụng bản *Test).
+ */
+export async function normalizeFieldRegistryCoreFlags(): Promise<number> {
+  const officialMap = await loadOfficialCoreFieldKeys();
+  if ((officialMap.get('facility')?.size || 0) === 0) return 0;
+  const all = await db.field_registry.filter((r) => !r.is_deleted).toArray();
+  const now = new Date().toISOString();
+  let updated = 0;
+  const toPut: FieldRegistryRecord[] = [];
+  for (const r of all) {
+    const isCore = isOfficialCoreFieldKey(r.entity_type, r.key, officialMap);
+    const desiredCustom = !isCore;
+    if (Boolean(r.is_core) !== isCore || Boolean(r.is_custom) !== desiredCustom) {
+      toPut.push({
+        ...r,
+        is_core: isCore,
+        is_custom: desiredCustom,
+        updated_at: now,
+        version: (r.version || 1) + 1,
+        sync_status: 'pending'
+      });
+      updated++;
+    }
+  }
+  if (toPut.length > 0) {
+    await db.field_registry.bulkPut(toPut);
+  }
+  return updated;
+}
+
+const normViLabelForDedup = (s?: string | null): string =>
+  String(s || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd')
+    .replace(/Đ/g, 'D')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+
+const CORE_DUPLICATE_LABEL_BLACKLIST = new Set([
+  'ten tieng viet',
+  'ten viet nam',
+  'ten khoa hoc',
+  'ten khoa hoc (cites)',
+  'ten khoa hoc cites'
+]);
+
+/**
+ * Dọn sạch an toàn các trường mở rộng rác / trùng nhãn lõi (như 12 cột "Tên khoa học (CITES)",
+ * 10 cột "Tên tiếng Việt" không có dữ liệu thật trong bất kỳ cơ sở nào) khỏi `field_registry`
+ * và khỏi các `column_templates` đã lưu. Tuyệt đối KHÔNG xóa cột đang chứa dữ liệu thật.
+ */
+export async function cleanupDuplicateLabelCustomFields(): Promise<{ removedKeys: string[] }> {
+  const officialMap = await loadOfficialCoreFieldKeys();
+  const facCoreSet = officialMap.get('facility');
+  if (!facCoreSet || facCoreSet.size === 0) return { removedKeys: [] };
+
+  const [allFacFields, allFacilities] = await Promise.all([
+    db.field_registry
+      .filter((f) => !f.is_deleted && normalizeFieldEntityType(f.entity_type) === 'facility')
+      .toArray(),
+    db.facilities.filter((f) => !f.is_deleted).toArray()
+  ]);
+
+  const coreLabels = new Set<string>(CORE_DUPLICATE_LABEL_BLACKLIST);
+  for (const f of allFacFields) {
+    if (facCoreSet.has(normalizeFieldKey(f.key))) {
+      coreLabels.add(normViLabelForDedup(f.label));
+      for (const a of f.aliases || []) coreLabels.add(normViLabelForDedup(a));
+    }
+  }
+
+  const hasAnyRealData = (key: string): boolean => {
+    for (const fac of allFacilities) {
+      const v1 = (fac as any)[key];
+      if (v1 !== undefined && v1 !== null && String(v1).trim() !== '') return true;
+      const v2 = (fac as any).extra_fields?.[key];
+      if (v2 !== undefined && v2 !== null && String(v2).trim() !== '') return true;
+    }
+    return false;
+  };
+
+  // Sửa các bản ghi thuộc thực thể khác (Đơn vị quản lý, Loài, Phân loại VN/CITES) bị gán nhầm entity_type = 'facility'
+  const extraKeyToEntity = new Map<string, FieldEntityType>();
+  for (const item of EXTRA_ENTITY_FIELDS) {
+    const nk = normalizeFieldKey(item.key);
+    if (!facCoreSet.has(nk)) {
+      extraKeyToEntity.set(nk, item.entity_type);
+    }
+  }
+  const allRegistryRecs = await db.field_registry.filter((f) => !f.is_deleted).toArray();
+  const existingByEntityKey = new Set(
+    allRegistryRecs.map((f) => `${normalizeFieldEntityType(f.entity_type)}::${normalizeFieldKey(f.key)}`)
+  );
+  const mistaggedDeletes: string[] = [];
+  const mistaggedFixes: FieldRegistryRecord[] = [];
+  for (const f of allFacFields) {
+    const nk = normalizeFieldKey(f.key);
+    const properEntity = extraKeyToEntity.get(nk);
+    if (!properEntity) continue;
+    if (existingByEntityKey.has(`${properEntity}::${nk}`)) {
+      mistaggedDeletes.push(f.id);
+    } else {
+      mistaggedFixes.push({
+        ...f,
+        entity_type: properEntity,
+        is_core: true,
+        is_custom: false,
+        updated_at: new Date().toISOString(),
+        version: (f.version || 1) + 1,
+        sync_status: 'pending'
+      });
+    }
+  }
+  if (mistaggedDeletes.length > 0) await db.field_registry.bulkDelete(mistaggedDeletes);
+  if (mistaggedFixes.length > 0) await db.field_registry.bulkPut(mistaggedFixes);
+
+  const nonCoreFields = allFacFields.filter(
+    (f) => !facCoreSet.has(normalizeFieldKey(f.key)) && !extraKeyToEntity.has(normalizeFieldKey(f.key))
+  );
+  const seenGroupLabel = new Set<string>();
+  const toSoftDelete: FieldRegistryRecord[] = [];
+  const removedKeys: string[] = [];
+  const now = new Date().toISOString();
+
+  for (const f of nonCoreFields) {
+    const lblNorm = normViLabelForDedup(f.label);
+    const glKey = `${normViLabelForDedup(f.group_l1)}|${normViLabelForDedup(f.group_l2)}|${lblNorm}`;
+    const hasData = hasAnyRealData(f.key);
+
+    if (!hasData && (coreLabels.has(lblNorm) || seenGroupLabel.has(glKey))) {
+      toSoftDelete.push({
+        ...f,
+        is_deleted: true,
+        updated_at: now,
+        version: (f.version || 1) + 1,
+        sync_status: 'pending'
+      });
+      removedKeys.push(f.key);
+    } else {
+      seenGroupLabel.add(glKey);
+    }
+  }
+
+  if (toSoftDelete.length > 0) {
+    await db.field_registry.bulkPut(toSoftDelete);
+    // Cắt các key rác vừa dọn khỏi wf_col_templates_v2 (localStorage + db.app_settings)
+    const removedSet = new Set(removedKeys);
+    try {
+      const rawTpls = localStorage.getItem(FACILITIES_COL_TEMPLATES_STORAGE_KEY);
+      if (rawTpls) {
+        const parsed = JSON.parse(rawTpls);
+        if (Array.isArray(parsed)) {
+          let tplChanged = false;
+          const cleanedTpls = parsed.map((t: any) => {
+            if (!Array.isArray(t?.cols)) return t;
+            const nextCols = t.cols.filter((k: string) => !removedSet.has(k));
+            if (nextCols.length !== t.cols.length) tplChanged = true;
+            return { ...t, cols: nextCols };
+          });
+          if (tplChanged) {
+            await saveFacilitiesColTemplatesToDb(cleanedTpls);
+          }
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  return { removedKeys };
 }
 
 /**
@@ -313,41 +554,53 @@ async function runSeedDefaultReferenceData(): Promise<{
   // Dọn trùng trước nếu IndexedDB đã bị lặp từ trước
   await deduplicateFieldRegistry();
 
-  // 1. Seed facility fields from field_registry_default.json if missing (deterministic ID + upsert by key)
-  const existingFacFields = await db.field_registry
-    .filter((f) => normalizeFieldEntityType(f.entity_type) === 'facility')
-    .count();
-
-  if (existingFacFields === 0) {
-    const res = await fetch(resolvePublicUrl('/data/field_registry_default.json'));
+  // 1. Idempotent seed/backfill facility core fields from field_registry_default.json on every startup
+  // (skipping deprecated 'farming_forms' and NEVER overwriting user edits or creating duplicates)
+  try {
+    const res = await fetch(resolvePublicUrl('/data/field_registry_default.json'), { cache: 'no-cache' });
     if (res.ok) {
       const rawList: any[] = await res.json();
-      const records: FieldRegistryRecord[] = rawList.map((item, idx) => ({
-        id: getCanonicalFieldRegistryId('facility', item.key),
-        entity_type: 'facility',
-        key: item.key,
-        label: item.label,
-        default_label: item.label,
-        group_l1: item.group_l1 ?? null,
-        group_l2: item.group_l2 ?? null,
-        data_type: item.data_type || 'text',
-        required: Boolean(item.required),
-        options: Array.isArray(item.options) ? item.options : [],
-        aliases: Array.isArray(item.aliases) ? item.aliases : [],
-        legacy_names: Array.isArray(item.legacy_names) ? item.legacy_names : [],
-        is_system_locked: Boolean(item.is_system_locked),
-        is_core: true,
-        is_violation: VIOLATION_DETAIL_KEYS.has(item.key),
-        order: item.order ?? idx + 1,
-        created_at: now,
-        updated_at: now,
-        version: 1,
-        is_deleted: false,
-        sync_status: 'synced'
-      }));
-      await upsertFieldRegistryByKey(records);
-      registrySeeded += records.length;
+      const existingAllFac = await db.field_registry
+        .filter((f) => normalizeFieldEntityType(f.entity_type) === 'facility')
+        .toArray();
+      const existingFacKeySet = new Set(existingAllFac.map((f) => normalizeFieldKey(f.key)));
+      const missingCoreRecords: FieldRegistryRecord[] = [];
+
+      for (let idx = 0; idx < rawList.length; idx++) {
+        const item = rawList[idx];
+        const nk = normalizeFieldKey(item?.key);
+        if (!nk || nk === 'farming_forms' || existingFacKeySet.has(nk)) continue;
+        missingCoreRecords.push({
+          id: getCanonicalFieldRegistryId('facility', item.key),
+          entity_type: 'facility',
+          key: item.key,
+          label: item.label,
+          default_label: item.label,
+          group_l1: item.group_l1 ?? null,
+          group_l2: item.group_l2 ?? null,
+          data_type: item.data_type || 'text',
+          required: Boolean(item.required),
+          options: Array.isArray(item.options) ? item.options : [],
+          aliases: Array.isArray(item.aliases) ? item.aliases : [],
+          legacy_names: Array.isArray(item.legacy_names) ? item.legacy_names : [],
+          is_system_locked: Boolean(item.is_system_locked),
+          is_core: true,
+          is_violation: VIOLATION_DETAIL_KEYS.has(item.key),
+          order: item.order ?? idx + 1,
+          created_at: now,
+          updated_at: now,
+          version: 1,
+          is_deleted: false,
+          sync_status: 'synced'
+        });
+      }
+      if (missingCoreRecords.length > 0) {
+        await upsertFieldRegistryByKey(missingCoreRecords);
+        registrySeeded += missingCoreRecords.length;
+      }
     }
+  } catch {
+    // non-fatal when offline without cache
   }
 
   // 2. Seed the remaining 5 entities if not yet present (non-destructive, deterministic ID)
@@ -432,24 +685,55 @@ async function runSeedDefaultReferenceData(): Promise<{
   await syncBreedingPurposesToFieldRegistry();
   await syncVnOptionsFromData();
 
-  // 5. Seed default app branding settings if empty
+  // 5. Seed default app branding settings if empty (version: 0, epoch 1970, is_customized: false so fresh devices NEVER overwrite customized branding!)
   const branding = await db.app_settings.get('branding');
   if (!branding) {
-    await db.app_settings.put({
-      ...createBaseMeta({ id: 'branding', sync_status: 'synced' }),
+    const defaultBranding = {
+      ...createBaseMeta({
+        id: 'branding',
+        created_at: DEFAULT_APP_EPOCH,
+        updated_at: DEFAULT_APP_EPOCH,
+        version: 0,
+        sync_status: 'synced'
+      }),
       key: 'branding',
-      app_name: 'Quản lý cơ sở nuôi động vật hoang dã',
-      app_subtitle: 'Kiểm lâm Việt Nam',
-      logo_base64: null
-    });
-  } else if (
-    branding.app_subtitle === 'Offline-first · Kiểm lâm Việt Nam' ||
-    branding.app_subtitle === 'Offline-first · Kiểm lâm VN'
-  ) {
-    await db.app_settings.update('branding', {
-      app_subtitle: 'Kiểm lâm Việt Nam',
-      updated_at: new Date().toISOString()
-    });
+      app_name: DEFAULT_APP_NAME,
+      app_subtitle: DEFAULT_APP_SUBTITLE,
+      logo_base64: null,
+      is_customized: false
+    };
+    await db.app_settings.put(defaultBranding);
+    mirrorBrandingToLocalStorage(defaultBranding);
+  } else {
+    const customized = isCustomizedBranding(branding);
+    const needsSubFix =
+      branding.app_subtitle === 'Offline-first · Kiểm lâm Việt Nam' ||
+      branding.app_subtitle === 'Offline-first · Kiểm lâm VN';
+    if (!customized && (branding.is_customized !== false || (branding.version || 0) !== 0 || branding.updated_at !== DEFAULT_APP_EPOCH || needsSubFix)) {
+      const normalizedDefault = {
+        ...branding,
+        app_subtitle: DEFAULT_APP_SUBTITLE,
+        is_customized: false,
+        version: 0,
+        updated_at: DEFAULT_APP_EPOCH,
+        sync_status: 'synced' as const
+      };
+      await db.app_settings.put(normalizedDefault);
+      mirrorBrandingToLocalStorage(normalizedDefault);
+    } else if (customized && (branding.is_customized !== true || needsSubFix)) {
+      const normalizedCustom = {
+        ...branding,
+        app_subtitle: needsSubFix ? DEFAULT_APP_SUBTITLE : branding.app_subtitle || DEFAULT_APP_SUBTITLE,
+        is_customized: true,
+        version: Math.max(2, Number(branding.version || 1)),
+        updated_at: branding.updated_at || new Date().toISOString(),
+        sync_status: 'pending' as const
+      };
+      await db.app_settings.put(normalizedCustom);
+      mirrorBrandingToLocalStorage(normalizedCustom);
+    } else {
+      mirrorBrandingToLocalStorage(branding);
+    }
   }
 
   // 6. Seed default report templates
@@ -838,6 +1122,7 @@ async function runSeedDefaultReferenceData(): Promise<{
 
   // Bảo vệ cuối: đảm bảo không còn bản lặp thừa nào sau khi seed & migration
   await deduplicateFieldRegistry();
+  await cleanupDuplicateLabelCustomFields();
 
   return { registrySeeded, refsSeeded };
 }
@@ -1295,6 +1580,40 @@ export async function runDataAudit(): Promise<DataWarningRecord[]> {
   const existingMap = new Map(existingWarnings.map((w) => [w.id, w]));
   const detected = new Map<string, DataWarningRecord>();
 
+  const speciesById = new Map(species.map((s) => [s.id, s]));
+  const invTotalByFacSp = new Map<string, number>();
+  for (const inv of inventories) {
+    const key = `${inv.facility_id}::${inv.species_id}`;
+    invTotalByFacSp.set(key, (invTotalByFacSp.get(key) || 0) + (inv.total || 0));
+  }
+  const speciesIdsByFac = new Map<string, Set<string>>();
+  for (const fs of facilitySpecies) {
+    if (!speciesIdsByFac.has(fs.facility_id)) speciesIdsByFac.set(fs.facility_id, new Set());
+    speciesIdsByFac.get(fs.facility_id)!.add(fs.species_id);
+  }
+  for (const inv of inventories) {
+    if (!speciesIdsByFac.has(inv.facility_id)) speciesIdsByFac.set(inv.facility_id, new Set());
+    speciesIdsByFac.get(inv.facility_id)!.add(inv.species_id);
+  }
+
+  const formatFacilityAddress = (f: Facility): string =>
+    [f.address_full, f.village, f.commune, f.province].map((x) => String(x || '').trim()).filter(Boolean).join(', ') ||
+    'Chưa có địa chỉ';
+
+  const formatFacilitySpecies = (facId: string): string => {
+    const spIds = [...(speciesIdsByFac.get(facId) || [])];
+    if (spIds.length === 0) return 'Chưa ghi nhận loài nuôi';
+    const parts = spIds.slice(0, 5).map((sid) => {
+      const sp = speciesById.get(sid);
+      const name = sp?.vietnamese_name || sp?.scientific_name || sid;
+      const qty = invTotalByFacSp.get(`${facId}::${sid}`);
+      return qty !== undefined ? `${name} (${qty})` : name;
+    });
+    return spIds.length > 5 ? `${parts.join(', ')} (+${spIds.length - 5} loài)` : parts.join(', ');
+  };
+
+  const facilityById = new Map(facilities.map((f) => [f.id, f]));
+
   const pushWarning = (
     keySuffix: string,
     params: Omit<DataWarningRecord, keyof BaseEntity | 'status' | 'ignore_reason'>
@@ -1309,6 +1628,14 @@ export async function runDataAudit(): Promise<DataWarningRecord[]> {
           ? 'ignored'
           : 'open';
 
+    let finalMessage = params.message;
+    if (params.entity_table === 'facilities' && !finalMessage.includes('Địa chỉ:')) {
+      const facObj = facilityById.get(params.entity_id);
+      if (facObj) {
+        finalMessage = `${finalMessage} | Địa chỉ: ${formatFacilityAddress(facObj)} | Loài nuôi: ${formatFacilitySpecies(facObj.id)}`;
+      }
+    }
+
     detected.set(id, {
       id,
       created_at: prev?.created_at || now,
@@ -1317,6 +1644,7 @@ export async function runDataAudit(): Promise<DataWarningRecord[]> {
       is_deleted: false,
       sync_status: 'pending',
       ...params,
+      message: finalMessage,
       status,
       ignore_reason: status === 'ignored' ? prev?.ignore_reason : undefined
     });
@@ -1425,21 +1753,33 @@ export async function runDataAudit(): Promise<DataWarningRecord[]> {
     }
   }
 
-  for (const [, list] of nameAddrMap.entries()) {
-    if (list.length > 1) {
-      for (const f of list) {
-        pushWarning(`${f.id}-dupname`, {
-          rule_code: 'FAC_07',
-          category: 'facility',
-          severity: 'warning',
-          entity_table: 'facilities',
-          entity_id: f.id,
-          entity_label: f.facility_name,
-          field_key: 'facility_name',
-          message: `Trùng tên cơ sở và địa chỉ với ${list.length - 1} hồ sơ khác`,
-          suggestion: 'Kiểm tra nguy cơ nhập trùng cơ sở trên cùng địa bàn'
-        });
-      }
+  // Quét trùng cơ sở toàn diện theo cùng 3 tiêu chí dùng chung (Tên cơ sở, Tên chủ cơ sở, Mã số — bỏ tiền tố "Hộ ông/bà", không đòi hỏi address_full)
+  // Chỉ báo DUY NHẤT 1 cảnh báo cho mỗi cặp (A, B), không báo lặp A trùng B rồi B trùng A!
+  const seenDupPairs = new Set<string>();
+  for (let i = 0; i < facilities.length; i++) {
+    const f = facilities[i];
+    const remaining = facilities.slice(i + 1);
+    if (remaining.length === 0) continue;
+    const dupHits = findDuplicateFacilities(f, remaining);
+    for (const hit of dupHits) {
+      const other = hit.existing;
+      const pairIds = [f.id, other.id].sort();
+      const pairKey = pairIds.join('__');
+      if (seenDupPairs.has(pairKey)) continue;
+      seenDupPairs.add(pairKey);
+
+      const reasonSummary = hit.reasons.map((r) => `${r.label} ("${r.value}")`).join(', ');
+      pushWarning(`${pairKey}-duppair`, {
+        rule_code: 'FAC_07',
+        category: 'facility',
+        severity: 'warning',
+        entity_table: 'facilities',
+        entity_id: f.id,
+        entity_label: `${f.facility_name} ↔ ${other.facility_name}`,
+        field_key: 'facility_name',
+        message: `Nghi trùng cơ sở (${reasonSummary}) | Cơ sở 1: "${f.facility_name}" [Địa chỉ: ${formatFacilityAddress(f)} · Loài nuôi: ${formatFacilitySpecies(f.id)}] | Cơ sở 2: "${other.facility_name}" [Địa chỉ: ${formatFacilityAddress(other)} · Loài nuôi: ${formatFacilitySpecies(other.id)}]`,
+        suggestion: 'Bấm "Gộp cơ sở trùng" để gộp loài/tồn kho/biến động/hồ sơ vào 1 cơ sở duy nhất hoặc mở hồ sơ kiểm tra lại'
+      });
     }
   }
 
@@ -1552,4 +1892,170 @@ export async function runDataAudit(): Promise<DataWarningRecord[]> {
   }
 
   return db.data_warnings.filter((w) => !w.is_deleted).toArray();
+}
+
+/**
+ * Gộp an toàn 2 cơ sở nuôi trùng nhau: giữ lại `keepId`, bổ sung thông tin còn thiếu từ `dropId`,
+ * chuyển toàn bộ loài nuôi, tồn kho 5 nhóm (cộng gộp nếu cùng loài), giao dịch, vi phạm, giấy tờ và lịch sử sang `keepId`,
+ * sau đó xóa mềm `dropId`.
+ */
+export async function mergeDuplicateFacilities(keepId: string, dropId: string): Promise<{ keepName: string; dropName: string }> {
+  if (!keepId || !dropId || keepId === dropId) {
+    throw new Error('Không thể gộp cùng một cơ sở');
+  }
+  const [keep, drop] = await Promise.all([db.facilities.get(keepId), db.facilities.get(dropId)]);
+  if (!keep || !drop) {
+    throw new Error('Không tìm thấy cơ sở cần gộp trong IndexedDB');
+  }
+
+  const now = new Date().toISOString();
+  const patch: Partial<Facility> = {
+    updated_at: now,
+    version: (keep.version || 1) + 1,
+    sync_status: 'pending'
+  };
+
+  const fillKeys: Array<keyof Facility> = [
+    'facility_code', 'code_issue_date', 'code_status',
+    'cites_code', 'cites_code_issue_date', 'cites_code_status',
+    'cites_secretariat_code', 'cites_secretariat_issue_date',
+    'business_reg_number', 'business_reg_issue_date', 'owner_tax_code',
+    'owner_name', 'owner_phone', 'owner_cccd', 'owner_cccd_issue_date', 'owner_cccd_place',
+    'owner_province', 'owner_commune', 'owner_village', 'owner_address_detail',
+    'manager_name', 'manager_phone', 'manager_cccd', 'manager_cccd_issue_date',
+    'province', 'commune', 'village', 'address_full', 'management_unit', 'note'
+  ];
+  for (const k of fillKeys) {
+    const kv = (keep as any)[k];
+    const dv = (drop as any)[k];
+    if ((kv === undefined || kv === null || String(kv).trim() === '') && dv !== undefined && dv !== null && String(dv).trim() !== '') {
+      (patch as any)[k] = dv;
+    }
+  }
+  if ((keep.lat === null || keep.lat === undefined) && drop.lat !== null && drop.lat !== undefined) patch.lat = drop.lat;
+  if ((keep.lng === null || keep.lng === undefined) && drop.lng !== null && drop.lng !== undefined) patch.lng = drop.lng;
+
+  await db.transaction(
+    'rw',
+    [
+      db.facilities,
+      db.facility_species,
+      db.inventory,
+      db.transactions,
+      db.violations,
+      db.documents,
+      db.facility_owner_history,
+      db.facility_code_history
+    ],
+    async () => {
+      await db.facilities.update(keep.id, patch);
+
+      const [keepFs, dropFs, keepInvs, dropInvs] = await Promise.all([
+        db.facility_species.filter((x) => !x.is_deleted && x.facility_id === keep.id).toArray(),
+        db.facility_species.filter((x) => !x.is_deleted && x.facility_id === drop.id).toArray(),
+        db.inventory.filter((x) => !x.is_deleted && x.facility_id === keep.id).toArray(),
+        db.inventory.filter((x) => !x.is_deleted && x.facility_id === drop.id).toArray()
+      ]);
+
+      const keepFsBySpecies = new Map(keepFs.map((x) => [x.species_id, x]));
+      const keepInvBySpecies = new Map(keepInvs.map((x) => [x.species_id, x]));
+
+      for (const fs of dropFs) {
+        const existingFs = keepFsBySpecies.get(fs.species_id);
+        if (existingFs) {
+          await db.facility_species.update(fs.id, {
+            is_deleted: true,
+            updated_at: now,
+            version: (fs.version || 1) + 1,
+            sync_status: 'pending'
+          });
+        } else {
+          await db.facility_species.update(fs.id, {
+            facility_id: keep.id,
+            updated_at: now,
+            version: (fs.version || 1) + 1,
+            sync_status: 'pending'
+          });
+          keepFsBySpecies.set(fs.species_id, { ...fs, facility_id: keep.id });
+        }
+      }
+
+      for (const inv of dropInvs) {
+        const existingInv = keepInvBySpecies.get(inv.species_id);
+        if (existingInv) {
+          const nextNums = {
+            bm_duc: (existingInv.bm_duc || 0) + (inv.bm_duc || 0),
+            bm_cai: (existingInv.bm_cai || 0) + (inv.bm_cai || 0),
+            k_duc: (existingInv.k_duc || 0) + (inv.k_duc || 0),
+            k_cai: (existingInv.k_cai || 0) + (inv.k_cai || 0),
+            k_cxd: (existingInv.k_cxd || 0) + (inv.k_cxd || 0)
+          };
+          await db.inventory.update(existingInv.id, {
+            ...nextNums,
+            total: computeInventoryTotal(nextNums),
+            updated_at: now,
+            version: (existingInv.version || 1) + 1,
+            sync_status: 'pending'
+          });
+          await db.inventory.update(inv.id, {
+            is_deleted: true,
+            updated_at: now,
+            version: (inv.version || 1) + 1,
+            sync_status: 'pending'
+          });
+        } else {
+          const targetFs = keepFsBySpecies.get(inv.species_id);
+          await db.inventory.update(inv.id, {
+            facility_id: keep.id,
+            facility_species_id: targetFs?.id || inv.facility_species_id,
+            updated_at: now,
+            version: (inv.version || 1) + 1,
+            sync_status: 'pending'
+          });
+        }
+      }
+
+      const dropTxs = await db.transactions
+        .filter((t) => !t.is_deleted && (t.facility_id === drop.id || t.increase_facility_id === drop.id || t.decrease_facility_id === drop.id))
+        .toArray();
+      for (const t of dropTxs) {
+        await db.transactions.update(t.id, {
+          facility_id: t.facility_id === drop.id ? keep.id : t.facility_id,
+          increase_facility_id: t.increase_facility_id === drop.id ? keep.id : t.increase_facility_id,
+          decrease_facility_id: t.decrease_facility_id === drop.id ? keep.id : t.decrease_facility_id,
+          updated_at: now,
+          version: (t.version || 1) + 1,
+          sync_status: 'pending'
+        });
+      }
+
+      for (const tbl of [db.violations, db.documents, db.facility_owner_history, db.facility_code_history] as const) {
+        const recs = await (tbl as any).filter((x: any) => !x.is_deleted && x.facility_id === drop.id).toArray();
+        for (const r of recs) {
+          await (tbl as any).update(r.id, {
+            facility_id: keep.id,
+            updated_at: now,
+            version: (r.version || 1) + 1,
+            sync_status: 'pending'
+          });
+        }
+      }
+
+      await db.facilities.update(drop.id, {
+        is_deleted: true,
+        updated_at: now,
+        version: (drop.version || 1) + 1,
+        sync_status: 'pending'
+      });
+    }
+  );
+
+  await logAudit(
+    'MERGE_DUPLICATE_FACILITY',
+    'facilities',
+    keep.id,
+    `Gộp cơ sở trùng "${drop.facility_name}" vào "${keep.facility_name}"`
+  );
+  await runDataAudit();
+  return { keepName: keep.facility_name, dropName: drop.facility_name };
 }

@@ -115,7 +115,7 @@
     "data_type": "text",
     "required": true,
     "options": [],
-    "aliases": [],
+    "aliases": ["Tên tiếng Việt", "Tên phổ thông", "Tên loài"],
     "legacy_names": [],
     "is_system_locked": false,
     "order": 9
@@ -141,7 +141,7 @@
     "data_type": "text",
     "required": true,
     "options": [],
-    "aliases": [],
+    "aliases": ["Tên khoa học (CITES)", "Tên Latin", "Scientific name"],
     "legacy_names": [],
     "is_system_locked": false,
     "order": 11
