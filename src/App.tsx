@@ -327,11 +327,29 @@ export const App: React.FC = () => {
       try {
         const res = await runFullSyncCycle({
           accessToken: resp.access_token,
-          configuredFolderId: getStoredDriveFolderId() || liveBadges?.driveFolderId || undefined
+          configuredFolderId: getStoredDriveFolderId() || liveBadges?.driveFolderId || undefined,
+          onConfirmFreshHydration: async (info) =>
+            confirm({
+              title: 'Nạp dữ liệu lần đầu từ Google Drive',
+              message: `Phát hiện dữ liệu trên Google Drive (${info.facilitiesCount} cơ sở · cập nhật lúc ${formatDateTimeVN(info.latestSyncedAt)} từ ${info.sourceDeviceName}). Bạn có muốn nạp toàn bộ dữ liệu từ Drive về máy này?`,
+              detail:
+                'Thiết bị hiện tại chưa có dữ liệu người dùng. Nạp trực tiếp từ Drive sẽ thay thế dữ liệu khởi tạo mặc định bằng bản chuẩn trên Drive (0 xung đột).',
+              confirmLabel: 'Nạp toàn bộ từ Drive',
+              cancelLabel: 'Để sau',
+              tone: 'primary'
+            })
         });
+        if (res.hydrationCancelled) {
+          showToast('Đã hủy nạp dữ liệu lần đầu từ Google Drive.');
+          return;
+        }
         setPeerDevices(res.peerDevices);
         if (res.conflicts.length > 0) setConflicts(res.conflicts);
-        showToast(`Đồng bộ tiếp thành công (${res.deviceFileName})!`);
+        showToast(
+          res.hydratedFromDrive
+            ? `Đã nạp toàn bộ dữ liệu từ Google Drive (${res.deviceFileName}) · 0 xung đột!`
+            : `Đồng bộ tiếp thành công (${res.deviceFileName})!`
+        );
       } finally {
         setIsSyncingNow(false);
       }

@@ -543,6 +543,13 @@ export async function seedDefaultReferenceData(): Promise<{
   return seedDefaultInFlight;
 }
 
+/**
+ * Mốc thời gian hằng số cố định cho toàn bộ dữ liệu seed mặc định (field_registry,
+ * classification_refs, breeding_purposes, report_templates, legal_documents).
+ * Không dùng Date.now() mỗi lần mở máy mới để tránh tạo sai lệch metadata giả khi đồng bộ Drive.
+ */
+export const SEED_TIMESTAMP = '2026-01-01T00:00:00.000Z';
+
 async function runSeedDefaultReferenceData(): Promise<{
   registrySeeded: number;
   refsSeeded: number;
@@ -550,6 +557,7 @@ async function runSeedDefaultReferenceData(): Promise<{
   let registrySeeded = 0;
   let refsSeeded = 0;
   const now = new Date().toISOString();
+  const seedTs = SEED_TIMESTAMP;
 
   // Dọn trùng trước nếu IndexedDB đã bị lặp từ trước
   await deduplicateFieldRegistry();
@@ -587,8 +595,8 @@ async function runSeedDefaultReferenceData(): Promise<{
           is_core: true,
           is_violation: VIOLATION_DETAIL_KEYS.has(item.key),
           order: item.order ?? idx + 1,
-          created_at: now,
-          updated_at: now,
+          created_at: seedTs,
+          updated_at: seedTs,
           version: 1,
           is_deleted: false,
           sync_status: 'synced'
@@ -631,8 +639,8 @@ async function runSeedDefaultReferenceData(): Promise<{
         is_system_locked: Boolean(item.is_system_locked),
         is_core: true,
         order: orderCounters[item.entity_type],
-        created_at: now,
-        updated_at: now,
+        created_at: seedTs,
+        updated_at: seedTs,
         version: 1,
         is_deleted: false,
         sync_status: 'synced'
@@ -660,8 +668,8 @@ async function runSeedDefaultReferenceData(): Promise<{
         vn_priority: Boolean(item.vn_priority),
         cites_appendix: item.cites_appendix || 'Không',
         vn_document_ref: item.vn_document_ref || '85/2025/TT-BNNMT',
-        created_at: now,
-        updated_at: now,
+        created_at: seedTs,
+        updated_at: seedTs,
         version: 1,
         is_deleted: false,
         sync_status: 'synced'
@@ -781,7 +789,7 @@ async function runSeedDefaultReferenceData(): Promise<{
   const purposeCount = await db.breeding_purposes.count();
   if (purposeCount === 0) {
     const purposeRecords: BreedingPurposeRecord[] = DEFAULT_BREEDING_PURPOSES.map((p) => ({
-      ...createBaseMeta({ id: `purpose-${p.code}`, sync_status: 'synced' }),
+      ...createBaseMeta({ id: `purpose-${p.code}`, created_at: seedTs, updated_at: seedTs, sync_status: 'synced' }),
       code: p.code,
       name: p.name,
       description: p.description
@@ -847,7 +855,7 @@ async function runSeedDefaultReferenceData(): Promise<{
   if (tplCount === 0) {
     await db.report_templates.bulkPut([
       {
-        ...createBaseMeta({ id: 'tpl-quarterly-general', sync_status: 'synced' }),
+        ...createBaseMeta({ id: 'tpl-quarterly-general', created_at: seedTs, updated_at: seedTs, sync_status: 'synced' }),
         template_code: 'BC-QUY-01',
         name: 'Báo cáo định kỳ hàng Quý tình hình gây nuôi ĐVHD',
         period_type: 'Quý',
@@ -867,7 +875,7 @@ async function runSeedDefaultReferenceData(): Promise<{
         description: 'Tổng hợp số lượng cơ sở, loài, cá thể và biến động nhập/xuất trong kỳ theo Thông tư 85/2025/TT-BNNMT.'
       },
       {
-        ...createBaseMeta({ id: 'tpl-biannual-cites', sync_status: 'synced' }),
+        ...createBaseMeta({ id: 'tpl-biannual-cites', created_at: seedTs, updated_at: seedTs, sync_status: 'synced' }),
         template_code: 'BC-6TH-CITES',
         name: 'Báo cáo 6 tháng quản lý loài nguy cấp, quý, hiếm & CITES',
         period_type: '6 tháng',
@@ -884,7 +892,7 @@ async function runSeedDefaultReferenceData(): Promise<{
         description: 'Phục vụ rà soát mã số cơ sở nuôi nhóm IB, IIB và Phụ lục CITES I, II.'
       },
       {
-        ...createBaseMeta({ id: 'tpl-annual-summary', sync_status: 'synced' }),
+        ...createBaseMeta({ id: 'tpl-annual-summary', created_at: seedTs, updated_at: seedTs, sync_status: 'synced' }),
         template_code: 'BC-NAM-TH',
         name: 'Báo cáo tổng kết Năm công tác quản lý cơ sở nuôi & xử lý vi phạm',
         period_type: 'Năm',
@@ -908,7 +916,7 @@ async function runSeedDefaultReferenceData(): Promise<{
   const syncMeta = await db.sync_metadata.get('sync-primary');
   if (!syncMeta) {
     await db.sync_metadata.put({
-      ...createBaseMeta({ id: 'sync-primary', sync_status: 'synced' }),
+      ...createBaseMeta({ id: 'sync-primary', created_at: seedTs, updated_at: seedTs, sync_status: 'synced' }),
       key: 'primary',
       drive_file_id: '',
       drive_folder_id: '',
@@ -931,7 +939,7 @@ async function runSeedDefaultReferenceData(): Promise<{
   if (legalDocCount === 0) {
     await db.legal_documents.bulkPut([
       {
-        ...createBaseMeta({ id: 'ldoc-85-2025-tt-bnnmt', sync_status: 'synced' }),
+        ...createBaseMeta({ id: 'ldoc-85-2025-tt-bnnmt', created_at: seedTs, updated_at: seedTs, sync_status: 'synced' }),
         code: '85/2025/TT-BNNMT',
         domain: 'VN_APPENDIX',
         title: 'Thông tư 85/2025/TT-BNNMT quy định danh mục loài nguy cấp, quý, hiếm và quản lý gây nuôi ĐVHD',
@@ -942,7 +950,7 @@ async function runSeedDefaultReferenceData(): Promise<{
         applied_at: '2026-01-01T00:00:00.000Z'
       },
       {
-        ...createBaseMeta({ id: 'ldoc-66-2026-tt-bnnmt', sync_status: 'synced' }),
+        ...createBaseMeta({ id: 'ldoc-66-2026-tt-bnnmt', created_at: seedTs, updated_at: seedTs, sync_status: 'synced' }),
         code: '66/2026/TT-BNNMT',
         domain: 'VN_APPENDIX',
         title: 'Thông tư quy định về Danh mục, chế độ quản lý loài nguy cấp, quý, hiếm và thực thi Công ước CITES',
@@ -954,7 +962,7 @@ async function runSeedDefaultReferenceData(): Promise<{
         status: '2027-01-15' <= todayLegalISO ? 'READY_TO_APPLY' : 'PENDING_EFFECTIVE'
       },
       {
-        ...createBaseMeta({ id: 'ldoc-cites-cop20', sync_status: 'synced' }),
+        ...createBaseMeta({ id: 'ldoc-cites-cop20', created_at: seedTs, updated_at: seedTs, sync_status: 'synced' }),
         code: 'CITES-CoP20',
         domain: 'CITES_APPENDIX',
         title: 'Phụ lục CITES cập nhật theo Hội nghị các nước thành viên CoP20 (hiệu lực chính)',
@@ -965,7 +973,7 @@ async function runSeedDefaultReferenceData(): Promise<{
         applied_at: '2026-03-05T00:00:00.000Z'
       },
       {
-        ...createBaseMeta({ id: 'ldoc-cites-cop20-delayed', sync_status: 'synced' }),
+        ...createBaseMeta({ id: 'ldoc-cites-cop20-delayed', created_at: seedTs, updated_at: seedTs, sync_status: 'synced' }),
         code: 'CITES-CoP20-2027',
         domain: 'CITES_APPENDIX',
         title: 'Phụ lục CITES CoP20 — Mốc áp dụng muộn 18 tháng',

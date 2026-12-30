@@ -74,11 +74,22 @@ export interface ConflictItem {
   cloudDeviceType?: DeviceType;
 }
 
+export interface FreshDriveHydrationInfo {
+  facilitiesCount: number;
+  totalRecordsCount: number;
+  latestSyncedAt: string;
+  sourceDeviceName: string;
+  peerDevicesCount: number;
+}
+
 export interface SyncResult {
   merged: Record<string, SyncRecord[]>;
   conflicts: ConflictItem[];
   uploaded: boolean;
   modifiedTime: string;
+  hydratedFromDrive?: boolean;
+  hydrationCancelled?: boolean;
+  pendingFreshHydration?: FreshDriveHydrationInfo;
 }
 
 export interface PdfHook {
@@ -97,7 +108,18 @@ const API = 'https://www.googleapis.com/drive/v3/files/';
 const API_LIST = 'https://www.googleapis.com/drive/v3/files';
 const UP = 'https://www.googleapis.com/upload/drive/v3/files/';
 const UP_CREATE = 'https://www.googleapis.com/upload/drive/v3/files';
-const SKIP = new Set(['created_at', 'updated_at', 'version', 'resolved_against', 'sync_status']);
+const SKIP = new Set([
+  'created_at',
+  'updated_at',
+  'version',
+  'resolved_against',
+  'sync_status',
+  'device_id',
+  'devId',
+  'sync_version',
+  'last_synced_at',
+  'last_modified_time'
+]);
 const GIS_SCRIPT_URL = 'https://accounts.google.com/gsi/client';
 export const GOOGLE_DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.file';
 
@@ -380,6 +402,75 @@ const eq = (a: unknown, b: unknown): boolean =>
 
 const diff = (a: SyncRecord, b: SyncRecord): string[] =>
   [...new Set([...Object.keys(a), ...Object.keys(b)])].filter((k) => !SKIP.has(k) && !eq(a[k], b[k]));
+
+/**
+ * So sánh 2 bản ghi theo ngữ nghĩa nghiệp vụ (Semantic Diff):
+ * bỏ qua thứ tự key JSON và toàn bộ trường metadata kỹ thuật trong SKIP
+ * (created_at, updated_at, version, sync_status, device_id, sync_version...).
+ */
+export const semanticRecordEq = (a: SyncRecord, b: SyncRecord): boolean => diff(a, b).length === 0;
+
+/**
+ * Các bảng chứa dữ liệu nghiệp vụ do người dùng nhập/sửa (không phải dữ liệu seed mặc định).
+ */
+const USER_DATA_TABLES = [
+  'facilities',
+  'facility_owner_history',
+  'facility_code_history',
+  'species',
+  'facility_species',
+  'inventory',
+  'transactions',
+  'violations',
+  'documents',
+  'custom_species_overrides'
+] as const;
+
+/**
+ * Xác định thiết bị đang ở trạng thái máy mới hoàn toàn (Fresh Device):
+ * - Chưa có baseline đồng bộ trước đó (`base` rỗng và `lastSyncedAt` rỗng)
+ * - Chưa có bất kỳ bản ghi nghiệp vụ nào do người dùng nhập (0 cơ sở nuôi, 0 tồn kho, 0 giao dịch, 0 loài nuôi...)
+ * - Chưa tùy chỉnh branding (tên app / logo).
+ */
+export function isFreshDeviceForHydration(
+  localData: Record<string, SyncRecord[]>,
+  base: Record<string, number>,
+  lastSyncedAt?: string
+): boolean {
+  if (Object.keys(base || {}).length > 0) return false;
+  if (String(lastSyncedAt || '').trim()) return false;
+
+  for (const t of USER_DATA_TABLES) {
+    const activeCount = (localData[t] || []).filter((r) => !r.is_deleted).length;
+    if (activeCount > 0) return false;
+  }
+
+  const brandingRec = (localData.app_settings || []).find((r) => r.id === 'branding');
+  if (brandingRec && isCustomizedBranding(brandingRec as any)) return false;
+
+  return true;
+}
+
+/**
+ * Nạp sạch toàn bộ dữ liệu từ cloudCombined cho thiết bị mới (0 xung đột).
+ */
+export function hydrateMergedFromCloudCombined(
+  cloudCombined: Record<string, Map<string, { rec: SyncRecord; deviceName: string; deviceType: DeviceType }>>
+): {
+  merged: Record<string, SyncRecord[]>;
+  conflicts: ConflictItem[];
+  conflictKeys: Set<string>;
+} {
+  const merged: Record<string, SyncRecord[]> = {};
+  for (const [table, map] of Object.entries(cloudCombined)) {
+    merged[table] = [...map.values()].map((entry) => entry.rec);
+  }
+  return {
+    merged,
+    conflicts: [],
+    conflictKeys: new Set<string>()
+  };
+}
 
 const suggest = (l: SyncRecord, c: SyncRecord): ConflictItem['suggestedAction'] => {
   if (l.is_deleted !== c.is_deleted) return 'manual';
@@ -1226,8 +1317,13 @@ export function mergeTableRecords(
         out.push(c);
         continue;
       }
-      if (eq(l, c)) out.push(c);
-      else if (l.resolved_against === c.version) out.push(l);
+      if (semanticRecordEq(l, c)) {
+        out.push(
+          shouldPeerRecordWin(c, l)
+            ? { ...c, version: Math.max(l.version || 1, c.version || 1) }
+            : { ...l, version: Math.max(l.version || 1, c.version || 1) }
+        );
+      } else if (l.resolved_against === c.version) out.push(l);
       else {
         const b = base[`${table}:${id}`] ?? 0;
         const lc = l.version > b;
@@ -1330,7 +1426,12 @@ export async function syncDeviceFileWithDrive(
   dongBoFolderId: string,
   devId: string,
   localData: Record<string, SyncRecord[]>,
-  deviceMeta?: { device_name: string; device_type?: DeviceType }
+  deviceMeta?: { device_name: string; device_type?: DeviceType },
+  options?: {
+    lastSyncedAt?: string;
+    onConfirmFreshHydration?: (info: FreshDriveHydrationInfo) => Promise<boolean>;
+    forceHydrateFromDrive?: boolean;
+  }
 ): Promise<
   SyncResult & {
     deviceFileName: string;
@@ -1407,23 +1508,78 @@ export async function syncDeviceFileWithDrive(
 
   // Strip large base64 strings from local payload before comparing & uploading
   const cleanLocalData = stripLargeBase64ForSync(localData);
-  const isFreshDevice = (cleanLocalData.facilities || []).filter((f) => !f.is_deleted).length === 0;
   const base = loadBase(`dev:${dongBoFolderId}:${shortId}`);
+  const isFreshDevice = isFreshDeviceForHydration(cleanLocalData, base, options?.lastSyncedAt);
+  const hasCloudData = Object.values(cloudCombined).some((m) => m.size > 0);
   const merged: Record<string, SyncRecord[]> = {};
   const conflicts: ConflictItem[] = [];
   const conflictKeys = new Set<string>();
+  let hydratedFromDrive = false;
 
-  for (const table of new Set([...Object.keys(cleanLocalData), ...Object.keys(cloudCombined)])) {
-    const res = mergeTableRecords(
-      table,
-      cleanLocalData[table] ?? [],
-      cloudCombined[table] ?? new Map(),
-      base,
-      { isFreshDevice }
-    );
-    merged[table] = res.out;
-    conflicts.push(...res.conflicts);
-    for (const ck of res.conflictKeys) conflictKeys.add(ck);
+  if (isFreshDevice && hasCloudData) {
+    const cloudFacilitiesCount = [...(cloudCombined.facilities?.values() || [])].filter(
+      (entry) => !entry.rec.is_deleted
+    ).length;
+    const totalRecordsCount = Object.values(cloudCombined).reduce((sum, m) => sum + m.size, 0);
+    const remotePeers = peerDevices
+      .filter((p) => !p.is_current)
+      .sort((a, b) => tm(b.synced_at) - tm(a.synced_at));
+    const latestPeer = remotePeers[0] || peerDevices[0];
+    const hydrationInfo: FreshDriveHydrationInfo = {
+      facilitiesCount: cloudFacilitiesCount,
+      totalRecordsCount,
+      latestSyncedAt: latestPeer?.synced_at || new Date().toISOString(),
+      sourceDeviceName: latestPeer?.device_name || 'Google Drive',
+      peerDevicesCount: remotePeers.length || peerDevices.length
+    };
+
+    if (options?.onConfirmFreshHydration) {
+      const confirmed = await options.onConfirmFreshHydration(hydrationInfo);
+      if (!confirmed) {
+        return {
+          merged: {},
+          conflicts: [],
+          uploaded: false,
+          modifiedTime: '',
+          deviceFileName,
+          scannedFiles: files.length,
+          peerDevices,
+          hydratedFromDrive: false,
+          hydrationCancelled: true
+        };
+      }
+    } else if (!options?.forceHydrateFromDrive) {
+      // Auto-sync ngầm trên máy mới chưa xác nhận nạp lần đầu: không tạo xung đột giả, chờ người dùng xác nhận
+      return {
+        merged: {},
+        conflicts: [],
+        uploaded: false,
+        modifiedTime: '',
+        deviceFileName,
+        scannedFiles: files.length,
+        peerDevices,
+        hydratedFromDrive: false,
+        pendingFreshHydration: hydrationInfo
+      };
+    }
+
+    const hydrated = hydrateMergedFromCloudCombined(cloudCombined);
+    Object.assign(merged, hydrated.merged);
+    hydratedFromDrive = true;
+  } else {
+    const isZeroFacilityLocal = (cleanLocalData.facilities || []).filter((f) => !f.is_deleted).length === 0;
+    for (const table of new Set([...Object.keys(cleanLocalData), ...Object.keys(cloudCombined)])) {
+      const res = mergeTableRecords(
+        table,
+        cleanLocalData[table] ?? [],
+        cloudCombined[table] ?? new Map(),
+        base,
+        { isFreshDevice: isZeroFacilityLocal }
+      );
+      merged[table] = res.out;
+      conflicts.push(...res.conflicts);
+      for (const ck of res.conflictKeys) conflictKeys.add(ck);
+    }
   }
 
   // Persist unresolved conflict snapshots in IndexedDB so closing the app never loses them
@@ -1496,6 +1652,7 @@ export async function syncDeviceFileWithDrive(
     conflicts,
     uploaded: true,
     modifiedTime: upRes.modifiedTime || nowIso,
+    hydratedFromDrive,
     deviceFileName,
     scannedFiles: Math.max(1, files.length),
     peerDevices: finalPeers

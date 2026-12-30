@@ -594,17 +594,35 @@ export const SyncBackupModule: React.FC<Props> = ({
       const res = await runFullSyncCycle({
         accessToken: accessToken.trim(),
         configuredFolderId: folderId || undefined,
-        onStatus: setSyncProgress
+        onStatus: setSyncProgress,
+        onConfirmFreshHydration: async (info) => {
+          return confirm({
+            title: 'Nạp dữ liệu lần đầu từ Google Drive',
+            message: `Phát hiện dữ liệu trên Google Drive (${info.facilitiesCount} cơ sở · cập nhật lúc ${formatDateTimeVN(info.latestSyncedAt)} từ ${info.sourceDeviceName}). Bạn có muốn nạp toàn bộ dữ liệu từ Drive về máy này?`,
+            detail:
+              'Thiết bị hiện tại chưa có dữ liệu người dùng. Nạp trực tiếp từ Drive sẽ thay thế dữ liệu khởi tạo mặc định bằng bản chuẩn trên Drive (0 xung đột) và không ảnh hưởng dữ liệu trên các máy khác.',
+            confirmLabel: 'Nạp toàn bộ từ Drive',
+            cancelLabel: 'Để sau',
+            tone: 'primary'
+          });
+        }
       });
+
+      if (res.hydrationCancelled) {
+        showToast('Đã hủy nạp dữ liệu lần đầu từ Google Drive.');
+        return;
+      }
 
       setPeerDevices(res.peerDevices);
       setConflicts(res.conflicts);
       setFieldChoices({});
       setWinMirrorTick((t) => t + 1);
       showToast(
-        res.conflicts.length > 0
-          ? `Đã quét ${res.scannedFiles} thiết bị, phát hiện ${res.conflicts.length} xung đột cần duyệt!`
-          : `Đồng bộ thành công (${res.deviceFileName}) · Đẩy ${res.uploadedPendingCount} file · Tải Windows ${res.mirroredToWindowsCount} file${res.usbSkippedCount ? ` (nhận diện sẵn ${res.usbSkippedCount} file USB)` : ''}!`
+        res.hydratedFromDrive
+          ? `Đã nạp toàn bộ dữ liệu từ Google Drive về máy này (${res.deviceFileName}) · 0 xung đột!`
+          : res.conflicts.length > 0
+            ? `Đã quét ${res.scannedFiles} thiết bị, phát hiện ${res.conflicts.length} xung đột cần duyệt!`
+            : `Đồng bộ thành công (${res.deviceFileName}) · Đẩy ${res.uploadedPendingCount} file · Tải Windows ${res.mirroredToWindowsCount} file${res.usbSkippedCount ? ` (nhận diện sẵn ${res.usbSkippedCount} file USB)` : ''}!`
       );
     } catch (err: any) {
       if (err instanceof DriveAuthExpiredError || err?.code === 'DRIVE_AUTH_EXPIRED') {
@@ -727,6 +745,63 @@ export const SyncBackupModule: React.FC<Props> = ({
     await savePendingConflictsToDb(remaining);
     setFieldChoices({});
     showToast(`Đã lưu quyết định xử lý xung đột (phiên bản v${resolved.version})!`);
+  };
+
+  const handleResolveAllConflicts = async (mode: 'keep_local' | 'keep_cloud') => {
+    if (conflicts.length === 0) return;
+    const total = conflicts.length;
+    const modeLabel = mode === 'keep_cloud' ? 'bản Google Drive' : 'bản trên máy này';
+    const tableCounts = new Map<string, number>();
+    for (const c of conflicts) {
+      tableCounts.set(c.table, (tableCounts.get(c.table) || 0) + 1);
+    }
+    const tableSummary = [...tableCounts.entries()]
+      .map(([t, n]) => `${t} (${n})`)
+      .join(', ');
+
+    const ok = await confirm({
+      title:
+        mode === 'keep_cloud'
+          ? `Xác nhận giữ tất cả bản Drive (${total} bản ghi)`
+          : `Xác nhận giữ tất cả bản máy (${total} bản ghi)`,
+      message: `Bạn có chắc muốn áp dụng "${modeLabel}" cho toàn bộ ${total} bản ghi đang xung đột?`,
+      detail: `Các bảng bị tác động: ${tableSummary}. Quyết định sẽ được lưu vào IndexedDB và đồng bộ ở lần sync kế tiếp.`,
+      confirmLabel: mode === 'keep_cloud' ? `Giữ tất cả bản Drive (${total})` : `Giữ tất cả bản máy (${total})`,
+      cancelLabel: 'Hủy',
+      tone: 'warning'
+    });
+    if (!ok) return;
+
+    const nowIso = new Date().toISOString();
+    const byTable = new Map<string, SyncRecord[]>();
+    for (const c of conflicts) {
+      const resolved = resolveConflict(c, mode);
+      const list = byTable.get(c.table) || [];
+      list.push({
+        ...resolved,
+        created_at: c.local.created_at || c.cloud.created_at || nowIso,
+        sync_status: 'pending'
+      });
+      byTable.set(c.table, list);
+    }
+
+    for (const [table, recs] of byTable.entries()) {
+      if ((db as any)[table]) {
+        await (db as any)[table].bulkPut(recs);
+      }
+    }
+
+    await logAudit(
+      'RESOLVE_CONFLICT_BATCH',
+      'sync_metadata',
+      mode,
+      `Giải quyết hàng loạt ${total} xung đột theo chế độ ${mode} (${tableSummary})`
+    );
+    setConflicts([]);
+    await savePendingConflictsToDb([]);
+    setFieldChoices({});
+    setExpandedConflictFields({});
+    showToast(`Đã áp dụng ${modeLabel} cho toàn bộ ${total} bản ghi xung đột!`);
   };
 
   const handleTestAttachmentRule = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -1025,9 +1100,29 @@ export const SyncBackupModule: React.FC<Props> = ({
                 Bản ghi <b>“{activeConflict.local.facility_name || activeConflict.id}”</b> được sửa đồng thời trên máy này và trên Drive. Chưa có dữ liệu nào bị tự động ghi đè.
               </p>
             </div>
-            <span className="text-xs font-semibold bg-amber-200 text-amber-900 rounded-full px-3 py-1">
-              Xung đột 1/{conflicts.length}
-            </span>
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-xs font-semibold bg-amber-200 text-amber-900 rounded-full px-3 py-1">
+                Xung đột 1/{conflicts.length}
+              </span>
+              {conflicts.length > 0 && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => void handleResolveAllConflicts('keep_cloud')}
+                    className="h-8 px-3 rounded-lg bg-forest-600 hover:bg-forest-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 shadow-sm"
+                  >
+                    <Cloud className="w-3.5 h-3.5" /> Giữ tất cả bản Drive ({conflicts.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleResolveAllConflicts('keep_local')}
+                    className="h-8 px-3 rounded-lg border border-amber-500 bg-white hover:bg-amber-100 text-amber-950 text-xs font-semibold inline-flex items-center gap-1.5"
+                  >
+                    <Laptop className="w-3.5 h-3.5" /> Giữ tất cả bản máy ({conflicts.length})
+                  </button>
+                </>
+              )}
+            </div>
           </div>
 
           <div className="bg-white rounded-xl border border-forest-200 overflow-hidden">

@@ -32,6 +32,7 @@ import {
   trashDriveFileOrFolder,
   uploadBinaryToDrive,
   type ConflictItem,
+  type FreshDriveHydrationInfo,
   type PeerDeviceInfo,
   type SyncRecord
 } from './driveSyncEngine';
@@ -1280,12 +1281,16 @@ export interface FullSyncSummary {
   mirroredToWindowsCount: number;
   usbSkippedCount: number;
   modifiedTime: string;
+  hydratedFromDrive?: boolean;
+  hydrationCancelled?: boolean;
+  pendingFreshHydration?: FreshDriveHydrationInfo;
 }
 
 export async function runFullSyncCycle(params: {
   accessToken: string;
   configuredFolderId?: string;
   onStatus?: (msg: string) => void;
+  onConfirmFreshHydration?: (info: FreshDriveHydrationInfo) => Promise<boolean>;
 }): Promise<FullSyncSummary> {
   if (syncInProgress) {
     throw new Error('Đang có tiến trình đồng bộ khác đang chạy...');
@@ -1294,7 +1299,7 @@ export async function runFullSyncCycle(params: {
 
   try {
     const profile = getDeviceProfile();
-    const { configuredFolderId, onStatus } = params;
+    const { configuredFolderId, onStatus, onConfirmFreshHydration } = params;
     const accessToken = await ensureValidDriveToken(params.accessToken);
 
     onStatus?.('Đang kiểm tra cây thư mục QL_DVHD trên Google Drive...');
@@ -1303,18 +1308,50 @@ export async function runFullSyncCycle(params: {
     // Step A: Push & Pull lightweight JSON (Stream 1)
     onStatus?.('Đang đồng bộ dữ liệu lõi JSON...');
     await ensureFacilitiesColTemplatesInDb();
+    const existingSyncMeta = await db.sync_metadata.get('sync-primary');
     const localPayload: Record<string, SyncRecord[]> = {};
     for (const t of SYNC_TABLES) {
       localPayload[t] = await (db as any)[t].toArray();
     }
 
-    let syncRes = await syncDeviceFileWithDrive(accessToken, tree.dongBoFolderId, profile.devId, localPayload, {
-      device_name: profile.device_name,
-      device_type: profile.device_type
-    });
+    let syncRes = await syncDeviceFileWithDrive(
+      accessToken,
+      tree.dongBoFolderId,
+      profile.devId,
+      localPayload,
+      {
+        device_name: profile.device_name,
+        device_type: profile.device_type
+      },
+      {
+        lastSyncedAt: existingSyncMeta?.last_synced_at || '',
+        onConfirmFreshHydration
+      }
+    );
+
+    if (syncRes.hydrationCancelled || syncRes.pendingFreshHydration) {
+      return {
+        deviceFileName: syncRes.deviceFileName,
+        scannedFiles: syncRes.scannedFiles,
+        peerDevices: syncRes.peerDevices,
+        conflicts: [],
+        uploadedPendingCount: 0,
+        movedFoldersCount: 0,
+        mirroredToWindowsCount: 0,
+        usbSkippedCount: 0,
+        modifiedTime: syncRes.modifiedTime,
+        hydratedFromDrive: false,
+        hydrationCancelled: syncRes.hydrationCancelled,
+        pendingFreshHydration: syncRes.pendingFreshHydration
+      };
+    }
 
     for (const t of SYNC_TABLES) {
       if (Array.isArray(syncRes.merged[t])) {
+        if (syncRes.hydratedFromDrive) {
+          // Nạp sạch dữ liệu cho máy mới: xóa sạch bản seed cục bộ trước khi nạp để tránh tồn dư bản ghi rác
+          await (db as any)[t].clear();
+        }
         if (t === 'field_registry') {
           await upsertFieldRegistryByKey(
             syncRes.merged[t].map((r) => ({ ...r, sync_status: 'synced' })) as any
@@ -1613,7 +1650,8 @@ export async function runFullSyncCycle(params: {
       movedFoldersCount,
       mirroredToWindowsCount,
       usbSkippedCount,
-      modifiedTime: syncRes.modifiedTime
+      modifiedTime: syncRes.modifiedTime,
+      hydratedFromDrive: syncRes.hydratedFromDrive
     };
   } finally {
     syncInProgress = false;
