@@ -3,15 +3,13 @@ import { useConfirm } from '../components/ConfirmProvider';
 import {
   AlertTriangle,
   Building2,
-  Check,
   Download,
   ExternalLink,
   FileText,
   Plus,
   RotateCcw,
   Search,
-  Trash2,
-  Undo2
+  Trash2
 } from 'lucide-react';
 import { logAudit, type Facility, type ManagementUnitRecord } from '../db/database';
 import {
@@ -61,29 +59,6 @@ export const Mau41PreviewEditor: React.FC<Props> = ({
   const [activeIdx, setActiveIdx] = useState<number>(0);
   const [loading, setLoading] = useState<boolean>(false);
   const [exporting, setExporting] = useState<null | 'excel_all' | 'word_all' | 'excel_one' | 'word_one'>(null);
-  // *Thử nghiệm 1: cỡ chữ 13 cho mọi ô ngoài bảng biểu & ngoài khối Nơi nhận (Chấp nhận / Không)
-  const [expFont13Status, setExpFont13Status] = useState<'pending' | 'accepted' | 'reverted'>(() => {
-    const saved = localStorage.getItem('mau41_exp_font13_status');
-    if (saved === 'accepted' || saved === 'reverted') return saved;
-    return 'pending';
-  });
-  const expFont13Active = expFont13Status !== 'reverted';
-
-  // *Test v3 (Mẫu 41): Trừ cột Tên loài nuôi giữ nguyên, các cột khác căn giữa trên dưới & trái phải; 1 cơ sở không tách qua 2 trang
-  const [testV3Status, setTestV3Status] = useState<'pending' | 'accepted' | 'reverted'>(() => {
-    const saved = localStorage.getItem('report_test_v3_status');
-    if (saved === 'accepted' || saved === 'reverted') return saved;
-    return 'pending';
-  });
-  const testV3Active = testV3Status !== 'reverted';
-
-  // *Test đánh số trang Word & PDF (cỡ nhỏ 8.5pt, trừ trang đầu, nằm trong lề dưới không ảnh hưởng nội dung)
-  const [testPageNumStatus, setTestPageNumStatus] = useState<'pending' | 'accepted' | 'reverted'>(() => {
-    const saved = localStorage.getItem('report_test_pagenum_status');
-    if (saved === 'accepted' || saved === 'reverted') return saved;
-    return 'pending';
-  });
-  const testPageNumActive = testPageNumStatus !== 'reverted';
 
   const facilityOptions = useMemo(() => {
     return sortFacilitiesABC(facilities.filter((f) => !f.is_deleted)).map((f) => {
@@ -265,9 +240,9 @@ export const Mau41PreviewEditor: React.FC<Props> = ({
       if (kind === 'excel_all' || kind === 'excel_one') {
         const fname = `Bao_cao_Mau_41_${baseSlug}_${dateTag}.xlsx`;
         const { exportMau41Excel } = await import('../utils/mau41ExportHelper');
-      await exportMau41Excel(targetList, fname, {
-          expFont13: expFont13Active,
-          testV3: testV3Active
+        await exportMau41Excel(targetList, fname, {
+          expFont13: true,
+          testV3: true
         });
         await logAudit(
           'EXPORT_MAU_41_EXCEL',
@@ -279,10 +254,10 @@ export const Mau41PreviewEditor: React.FC<Props> = ({
       } else {
         const fname = `Bao_cao_Mau_41_${baseSlug}_${dateTag}.docx`;
         const { exportMau41Word } = await import('../utils/mau41ExportHelper');
-      await exportMau41Word(targetList, fname, {
-          expFont13: expFont13Active,
-          testV3: testV3Active,
-          testPageNum: testPageNumActive
+        await exportMau41Word(targetList, fname, {
+          expFont13: true,
+          testV3: true,
+          testPageNum: true
         });
         await logAudit(
           'EXPORT_MAU_41_WORD',
@@ -362,10 +337,10 @@ export const Mau41PreviewEditor: React.FC<Props> = ({
                   const yearTag = reportDate?.slice(0, 4) || String(new Date().getFullYear());
                   const pdfName = `Mau_41_${baseSlug}_${yearTag}_${formatDateForFilename()}.pdf`;
                   const { exportMau41Pdf } = await import('../utils/reportPdfPrintHelper');
-      await exportMau41Pdf(reports, pdfName, {
-                    expFont13: expFont13Active,
-                    testV3: testV3Active,
-                    testPageNum: testPageNumActive
+                  await exportMau41Pdf(reports, pdfName, {
+                    expFont13: true,
+                    testV3: true,
+                    testPageNum: true
                   });
                   showToast(`Đã tạo và tải xuống file PDF "${pdfName}" (${reports.length} cơ sở)!`);
                 } catch (err: any) {
@@ -564,102 +539,6 @@ export const Mau41PreviewEditor: React.FC<Props> = ({
                   {idx + 1}. {rep.facility_name} ({rep.animals.length} loài)
                 </button>
               ))}
-            </div>
-          </div>
-        )}
-        {/* *Test đánh số trang Word & PDF Banner: Chấp nhận / Không */}
-        {testPageNumStatus === 'pending' && (
-          <div className="pt-2.5 border-t border-emerald-200/80 flex flex-wrap items-center justify-between gap-2 text-xs">
-            <div className="text-indigo-950 bg-indigo-50 border border-indigo-300 rounded-lg px-2.5 py-1.5 flex-1 min-w-[260px]">
-              <b>*Test (Đánh số trang Word &amp; PDF):</b> Tự động đánh số trang cỡ nhỏ (8.5pt, căn giữa lề dưới), <b>không đánh số trang đầu</b>, nằm hoàn toàn trong vùng lề sẵn có nên không làm thay đổi hay xuống dòng nội dung.
-            </div>
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => {
-                  setTestPageNumStatus('accepted');
-                  localStorage.setItem('report_test_pagenum_status', 'accepted');
-                  showToast('Đã Chấp nhận áp dụng cố định đánh số trang khi xuất Word & PDF!');
-                }}
-                className="h-8 px-3 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white font-semibold inline-flex items-center gap-1"
-              >
-                <Check className="w-3.5 h-3.5" /> Chấp nhận
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setTestPageNumStatus('reverted');
-                  localStorage.setItem('report_test_pagenum_status', 'reverted');
-                  showToast('Đã chọn Không — tắt đánh số trang khi xuất Word & PDF!');
-                }}
-                className="h-8 px-3 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 font-semibold inline-flex items-center gap-1"
-              >
-                <Undo2 className="w-3.5 h-3.5" /> Không
-              </button>
-            </div>
-          </div>
-        )}
-        {/* *Test v3 Banner: Chấp nhận / Không */}
-        {testV3Status === 'pending' && (
-          <div className="pt-2.5 border-t border-emerald-200/80 flex flex-wrap items-center justify-between gap-2 text-xs">
-            <div className="text-blue-950 bg-blue-50 border border-blue-300 rounded-lg px-2.5 py-1.5 flex-1 min-w-[260px]">
-              <b>*Test (Mẫu 41 — Excel &amp; Word):</b> Trừ cột <i>Tên loài nuôi</i> giữ nguyên, toàn bộ các cột khác căn giữa trên dưới &amp; trái phải; 1 cơ sở không bị tách qua 2 trang giấy.
-            </div>
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => {
-                  setTestV3Status('accepted');
-                  localStorage.setItem('report_test_v3_status', 'accepted');
-                  showToast('Đã Chấp nhận áp dụng chính thức bản *Test Mẫu 40 & Mẫu 41!');
-                }}
-                className="h-8 px-3 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white font-semibold inline-flex items-center gap-1"
-              >
-                <Check className="w-3.5 h-3.5" /> Chấp nhận
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setTestV3Status('reverted');
-                  localStorage.setItem('report_test_v3_status', 'reverted');
-                  showToast('Đã chọn Không — quay lại định dạng trước khi *Test!');
-                }}
-                className="h-8 px-3 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 font-semibold inline-flex items-center gap-1"
-              >
-                <Undo2 className="w-3.5 h-3.5" /> Không
-              </button>
-            </div>
-          </div>
-        )}
-        {/* *Test Banner: Chấp nhận / Không */}
-        {expFont13Status === 'pending' && (
-          <div className="pt-2.5 border-t border-emerald-100 flex flex-wrap items-center justify-between gap-2 text-xs">
-            <div className="text-amber-950 bg-amber-50 border border-amber-300 rounded-lg px-2.5 py-1.5 flex-1 min-w-[260px]">
-              <b>*Test (đang bật trên bản xuất Excel &amp; Word):</b> Tất cả các ô ngoài bảng biểu và ngoài khối <i>Nơi nhận</i> dùng <b>cỡ chữ 13</b> (bảng biểu và Nơi nhận giữ nguyên).
-            </div>
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => {
-                  setExpFont13Status('accepted');
-                  localStorage.setItem('mau41_exp_font13_status', 'accepted');
-                  showToast('Đã Chấp nhận áp dụng chính thức cỡ chữ 13 cho Mẫu số 41 (Excel & Word)!');
-                }}
-                className="h-8 px-3 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white font-semibold inline-flex items-center gap-1"
-              >
-                <Check className="w-3.5 h-3.5" /> Chấp nhận
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setExpFont13Status('reverted');
-                  localStorage.setItem('mau41_exp_font13_status', 'reverted');
-                  showToast('Đã chọn Không — quay lại cỡ chữ trước khi thử nghiệm!');
-                }}
-                className="h-8 px-3 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 font-semibold inline-flex items-center gap-1"
-              >
-                <Undo2 className="w-3.5 h-3.5" /> Không
-              </button>
             </div>
           </div>
         )}

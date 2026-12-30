@@ -120,7 +120,7 @@ export async function exportMau41Excel(
   options: Mau41ExportOptions = {}
 ): Promise<void> {
   if (!reports.length) return;
-  const exp13 = Boolean(options.expFont13);
+  const exp13 = options.expFont13 !== false;
   const testV3On = options.testV3 !== false;
   const bodySize = exp13 ? 13 : 12;
   const titleSize = exp13 ? 13 : 14;
@@ -638,9 +638,9 @@ export async function exportMau41Word(
   options: Mau41ExportOptions = {}
 ): Promise<void> {
   if (!reports.length) return;
-  const exp13 = Boolean(options.expFont13);
+  const exp13 = options.expFont13 !== false;
   const testV3On = options.testV3 !== false;
-  const testPageNum = Boolean(options.testPageNum);
+  const testPageNum = options.testPageNum !== false;
   const bodyHalfPt = exp13 ? 26 : 24; // 13pt vs 12pt
   const titleHalfPt = exp13 ? 26 : 28; // 13pt vs 14pt
 

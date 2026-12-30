@@ -120,7 +120,7 @@ export async function exportMau40Word(
 ): Promise<void> {
   const testOn = Boolean(options.testWord13AndT12);
   const testV3On = options.testV3 ?? (draft.test_v3_enabled !== false);
-  const testPageNum = Boolean(options.testPageNum);
+  const testPageNum = options.testPageNum !== false;
   const hdrSize = testOn ? 26 : 22; // 13pt vs 11pt
   const titleSize = testOn ? 26 : 28; // 13pt vs 14pt
   const subSize = testOn ? 26 : 24; // 13pt vs 12pt

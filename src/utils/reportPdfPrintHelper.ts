@@ -273,7 +273,7 @@ export async function exportMau40Pdf(
 
   const testOn = options.testWord13AndT12 !== false;
   const testV3On = options.testV3 ?? (draft.test_v3_enabled !== false);
-  const testPageNum = Boolean(options.testPageNum);
+  const testPageNum = options.testPageNum !== false;
   const hdrPt = testOn ? 12.5 : 11;
   const titlePt = testOn ? 13 : 14;
   const subPt = testOn ? 12.5 : 11.5;
@@ -746,7 +746,7 @@ export async function exportMau41Pdf(
 
   const exp13 = options.expFont13 !== false;
   const testV3On = options.testV3 !== false;
-  const testPageNum = Boolean(options.testPageNum);
+  const testPageNum = options.testPageNum !== false;
   const bodyPt = exp13 ? 12.5 : 11.5;
   const titlePt = exp13 ? 13 : 14;
   const otherAlign: 'center' | 'left' = testV3On ? 'center' : 'left';

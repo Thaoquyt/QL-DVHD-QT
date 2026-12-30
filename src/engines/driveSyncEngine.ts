@@ -1,4 +1,4 @@
-import { db, createBaseMeta, type PendingUploadFolderMeta } from '../db/database';
+import { db, createBaseMeta, isDeprecatedSeedReportTemplate, type PendingUploadFolderMeta } from '../db/database';
 import {
   buildDeviceSyncFileName,
   detectDeviceType,
@@ -1233,10 +1233,15 @@ export function parseSyncPayload(raw: unknown): {
       .filter((r: any) => r && typeof r === 'object' && typeof r.id === 'string' && r.id.trim() !== '')
       .map((r: any) => {
         const isDefaultBranding = r.id === 'branding' && !isCustomizedBranding(r);
+        const isDeprecatedTpl = table === 'report_templates' && isDeprecatedSeedReportTemplate(r);
         return {
           ...r,
-          version: isDefaultBranding ? 0 : (Number(r.version) || 1),
-          is_deleted: Boolean(r.is_deleted),
+          version: isDefaultBranding
+            ? 0
+            : isDeprecatedTpl
+              ? Math.max(10, Number(r.version) || 1)
+              : (Number(r.version) || 1),
+          is_deleted: isDeprecatedTpl ? true : Boolean(r.is_deleted),
           updated_at: isDefaultBranding ? DEFAULT_APP_EPOCH : (r.updated_at || new Date(0).toISOString())
         };
       });
@@ -1293,6 +1298,16 @@ export function mergeTableRecords(
     const l = L.get(id);
     const cEntry = C.get(id);
     const c = cEntry?.rec;
+    // Chặn tuyệt đối 3 mẫu báo cáo seed cũ (BC-QUY-01, BC-6TH-CITES, BC-NAM-TH) tự hồi sinh từ Drive
+    if (table === 'report_templates' && isDeprecatedSeedReportTemplate(l || c || { id })) {
+      const baseRec = c || l!;
+      out.push({
+        ...baseRec,
+        is_deleted: true,
+        version: Math.max(10, Number(l?.version || 1), Number(c?.version || 1))
+      });
+      continue;
+    }
     if (l && !c) out.push(l);
     else if (c && !l) out.push(c);
     else if (l && c) {

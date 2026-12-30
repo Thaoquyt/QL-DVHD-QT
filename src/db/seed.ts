@@ -850,68 +850,8 @@ async function runSeedDefaultReferenceData(): Promise<{
     }
   }
 
-  // 6. Seed default report templates
-  const tplCount = await db.report_templates.count();
-  if (tplCount === 0) {
-    await db.report_templates.bulkPut([
-      {
-        ...createBaseMeta({ id: 'tpl-quarterly-general', created_at: seedTs, updated_at: seedTs, sync_status: 'synced' }),
-        template_code: 'BC-QUY-01',
-        name: 'Báo cáo định kỳ hàng Quý tình hình gây nuôi ĐVHD',
-        period_type: 'Quý',
-        selected_metrics: [
-          'active_facilities',
-          'coded_facilities',
-          'uncoded_facilities',
-          'total_species',
-          'total_individuals',
-          'group_ib_individuals',
-          'group_iib_individuals',
-          'tx_imports',
-          'tx_exports',
-          'violations_total'
-        ],
-        due_day_note: 'Trước ngày 25 tháng cuối Quý',
-        description: 'Tổng hợp số lượng cơ sở, loài, cá thể và biến động nhập/xuất trong kỳ theo Thông tư 85/2025/TT-BNNMT.'
-      },
-      {
-        ...createBaseMeta({ id: 'tpl-biannual-cites', created_at: seedTs, updated_at: seedTs, sync_status: 'synced' }),
-        template_code: 'BC-6TH-CITES',
-        name: 'Báo cáo 6 tháng quản lý loài nguy cấp, quý, hiếm & CITES',
-        period_type: '6 tháng',
-        selected_metrics: [
-          'active_facilities',
-          'coded_facilities',
-          'revoked_facilities',
-          'group_ib_individuals',
-          'group_iib_individuals',
-          'cites_i_species',
-          'violations_pending'
-        ],
-        due_day_note: 'Trước ngày 15/06 và 15/12 hàng năm',
-        description: 'Phục vụ rà soát mã số cơ sở nuôi nhóm IB, IIB và Phụ lục CITES I, II.'
-      },
-      {
-        ...createBaseMeta({ id: 'tpl-annual-summary', created_at: seedTs, updated_at: seedTs, sync_status: 'synced' }),
-        template_code: 'BC-NAM-TH',
-        name: 'Báo cáo tổng kết Năm công tác quản lý cơ sở nuôi & xử lý vi phạm',
-        period_type: 'Năm',
-        selected_metrics: [
-          'active_facilities',
-          'inactive_facilities',
-          'total_species',
-          'total_individuals',
-          'tx_births',
-          'tx_imports',
-          'tx_exports',
-          'violations_total',
-          'violations_resolved'
-        ],
-        due_day_note: 'Trước ngày 20/12 hàng năm',
-        description: 'Báo cáo tổng hợp toàn diện cuối năm cho Chi cục Kiểm lâm.'
-      }
-    ]);
-  }
+  // 6. Không tự seed 3 mẫu báo cáo mẫu cũ (BC-QUY-01, BC-6TH-CITES, BC-NAM-TH);
+  // chỉ giữ 2 mẫu cố định (Mẫu số 40 & Mẫu số 41) và các mẫu do người dùng tự tạo.
 
   const syncMeta = await db.sync_metadata.get('sync-primary');
   if (!syncMeta) {

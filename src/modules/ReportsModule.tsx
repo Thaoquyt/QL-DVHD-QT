@@ -34,7 +34,7 @@ import {
   RotateCcw,
   X
 } from 'lucide-react';
-import { db, createBaseMeta, logAudit, type ReportTemplate } from '../db/database';
+import { db, createBaseMeta, isDeprecatedSeedReportTemplate, logAudit, type ReportTemplate } from '../db/database';
 import {
   buildStyledWorksheet,
   writeStyledWorkbook
@@ -1483,6 +1483,62 @@ export const ReportsModule: React.FC<Props> = ({ onOpenFacility, showToast }) =>
         </div>
       </div>
 
+      {/* Banner xác nhận dọn 3 mẫu báo cáo seed cũ (BC-QUY-01, BC-6TH-CITES, BC-NAM-TH) nếu còn lưu trong IndexedDB */}
+      {(() => {
+        const legacyTemplates = data.templates.filter((t) => isDeprecatedSeedReportTemplate(t));
+        if (legacyTemplates.length === 0) return null;
+        const codesLabel = legacyTemplates.map((t) => t.template_code).join(', ');
+        return (
+          <div className="p-3 rounded-xl bg-amber-50 border border-amber-300 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-950">
+            <div className="flex items-center gap-2 flex-1 min-w-[240px]">
+              <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+              <span>
+                Phát hiện <b>{legacyTemplates.length} mẫu báo cáo khởi tạo cũ</b> ({codesLabel}) còn lưu trong dữ liệu. Bạn có muốn dọn sạch vĩnh viễn và đồng bộ xóa sang Google Drive không?
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={async () => {
+                const detailList = legacyTemplates
+                  .map((t) => `• ${t.template_code}: ${t.name}`)
+                  .join('\n');
+                const ok = await confirm({
+                  title: `Xác nhận dọn sạch ${legacyTemplates.length} mẫu báo cáo cũ`,
+                  message: `Đánh dấu xóa vĩnh viễn ${legacyTemplates.length} mẫu báo cáo mẫu khởi tạo (${codesLabel}) khỏi IndexedDB và đồng bộ lên Google Drive?`,
+                  detail: `${detailList}\n\nThao tác KHÔNG ảnh hưởng đến Báo cáo Mẫu số 40, Báo cáo Mẫu số 41 hay dữ liệu cơ sở nuôi.`,
+                  confirmLabel: `Dọn sạch (${legacyTemplates.length} mẫu)`,
+                  cancelLabel: 'Hủy',
+                  tone: 'warning'
+                });
+                if (!ok) return;
+                const nowIso = new Date().toISOString();
+                for (const lt of legacyTemplates) {
+                  await db.report_templates.update(lt.id, {
+                    is_deleted: true,
+                    updated_at: nowIso,
+                    version: Math.max(10, (lt.version || 1) + 1),
+                    sync_status: 'pending'
+                  });
+                }
+                if (legacyTemplates.some((lt) => lt.id === selectedTemplateId)) {
+                  setSelectedTemplateId('mau-40');
+                }
+                await logAudit(
+                  'CLEANUP_LEGACY_REPORT_TEMPLATES',
+                  'report_templates',
+                  codesLabel,
+                  `Dọn sạch ${legacyTemplates.length} mẫu báo cáo khởi tạo cũ (${codesLabel}) và đánh dấu đồng bộ Drive`
+                );
+                showToast(`Đã dọn sạch ${legacyTemplates.length} mẫu báo cáo cũ (${codesLabel}) — sẽ đồng bộ xóa lên Google Drive!`);
+              }}
+              className="h-8 px-3 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-semibold inline-flex items-center gap-1.5 shrink-0"
+            >
+              <Trash2 className="w-3.5 h-3.5" /> Dọn sạch {legacyTemplates.length} mẫu cũ
+            </button>
+          </div>
+        );
+      })()}
+
       {/* Report Cards Grid (Mẫu số 40 + all periodic templates) */}
       <div className="grid md:grid-cols-2 lg:grid-cols-4 gap-3">
         {/* Featured Card: Báo cáo Mẫu số 40 */}
@@ -1568,7 +1624,12 @@ export const ReportsModule: React.FC<Props> = ({ onOpenFacility, showToast }) =>
                   <button
                     onClick={async () => {
                       if (!(await confirm(`Xóa mềm thẻ báo cáo "${t.name}"?`))) return;
-                      await db.report_templates.update(t.id, { is_deleted: true, updated_at: new Date().toISOString() });
+                      await db.report_templates.update(t.id, {
+                        is_deleted: true,
+                        updated_at: new Date().toISOString(),
+                        version: (t.version || 1) + 1,
+                        sync_status: 'pending'
+                      });
                       showToast(`Đã xóa thẻ báo cáo "${t.name}"`);
                     }}
                     className="w-7 h-7 grid place-items-center rounded hover:bg-red-50 text-red-600"

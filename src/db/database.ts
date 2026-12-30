@@ -760,6 +760,27 @@ export function computeInventoryTotal(inv: Pick<Inventory, 'bm_duc' | 'bm_cai' |
   );
 }
 
+export const DEPRECATED_SEED_REPORT_TEMPLATE_IDS = new Set([
+  'tpl-quarterly-general',
+  'tpl-biannual-cites',
+  'tpl-annual-summary'
+]);
+
+export const DEPRECATED_SEED_REPORT_TEMPLATE_CODES = new Set([
+  'BC-QUY-01',
+  'BC-6TH-CITES',
+  'BC-NAM-TH'
+]);
+
+export function isDeprecatedSeedReportTemplate(
+  rec?: { id?: string; template_code?: string } | null
+): boolean {
+  if (!rec) return false;
+  const id = String(rec.id || '').trim().toLowerCase();
+  const code = String(rec.template_code || '').trim().toUpperCase();
+  return DEPRECATED_SEED_REPORT_TEMPLATE_IDS.has(id) || DEPRECATED_SEED_REPORT_TEMPLATE_CODES.has(code);
+}
+
 export async function logAudit(action: string, entityTable: string, entityId: string, summary: string): Promise<void> {
   const customDevName = typeof localStorage !== 'undefined' ? localStorage.getItem('wf_device_name') : '';
   await db.audit_logs.put({
