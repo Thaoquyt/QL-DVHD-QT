@@ -15,10 +15,14 @@ export default defineConfig({
     VitePWA({
       registerType: 'autoUpdate',
       includeAssets: [
-        'favicon.svg',
-        'icons/pwa-192x192.png',
-        'icons/pwa-512x512.png',
-        'icons/apple-touch-icon.png',
+        'favicon.ico',
+        'favicon-32x32.png',
+        'apple-touch-icon.png',
+        'logo-goc.png',
+        'pwa-192x192.png',
+        'pwa-512x512.png',
+        'pwa-maskable-192x192.png',
+        'pwa-maskable-512x512.png',
         'data/field_registry_default.json',
         'data/classification_refs.json',
         'data/wildlife_management_sample.json'
@@ -32,21 +36,33 @@ export default defineConfig({
         scope: './',
         display: 'standalone',
         orientation: 'any',
-        background_color: '#f6faf6',
-        theme_color: '#2f7a47',
+        background_color: '#024312',
+        theme_color: '#024312',
         categories: ['government', 'productivity', 'utilities'],
         icons: [
           {
-            src: 'icons/pwa-192x192.png',
+            src: 'pwa-192x192.png',
             sizes: '192x192',
             type: 'image/png',
             purpose: 'any'
           },
           {
-            src: 'icons/pwa-512x512.png',
+            src: 'pwa-512x512.png',
             sizes: '512x512',
             type: 'image/png',
-            purpose: 'any maskable'
+            purpose: 'any'
+          },
+          {
+            src: 'pwa-maskable-192x192.png',
+            sizes: '192x192',
+            type: 'image/png',
+            purpose: 'maskable'
+          },
+          {
+            src: 'pwa-maskable-512x512.png',
+            sizes: '512x512',
+            type: 'image/png',
+            purpose: 'maskable'
           }
         ]
       },

@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { useConfirm } from '../components/ConfirmProvider';
+import { resolvePublicUrl } from '../utils/publicUrl';
 import { useLiveQuery } from 'dexie-react-hooks';
 import {
   Cloud,
@@ -962,17 +963,13 @@ export const SyncBackupModule: React.FC<Props> = ({
           </form>
 
           <div className="flex flex-wrap items-center gap-3">
-            {data?.branding?.logo_base64 ? (
-              <img
-                src={data.branding.logo_base64}
-                alt="Logo phần mềm"
-                className="w-11 h-11 rounded-lg object-cover border border-forest-200 bg-white shrink-0"
-              />
-            ) : (
-              <div className="w-11 h-11 rounded-lg bg-forest-100 text-forest-700 grid place-items-center text-xs font-semibold shrink-0">
-                Mặc định
-              </div>
-            )}
+            <img
+              src={data?.branding?.logo_base64 || resolvePublicUrl('logo-goc.png')}
+              alt={data?.branding?.logo_base64 ? 'Logo phần mềm' : 'Logo mặc định'}
+              className={`w-11 h-11 rounded-lg ${
+                data?.branding?.logo_base64 ? 'object-cover' : 'object-contain p-0.5'
+              } border border-forest-200 bg-white shrink-0`}
+            />
             <label className="h-9 px-3 rounded-lg border border-forest-300 bg-white hover:bg-forest-50 text-forest-800 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer">
               <Upload className="w-4 h-4" /> Tải ảnh đổi Logo
               <input type="file" accept="image/*" onChange={handleUploadLogo} className="hidden" />

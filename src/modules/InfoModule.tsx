@@ -1,8 +1,8 @@
 import React from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { db } from '../db/database';
+import { resolvePublicUrl } from '../utils/publicUrl';
 import {
-  Trees,
   ShieldCheck,
   Database,
   FileSpreadsheet,
@@ -97,17 +97,13 @@ export const InfoModule: React.FC<Props> = ({
       {/* Hero Card with Dynamic Logo & Ownership */}
       <div className="bg-white rounded-2xl border border-forest-200 shadow-sm overflow-hidden">
         <div className="bg-gradient-to-r from-forest-700 via-forest-600 to-emerald-600 px-6 py-7 text-white flex flex-col sm:flex-row items-center gap-5">
-          {logoBase64 ? (
-            <img
-              src={logoBase64}
-              alt="Logo phần mềm"
-              className="w-24 h-24 rounded-2xl object-cover border-2 border-white/80 shadow-lg bg-white shrink-0"
-            />
-          ) : (
-            <div className="w-24 h-24 rounded-2xl bg-white/15 backdrop-blur border-2 border-white/40 grid place-items-center shadow-lg shrink-0">
-              <Trees className="w-12 h-12 text-white" />
-            </div>
-          )}
+          <img
+            src={logoBase64 || resolvePublicUrl('logo-goc.png')}
+            alt="Logo phần mềm"
+            className={`w-24 h-24 rounded-2xl ${
+              logoBase64 ? 'object-cover' : 'object-contain p-1'
+            } border-2 border-white/80 shadow-lg bg-white shrink-0`}
+          />
 
           <div className="text-center sm:text-left space-y-1.5 flex-1 min-w-0">
             <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-white/20 text-xs font-semibold">

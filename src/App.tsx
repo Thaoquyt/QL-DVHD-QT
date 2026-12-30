@@ -2,7 +2,6 @@ import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from 
 import { useConfirm } from './components/ConfirmProvider';
 import { useLiveQuery } from 'dexie-react-hooks';
 import {
-  Trees,
   Wifi,
   WifiOff,
   ShieldCheck,
@@ -18,6 +17,9 @@ import {
   X
 } from 'lucide-react';
 import { db } from './db/database';
+import { resolvePublicUrl } from './utils/publicUrl';
+
+const DEFAULT_APP_LOGO_URL = resolvePublicUrl('logo-goc.png');
 import {
   initStoragePersistence,
   seedDefaultReferenceData,
@@ -686,23 +688,15 @@ export const App: React.FC = () => {
             sidebarCollapsed ? 'justify-center px-2 py-3' : 'px-3.5 py-3.5'
           }`}
         >
-          {liveBadges?.logoBase64 ? (
-            <img
-              src={liveBadges.logoBase64}
-              alt="Logo"
-              className={`${
-                sidebarCollapsed ? 'w-11 h-11' : 'w-[54px] h-[54px]'
-              } rounded-xl object-cover border border-forest-200 ring-2 ring-forest-100 shrink-0 bg-white shadow-sm`}
-            />
-          ) : (
-            <div
-              className={`${
-                sidebarCollapsed ? 'w-11 h-11' : 'w-[54px] h-[54px]'
-              } rounded-xl bg-gradient-to-br from-forest-700 to-emerald-600 text-white grid place-items-center shrink-0 ring-2 ring-forest-100 shadow-sm`}
-            >
-              <Trees className={sidebarCollapsed ? 'w-6 h-6' : 'w-7 h-7'} />
-            </div>
-          )}
+          <img
+            src={liveBadges?.logoBase64 || DEFAULT_APP_LOGO_URL}
+            alt="Logo"
+            className={`${
+              sidebarCollapsed ? 'w-11 h-11' : 'w-[54px] h-[54px]'
+            } rounded-xl ${
+              liveBadges?.logoBase64 ? 'object-cover' : 'object-contain p-0.5'
+            } border border-forest-200 ring-2 ring-forest-100 shrink-0 bg-white shadow-sm`}
+          />
           {!sidebarCollapsed && (
             <div className="min-w-0 flex-1 space-y-1">
               <div className="font-bold text-forest-950 text-[13.5px] leading-snug break-words">
@@ -792,17 +786,13 @@ export const App: React.FC = () => {
         {/* Sticky Top Header */}
         <header className="sticky top-0 z-30 bg-white/95 backdrop-blur border-b border-forest-200">
           <div className="max-w-[1440px] mx-auto px-3 md:px-6 h-14 flex items-center gap-3">
-            {liveBadges?.logoBase64 ? (
-              <img
-                src={liveBadges.logoBase64}
-                alt="Logo"
-                className="md:hidden w-9 h-9 rounded-lg object-cover border border-forest-200 shrink-0 bg-white"
-              />
-            ) : (
-              <div className="md:hidden w-9 h-9 rounded-lg bg-forest-600 text-white grid place-items-center shrink-0">
-                <Trees className="w-5 h-5" />
-              </div>
-            )}
+            <img
+              src={liveBadges?.logoBase64 || DEFAULT_APP_LOGO_URL}
+              alt="Logo"
+              className={`md:hidden w-9 h-9 rounded-lg ${
+                liveBadges?.logoBase64 ? 'object-cover' : 'object-contain p-0.5'
+              } border border-forest-200 shrink-0 bg-white`}
+            />
             <div className="min-w-0">
               <div className="font-semibold text-forest-900 leading-tight truncate text-sm sm:text-base">
                 {currentModMeta.label}
