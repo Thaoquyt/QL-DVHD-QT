@@ -204,11 +204,32 @@ export function isDriveSessionExpired(): boolean {
   }
 }
 
+export function getSessionDriveEmail(): string {
+  try {
+    return sessionStorage.getItem('wf_drive_email') || '';
+  } catch {
+    return '';
+  }
+}
+
+export function setSessionDriveEmail(email: string): void {
+  try {
+    if (email.trim()) {
+      sessionStorage.setItem('wf_drive_email', email.trim());
+    } else {
+      sessionStorage.removeItem('wf_drive_email');
+    }
+  } catch {
+    // ignore
+  }
+}
+
 export function clearSessionDriveToken(): void {
   try {
     sessionStorage.removeItem('wf_drive_token');
     sessionStorage.removeItem('wf_drive_token_exp');
     sessionStorage.removeItem('wf_drive_session_expired');
+    sessionStorage.removeItem('wf_drive_email');
   } catch {
     // ignore
   }

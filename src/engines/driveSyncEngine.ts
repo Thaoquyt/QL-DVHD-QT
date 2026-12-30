@@ -203,6 +203,54 @@ export async function requestGoogleDriveAccessToken(
   });
 }
 
+/**
+ * Lấy địa chỉ Gmail đang kết nối Google Drive (dùng sẵn scope drive.file qua Drive v3 about endpoint).
+ */
+export async function fetchGoogleDriveAccountEmail(accessToken: string): Promise<string> {
+  const token = (accessToken || '').trim();
+  if (!token || !navigator.onLine) return '';
+  try {
+    const res = await fetch('https://www.googleapis.com/drive/v3/about?fields=user(emailAddress,displayName)', {
+      headers: { Authorization: `Bearer ${token}` }
+    });
+    if (!res.ok) return '';
+    const json = await res.json();
+    return String(json?.user?.emailAddress || '').trim();
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * Thu hồi Access Token qua Google Identity Services `google.accounts.oauth2.revoke(token)` khi Đăng xuất.
+ */
+export async function revokeGoogleDriveAccessToken(token: string): Promise<void> {
+  const clean = (token || '').trim();
+  if (!clean) return;
+  try {
+    const oauth2 = (window as any).google?.accounts?.oauth2;
+    if (typeof oauth2?.revoke === 'function') {
+      await new Promise<void>((resolve) => {
+        let settled = false;
+        const done = () => {
+          if (!settled) {
+            settled = true;
+            resolve();
+          }
+        };
+        window.setTimeout(done, 1500);
+        try {
+          oauth2.revoke(clean, done);
+        } catch {
+          done();
+        }
+      });
+    }
+  } catch {
+    // non-fatal when offline or GIS not loaded
+  }
+}
+
 export class DriveAuthExpiredError extends Error {
   readonly code = 'DRIVE_AUTH_EXPIRED';
   constructor(message = 'Phiên Google Drive đã hết hạn — Bấm để kết nối lại.') {

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useConfirm } from '../components/ConfirmProvider';
 import { useLiveQuery } from 'dexie-react-hooks';
 import {
@@ -22,6 +22,8 @@ import {
   processAttachment,
   compressImage,
   requestGoogleDriveAccessToken,
+  fetchGoogleDriveAccountEmail,
+  revokeGoogleDriveAccessToken,
   DriveAuthExpiredError,
   type ConflictItem,
   type PeerDeviceInfo,
@@ -57,6 +59,7 @@ import {
   getLastBackupAt,
   getOfflinePreviewCacheEnabled,
   getSBestMeta,
+  getSessionDriveEmail,
   getSessionDriveToken,
   getStoredDriveFolderId,
   getStoredGoogleClientId,
@@ -69,6 +72,7 @@ import {
   setBackupRemindDays,
   setDeviceName,
   setOfflinePreviewCacheEnabled,
+  setSessionDriveEmail,
   setSessionDriveToken,
   setStoredDriveFolderId,
   setStoredGoogleClientId,
@@ -122,7 +126,23 @@ export const SyncBackupModule: React.FC<Props> = ({
   const [googleClientId, setGoogleClientId] = useState<string>(getStoredGoogleClientId);
   const [signingInGoogle, setSigningInGoogle] = useState(false);
   const [accessToken, setAccessToken] = useState<string>(getSessionDriveToken);
+  const [connectedEmail, setConnectedEmail] = useState<string>(getSessionDriveEmail);
   const [dongBoFolderId, setDongBoFolderId] = useState<string>(getStoredDriveFolderId);
+
+  useEffect(() => {
+    let active = true;
+    if (accessToken.trim() && !connectedEmail && navigator.onLine) {
+      fetchGoogleDriveAccountEmail(accessToken).then((email) => {
+        if (active && email) {
+          setConnectedEmail(email);
+          setSessionDriveEmail(email);
+        }
+      });
+    }
+    return () => {
+      active = false;
+    };
+  }, [accessToken, connectedEmail]);
 
   React.useEffect(() => {
     const syncTokenState = () => setAccessToken(getSessionDriveToken());
@@ -394,7 +414,7 @@ export const SyncBackupModule: React.FC<Props> = ({
     showToast(`Đã lưu tên thiết bị "${clean}" -> file đồng bộ: ${buildDeviceSyncFileName(clean, devId)}`);
   };
 
-  const handleGoogleSignIn = async (promptMode: '' | 'consent' | 'select_account' = '') => {
+  const handleGoogleSignIn = async (promptMode: '' | 'consent' | 'select_account' = 'select_account') => {
     const cleanClientId = googleClientId.trim();
     if (!cleanClientId) {
       showToast('Vui lòng nhập Google Client ID (OAuth 2.0 Web Client) rồi bấm Đăng nhập Google Drive!');
@@ -417,12 +437,28 @@ export const SyncBackupModule: React.FC<Props> = ({
       const tokenResp = await requestGoogleDriveAccessToken(cleanClientId, promptMode);
       setAccessToken(tokenResp.access_token);
       setSessionDriveToken(tokenResp.access_token, tokenResp.expires_in);
-      showToast('Đăng nhập Google Drive thành công! Bạn có thể bấm "Đồng bộ ngay".');
+      const email = await fetchGoogleDriveAccountEmail(tokenResp.access_token);
+      setConnectedEmail(email);
+      setSessionDriveEmail(email);
+      showToast(
+        email
+          ? `Đăng nhập Google Drive thành công (${email})! Bạn có thể bấm "Đồng bộ ngay".`
+          : 'Đăng nhập Google Drive thành công! Bạn có thể bấm "Đồng bộ ngay".'
+      );
     } catch (err: any) {
       showToast(err?.message || 'Đăng nhập Google Drive thất bại.');
     } finally {
       setSigningInGoogle(false);
     }
+  };
+
+  const handleGoogleSignOut = async () => {
+    const tokenToRevoke = accessToken.trim() || getSessionDriveToken();
+    await revokeGoogleDriveAccessToken(tokenToRevoke);
+    clearSessionDriveToken();
+    setAccessToken('');
+    setConnectedEmail('');
+    showToast('Đã thu hồi phiên và đăng xuất tài khoản Google Drive khỏi trình duyệt này.');
   };
 
   const handleDriveSync = async () => {
@@ -1034,8 +1070,8 @@ export const SyncBackupModule: React.FC<Props> = ({
                   Google Drive OAuth 2.0 (GIS · scope <code className="font-mono text-[11px]">drive.file</code>)
                 </label>
                 {accessToken.trim() ? (
-                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-semibold text-[11px]">
-                    ✓ Đã đăng nhập Google Drive
+                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-semibold text-[11px]">
+                    ✓ {connectedEmail ? `Đang kết nối: ${connectedEmail}` : 'Đã đăng nhập Google Drive'}
                   </span>
                 ) : (
                   <span className="text-[11px] text-slate-500">Chưa đăng nhập phiên hiện tại</span>
@@ -1052,24 +1088,20 @@ export const SyncBackupModule: React.FC<Props> = ({
                       <button
                         type="button"
                         disabled={signingInGoogle}
-                        onClick={() => handleGoogleSignIn(accessToken.trim() ? 'select_account' : '')}
+                        onClick={() => handleGoogleSignIn('select_account')}
                         className="h-9 px-3.5 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:bg-slate-400 text-white font-semibold inline-flex items-center gap-1.5"
                       >
                         <Cloud className="w-4 h-4" />
                         {signingInGoogle
                           ? 'Đang mở đăng nhập Google...'
                           : accessToken.trim()
-                            ? 'Đổi tài khoản / Làm mới'
+                            ? 'Đổi tài khoản'
                             : 'Đăng nhập Google Drive'}
                       </button>
                       {accessToken.trim() && (
                         <button
                           type="button"
-                          onClick={() => {
-                            clearSessionDriveToken();
-                            setAccessToken('');
-                            showToast('Đã đăng xuất phiên Google Drive trên trình duyệt này.');
-                          }}
+                          onClick={handleGoogleSignOut}
                           className="h-9 px-2.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 font-medium"
                         >
                           Đăng xuất
@@ -1108,14 +1140,14 @@ export const SyncBackupModule: React.FC<Props> = ({
                   <button
                     type="button"
                     disabled={signingInGoogle}
-                    onClick={() => handleGoogleSignIn(accessToken.trim() ? 'select_account' : '')}
+                    onClick={() => handleGoogleSignIn('select_account')}
                     className="h-9 px-3.5 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:bg-slate-400 text-white font-semibold inline-flex items-center gap-1.5"
                   >
                     <Cloud className="w-4 h-4" />
                     {signingInGoogle
                       ? 'Đang mở đăng nhập Google...'
                       : accessToken.trim()
-                        ? 'Đổi tài khoản / Làm mới'
+                        ? 'Đổi tài khoản'
                         : 'Đăng nhập Google Drive'}
                   </button>
                   {hasEnvClientId && (
@@ -1134,11 +1166,7 @@ export const SyncBackupModule: React.FC<Props> = ({
                   {accessToken.trim() && (
                     <button
                       type="button"
-                      onClick={() => {
-                        clearSessionDriveToken();
-                        setAccessToken('');
-                        showToast('Đã đăng xuất phiên Google Drive trên trình duyệt này.');
-                      }}
+                      onClick={handleGoogleSignOut}
                       className="h-9 px-2.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 font-medium"
                     >
                       Đăng xuất
