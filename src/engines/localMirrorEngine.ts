@@ -5,6 +5,11 @@ import {
   type PendingUploadFolderMeta,
   type PendingUploadRecord
 } from '../db/database';
+import { deduplicateFieldRegistry, upsertFieldRegistryByKey } from '../db/seed';
+import {
+  ensureFacilitiesColTemplatesInDb,
+  hydrateFacilitiesColTemplatesFromDb
+} from '../utils/uiConfigSync';
 import {
   buildFacilityFolderName,
   buildFacilityLocalRelPath,
@@ -1296,6 +1301,7 @@ export async function runFullSyncCycle(params: {
 
     // Step A: Push & Pull lightweight JSON (Stream 1)
     onStatus?.('Đang đồng bộ dữ liệu lõi JSON...');
+    await ensureFacilitiesColTemplatesInDb();
     const localPayload: Record<string, SyncRecord[]> = {};
     for (const t of SYNC_TABLES) {
       localPayload[t] = await (db as any)[t].toArray();
@@ -1308,9 +1314,17 @@ export async function runFullSyncCycle(params: {
 
     for (const t of SYNC_TABLES) {
       if (Array.isArray(syncRes.merged[t])) {
-        await (db as any)[t].bulkPut(syncRes.merged[t].map((r) => ({ ...r, sync_status: 'synced' })));
+        if (t === 'field_registry') {
+          await upsertFieldRegistryByKey(
+            syncRes.merged[t].map((r) => ({ ...r, sync_status: 'synced' })) as any
+          );
+        } else {
+          await (db as any)[t].bulkPut(syncRes.merged[t].map((r) => ({ ...r, sync_status: 'synced' })));
+        }
       }
     }
+    await deduplicateFieldRegistry();
+    await hydrateFacilitiesColTemplatesFromDb();
 
     // Step B: Upload queued binary files from pending_uploads (Stream 2)
     const pendingList = await db.pending_uploads.toArray();

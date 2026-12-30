@@ -50,6 +50,7 @@ import {
   isCodeRevokedStatus
 } from '../utils/formatters';
 import { buildStyledWorksheet, writeStyledWorkbook } from '../utils/excelStyleHelper';
+import { upsertFieldRegistryByKey } from '../db/seed';
 import { AutocompleteInput } from '../components/AutocompleteInput';
 import { ConfirmSkipModal, type ConfirmSkipState } from '../components/ConfirmSkipModal';
 import { ConfirmActionModal, type ConfirmActionState } from '../components/ConfirmActionModal';
@@ -1271,25 +1272,27 @@ export const ExcelModule: React.FC<Props> = ({ showToast }) => {
     if (!data) return;
     const facFields = data.registry.filter((r) => (r.entity_type || 'facility') === 'facility');
     const nextOrder = Math.max(0, ...facFields.map((r) => r.order || 0)) + 1;
-    await db.field_registry.put({
-      ...createBaseMeta({ id: `fr-facility-${nc.suggested_key}` }),
-      entity_type: 'facility',
-      key: nc.suggested_key,
-      label: nc.header,
-      default_label: nc.header,
-      group_l1: nc.group_l1 || null,
-      group_l2: nc.group_l2 || null,
-      data_type: nc.suggested_type,
-      required: false,
-      options: [],
-      aliases: [nc.header],
-      legacy_names: [],
-      is_system_locked: false,
-      is_custom: true,
-      is_core: false,
-      source: 'excel_import',
-      order: nextOrder
-    });
+    await upsertFieldRegistryByKey([
+      {
+        ...createBaseMeta({ id: `custom_facility_${nc.suggested_key}` }),
+        entity_type: 'facility',
+        key: nc.suggested_key,
+        label: nc.header,
+        default_label: nc.header,
+        group_l1: nc.group_l1 || null,
+        group_l2: nc.group_l2 || null,
+        data_type: nc.suggested_type,
+        required: false,
+        options: [],
+        aliases: [nc.header],
+        legacy_names: [],
+        is_system_locked: false,
+        is_custom: true,
+        is_core: false,
+        source: 'excel_import',
+        order: nextOrder
+      } as any
+    ]);
     // Auto-add new core column to Facilities table's saved templates so it appears immediately
     try {
       const rawTpls = localStorage.getItem('wf_col_templates_v2');

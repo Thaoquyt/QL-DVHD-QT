@@ -39,6 +39,11 @@ import { ConfirmActionModal, type ConfirmActionState } from '../components/Confi
 import { sortFacilitiesABC } from '../utils/facilitySort';
 import { StatusBadge } from '../types/navigation';
 import { isSpeciesPriorityForDoc, usesSeparatePriorityField } from '../engines/legalUpdateEngine';
+import {
+  FACILITIES_COL_TEMPLATES_EVENT,
+  hydrateFacilitiesColTemplatesFromDb,
+  saveFacilitiesColTemplatesToDb
+} from '../utils/uiConfigSync';
 import { FacilityDetailView } from './FacilityDetailView';
 
 interface ColumnDef {
@@ -429,12 +434,36 @@ export const FacilitiesModule: React.FC<Props> = ({
 
   const currentTemplate = templates[tplIdx] || templates[0];
 
+  // Display-only column filter state for "Các cột đang ẩn" search & autocomplete (never mutates saved templates!)
+  const [hiddenColQuery, setHiddenColQuery] = useState('');
+  const [hiddenColDropdownOpen, setHiddenColDropdownOpen] = useState(false);
+  const [focusedHiddenColKeys, setFocusedHiddenColKeys] = useState<string[]>([]);
+
+  const normViText = (s: string) =>
+    String(s || '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/đ/g, 'd')
+      .replace(/Đ/g, 'D')
+      .toLowerCase()
+      .trim();
+
+  // Sync column templates from IndexedDB (after Drive sync / JSON restore on new device)
+  useEffect(() => {
+    void hydrateFacilitiesColTemplatesFromDb();
+    const onTemplatesUpdated = () => {
+      setTemplates(loadSavedTemplates());
+    };
+    window.addEventListener(FACILITIES_COL_TEMPLATES_EVENT, onTemplatesUpdated);
+    return () => window.removeEventListener(FACILITIES_COL_TEMPLATES_EVENT, onTemplatesUpdated);
+  }, []);
+
   const saveTemplates = (next: SavedTemplate[]) => {
     setTemplates(next);
-    localStorage.setItem('wf_col_templates_v2', JSON.stringify(next));
+    void saveFacilitiesColTemplatesToDb(next);
   };
 
-  // Ordered, clustered active columns
+  // Ordered, clustered active columns (saved template — never mutated by temporary column focus)
   const activeCols = useMemo(() => {
     const colMap = new Map(allCols.map((c) => [c.k, c]));
     const ordered = currentTemplate.cols
@@ -443,6 +472,33 @@ export const FacilitiesModule: React.FC<Props> = ({
     if (!ordered.length && allCols[0]) ordered.push(allCols[0]);
     return clusterColumnsByTier(ordered);
   }, [allCols, currentTemplate]);
+
+  // Temporary display-only columns when searching/selecting in "Các cột đang ẩn"
+  const isColumnFocusActive = hiddenColQuery.trim().length > 0 || focusedHiddenColKeys.length > 0;
+  const displayedCols = useMemo(() => {
+    if (!isColumnFocusActive) return activeCols;
+    const colMap = new Map(allCols.map((c) => [c.k, c]));
+    const matched: ColumnDef[] = [];
+    const seen = new Set<string>();
+    const addCol = (c?: ColumnDef) => {
+      if (c && !seen.has(c.k)) {
+        seen.add(c.k);
+        matched.push(c);
+      }
+    };
+    // Always keep facility_name as context anchor so rows remain identifiable
+    addCol(colMap.get('facility_name'));
+    if (focusedHiddenColKeys.length > 0) {
+      for (const k of focusedHiddenColKeys) addCol(colMap.get(k));
+    } else {
+      const q = normViText(hiddenColQuery);
+      for (const c of allCols) {
+        const hay = normViText(`${c.l} ${c.g.join(' ')} ${c.k}`);
+        if (hay.includes(q)) addCol(c);
+      }
+    }
+    return matched.length > 0 ? clusterColumnsByTier(matched) : activeCols;
+  }, [isColumnFocusActive, activeCols, allCols, focusedHiddenColKeys, hiddenColQuery]);
 
   // Partition activeCols into contiguous top-level (L1) groups for 1-based group numbering & jump-to-position
   const colGroupMeta = useMemo(() => {
@@ -737,17 +793,17 @@ export const FacilitiesModule: React.FC<Props> = ({
 
   // Build multi-tier grouped table headers (centered vertically & horizontally)
   const headerRows = useMemo(() => {
-    const depth = Math.max(0, ...activeCols.map((c) => c.g.length)) + 1;
+    const depth = Math.max(0, ...displayedCols.map((c) => c.g.length)) + 1;
     const rows: Array<Array<{ label: string; colSpan: number; rowSpan: number; isSticky?: boolean }>> = [];
     for (let level = 0; level < depth; level++) {
       const cells: Array<{ label: string; colSpan: number; rowSpan: number; isSticky?: boolean }> = [];
       let i = 0;
-      while (i < activeCols.length) {
-        const col = activeCols[i];
+      while (i < displayedCols.length) {
+        const col = displayedCols[i];
         if (col.g.length > level) {
           const prefix = col.g.slice(0, level + 1).join('>');
           let j = i;
-          while (j < activeCols.length && activeCols[j].g.slice(0, level + 1).join('>') === prefix) j++;
+          while (j < displayedCols.length && displayedCols[j].g.slice(0, level + 1).join('>') === prefix) j++;
           cells.push({ label: col.g[level], colSpan: j - i, rowSpan: 1 });
           i = j;
         } else {
@@ -761,7 +817,7 @@ export const FacilitiesModule: React.FC<Props> = ({
       rows.push(cells);
     }
     return rows;
-  }, [activeCols]);
+  }, [displayedCols]);
 
   // Export filtered table directly to Excel preserving multi-tier headers, vertical rowSpan merges & real Excel borders!
   const handleExportFilteredExcel = async () => {
@@ -1069,7 +1125,7 @@ export const FacilitiesModule: React.FC<Props> = ({
     );
   }
 
-  const hasSpeciesCol = activeCols.some((c) => c.scope === 'species');
+  const hasSpeciesCol = displayedCols.some((c) => c.scope === 'species');
 
   const coordIssues = filtered
     .map((f) => {
@@ -1186,12 +1242,12 @@ export const FacilitiesModule: React.FC<Props> = ({
                   onClick={() => setOnlyMatchedSpecies((prev) => !prev)}
                   className={`h-9 px-3 rounded-lg border text-xs sm:text-sm font-medium flex items-center gap-1.5 transition ${
                     onlyMatchedSpecies
-                      ? 'bg-amber-600 text-white border-amber-600 shadow-sm'
-                      : 'border-forest-300 bg-white hover:bg-forest-50 text-forest-800'
+                      ? 'bg-[#EBF2E6] border-[#A3BC95] text-[#35522E] shadow-sm font-semibold'
+                      : 'bg-[#F7FAF5] hover:bg-[#EBF2E6]/70 border-[#D2DFC9] text-[#536E4C]'
                   }`}
                   title="Khi bật: trong từng cơ sở chỉ hiển thị các dòng loài thỏa mãn điều kiện lọc hiện tại (không làm mất dữ liệu gốc)"
                 >
-                  {onlyMatchedSpecies ? <Check className="w-3.5 h-3.5" /> : null}
+                  {onlyMatchedSpecies ? <Check className="w-3.5 h-3.5 text-[#35522E]" /> : null}
                   Chỉ hiển thị loài lọc
                 </button>
                 <button
@@ -1417,29 +1473,117 @@ export const FacilitiesModule: React.FC<Props> = ({
               })}
             </div>
 
-            {/* Hidden columns quick-add strip (identical to Tab 6 Excel Template organizer) */}
+            {/* Hidden columns quick-add strip with search & Vietnamese autocomplete focus filter */}
             {(() => {
               const activeKeySet = new Set(activeCols.map((x) => x.k));
               const hiddenCols = allCols.filter((x) => !activeKeySet.has(x.k));
-              if (!hiddenCols.length) return null;
+              if (!hiddenCols.length && !isColumnFocusActive) return null;
+              const qNorm = normViText(hiddenColQuery);
+              const matchedHiddenCols = qNorm
+                ? hiddenCols.filter((c) => normViText(`${c.l} ${c.g.join(' ')} ${c.k}`).includes(qNorm))
+                : hiddenCols;
               return (
-                <div className="pt-2 border-t border-forest-100 space-y-1.5">
-                  <div className="text-[11px] font-semibold text-slate-600">
-                    Các cột đang ẩn ({hiddenCols.length} cột — bấm để thêm lại vào bảng):
+                <div className="pt-2 border-t border-forest-100 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="text-[11px] font-semibold text-slate-600">
+                      Các cột đang ẩn ({hiddenCols.length} cột — tìm nhanh để lọc xem trên bảng hoặc bấm + để thêm vào mẫu):
+                    </div>
+                    {isColumnFocusActive && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setHiddenColQuery('');
+                          setFocusedHiddenColKeys([]);
+                          setHiddenColDropdownOpen(false);
+                        }}
+                        className="h-7 px-2.5 rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 text-[11px] font-semibold inline-flex items-center gap-1"
+                      >
+                        <X className="w-3 h-3" /> Xóa lọc cột / Quay lại mẫu &ldquo;{currentTemplate.name}&rdquo;
+                      </button>
+                    )}
                   </div>
+
+                  {/* Search + Autocomplete for hidden columns (supports Vietnamese with/without diacritics) */}
+                  <div className="relative max-w-md">
+                    <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      type="text"
+                      value={hiddenColQuery}
+                      onFocus={() => setHiddenColDropdownOpen(true)}
+                      onBlur={() => setTimeout(() => setHiddenColDropdownOpen(false), 160)}
+                      onChange={(e) => {
+                        setHiddenColQuery(e.target.value);
+                        setFocusedHiddenColKeys([]);
+                        setHiddenColDropdownOpen(true);
+                      }}
+                      placeholder="Tìm tên cột đang ẩn (có dấu hoặc không dấu, VD: giay phep, cccd, toa do...)"
+                      className="w-full h-8 pl-8 pr-7 rounded-lg border border-forest-300 bg-white text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-forest-400"
+                    />
+                    {hiddenColQuery && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setHiddenColQuery('');
+                          setFocusedHiddenColKeys([]);
+                        }}
+                        className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700"
+                        title="Xóa từ khóa lọc cột"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                    {hiddenColDropdownOpen && matchedHiddenCols.length > 0 && (
+                      <div className="absolute z-30 left-0 right-0 mt-1 max-h-52 overflow-y-auto scroll-thin rounded-lg border border-forest-200 bg-white shadow-lg py-1">
+                        {matchedHiddenCols.slice(0, 20).map((c) => (
+                          <button
+                            key={c.k}
+                            type="button"
+                            onMouseDown={(e) => {
+                              e.preventDefault();
+                              setHiddenColQuery(c.l);
+                              setFocusedHiddenColKeys([c.k]);
+                              setHiddenColDropdownOpen(false);
+                            }}
+                            className="w-full px-3 py-1.5 text-left hover:bg-forest-50 text-xs flex items-center justify-between gap-2"
+                          >
+                            <span className="truncate">
+                              {c.g.length > 0 && (
+                                <span className="text-slate-400">{c.g.join(' › ')} · </span>
+                              )}
+                              <b className="text-forest-900">{c.l}</b>
+                            </span>
+                            <span className="text-[10px] text-forest-700 shrink-0">Lọc xem nhanh</span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  {isColumnFocusActive && (
+                    <div className="text-[11px] text-forest-800 bg-[#EBF2E6] border border-[#A3BC95] rounded-lg px-2.5 py-1.5">
+                      Đang tạm lọc hiển thị <b>{displayedCols.length} cột</b> liên quan trên bảng (không thay đổi dữ liệu hay mẫu cột gốc đã lưu).
+                    </div>
+                  )}
+
                   <div className="flex flex-wrap gap-1.5 max-h-36 overflow-y-auto scroll-thin">
-                    {hiddenCols.map((c) => (
+                    {matchedHiddenCols.map((c) => (
                       <button
                         key={c.k}
                         type="button"
                         onClick={() => toggleColInCurrentTemplate(c.k)}
                         className="px-2.5 py-1 rounded-full border border-dashed border-forest-300 bg-white hover:bg-forest-50 text-[11px] text-forest-800 inline-flex items-center gap-1"
+                        title="Bấm để thêm cố định cột này vào mẫu cột đang chọn"
                       >
                         <Plus className="w-3 h-3 text-forest-600" />
                         {c.g.length > 0 && <span className="text-slate-400">{c.g.join(' › ')} ·</span>}
                         <span>{c.l}</span>
                       </button>
                     ))}
+                    {matchedHiddenCols.length === 0 && qNorm && (
+                      <span className="text-[11px] text-slate-400 italic">
+                        Không có cột đang ẩn nào khớp từ khóa &ldquo;{hiddenColQuery}&rdquo;.
+                      </span>
+                    )}
                   </div>
                 </div>
               );
@@ -1494,7 +1638,7 @@ export const FacilitiesModule: React.FC<Props> = ({
                           {fIdx + 1}
                         </td>
                       )}
-                      {activeCols.map((c) => {
+                      {displayedCols.map((c) => {
                         if (c.scope === 'facility') {
                           if (rowIdx > 0) return null; // merged vertically via rowSpan!
                           const val = (f as any)[c.k];
@@ -1571,7 +1715,7 @@ export const FacilitiesModule: React.FC<Props> = ({
                 })}
                 {filtered.length === 0 && (
                   <tr>
-                    <td colSpan={activeCols.length + 2} className="p-8 text-center text-slate-500">
+                    <td colSpan={displayedCols.length + 2} className="p-8 text-center text-slate-500">
                       Không có cơ sở nuôi nào khớp thẻ lọc hiện tại.
                     </td>
                   </tr>

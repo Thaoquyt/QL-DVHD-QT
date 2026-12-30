@@ -286,11 +286,11 @@ export async function exportMau40Pdf(
     : '';
 
   // Printable width on A4 landscape with [24, 24] margins = 793.89 pt.
-  // Sum of 15 col widths = 718pt + 15*5pt cell padding = 793pt exact -> flush with Table 1.2, Sec II & Sec III!
-  // Col 15 (Ghi chú) narrowed to 42pt so margins are clean and balanced.
-  const t11Widths = testV3On
-    ? [20, 74, 73, 75, 48, 25, 25, 25, 25, 42, 72, 80, 50, 42, 42]
-    : [20, 74, 73, 75, 48, 25, 25, 25, 25, 42, 62, 74, 50, 48, 57];
+  // 15 columns overhead = 15 * 5pt padding + 16 * 0.6pt border = 84.6pt -> 709.29pt content width.
+  // Trimming last 2 cols slightly & using '*' on Col 15 makes Table 1.1 right edge 100% flush (0.00pt diff) with Table 1.2!
+  const t11Widths: Array<number | string> = testV3On
+    ? [20, 74, 73, 75, 48, 25, 25, 25, 25, 42, 72, 80, 50, 38, '*']
+    : [20, 74, 73, 75, 48, 25, 25, 25, 25, 42, 62, 74, 50, 42, '*'];
 
   const emptyCell = (): TableCell => ({ text: '' });
 
@@ -579,7 +579,9 @@ export async function exportMau40Pdf(
         ]))
   ];
 
-  const recipients = draft.recipients_lines.length ? draft.recipients_lines : ['- Như trên;', '- Lưu: VT.'];
+  const rawRecipients = draft.recipients_lines.length ? draft.recipients_lines : ['- Như trên;', '- Lưu: VT.'];
+  // Loại bỏ dòng "Nơi nhận" / "Nơi nhận:" bị lặp thừa (không in đậm) vì tiêu đề "Nơi nhận:" đã được dựng chuẩn ở dưới
+  const recipients = rawRecipients.filter((line) => !/^nơi\s*nhận\s*:?$/i.test(String(line || '').trim()));
   const signerTitleLines = (draft.signer_title_text || 'HẠT TRƯỞNG').split(/\r?\n/);
 
   const docDefinition: TDocumentDefinitions = {
@@ -865,7 +867,8 @@ export async function exportMau41Pdf(
       `Hoạt động nuôi, trồng động vật, thực vật thuộc Danh mục loài nguy cấp, quý, hiếm, loài thuộc Phụ lục CITES,\nđộng vật rừng thông thường, năm ${rep.report_year || '...'}`
     ).split(/\r?\n/);
 
-    const recipients = rep.recipients.length ? rep.recipients : ['- Như trên;', '- Lưu: VT.'];
+    const rawRecipients = rep.recipients.length ? rep.recipients : ['- Như trên;', '- Lưu: VT.'];
+    const recipients = rawRecipients.filter((line) => !/^nơi\s*nhận\s*:?$/i.test(String(line || '').trim()));
 
     content.push({
       pageBreak: rIdx > 0 ? 'before' : undefined,
@@ -887,15 +890,16 @@ export async function exportMau41Pdf(
 
         { text: 'I. THÔNG TIN TỔ CHỨC, CÁ NHÂN BÁO CÁO', fontSize: bodyPt, bold: true, margin: [0, 2, 0, 2] },
         { text: '1. Tên và địa chỉ:', fontSize: bodyPt, bold: true, margin: [0, 0, 0, 1.5] },
-        { text: `- Tên tổ chức/ Họ và tên cá nhân: ${rep.org_or_person_name || '........................................'}`, fontSize: bodyPt, margin: [0, 0, 0, 1.5] },
-        { text: `- Số định danh cá nhân/Hộ chiếu (đối với cá nhân)/ Mã số thuế/ Mã số doanh nghiệp (đối với tổ chức): ${rep.id_or_tax_number || '........................................'}`, fontSize: bodyPt, margin: [0, 0, 0, 1.5] },
-        { text: `- Địa chỉ trụ sở chính (đối với tổ chức)/ địa chỉ thường trú (đối với cá nhân): ${rep.owner_permanent_address || '........................................'}`, fontSize: bodyPt, margin: [0, 0, 0, 2] },
+        { text: `- Tên tổ chức/ Họ và tên cá nhân: ${rep.org_or_person_name || '........................................'}`, fontSize: bodyPt, alignment: 'justify', margin: [0, 0, 0, 1.5] },
+        { text: `- Số định danh cá nhân/Hộ chiếu (đối với cá nhân)/ Mã số thuế/ Mã số doanh nghiệp (đối với tổ chức): ${rep.id_or_tax_number || '........................................'}`, fontSize: bodyPt, alignment: 'justify', margin: [0, 0, 0, 1.5] },
+        { text: `- Địa chỉ trụ sở chính (đối với tổ chức)/ địa chỉ thường trú (đối với cá nhân): ${rep.owner_permanent_address || '........................................'}`, fontSize: bodyPt, alignment: 'justify', margin: [0, 0, 0, 2] },
         {
           text: [
             { text: '2. Địa chỉ cơ sở nuôi, cơ sở trồng: ', bold: true },
             { text: rep.facility_address || '........................................' }
           ],
           fontSize: bodyPt,
+          alignment: 'justify',
           margin: [0, 0, 0, 2]
         },
         {
@@ -913,9 +917,9 @@ export async function exportMau41Pdf(
           ]
         },
         { text: '4. Mã số cơ sở nuôi, trồng/ Giấy chứng nhận cơ sở bảo tồn:', fontSize: bodyPt, bold: true, margin: [0, 0, 0, 1.5] },
-        { text: `- Mã số cơ sở nuôi, trồng và ngày cấp (nếu có): ${rep.facility_code_info?.trim() || 'Không có'}`, fontSize: bodyPt, margin: [0, 0, 0, 1.5] },
-        { text: `- Số Giấy chứng nhận cơ sở bảo tồn đa dạng sinh học và ngày cấp đối với cơ sở bảo tồn đa dạng sinh học (nếu có): ${rep.btddsh_cert_info?.trim() || 'Không có'}`, fontSize: bodyPt, margin: [0, 0, 0, 1.5] },
-        { text: `- Mã số do Ban Thư ký CITES cấp cho cơ sở nuôi, cơ sở trồng loài thuộc Phụ lục I CITES để xuất khẩu vì mục đích thương mại và ngày cấp (nếu có): ${rep.cites_secretariat_code_info?.trim() || 'Không có'}`, fontSize: bodyPt, margin: [0, 0, 0, 6] },
+        { text: `- Mã số cơ sở nuôi, trồng và ngày cấp (nếu có): ${rep.facility_code_info?.trim() || 'Không có'}`, fontSize: bodyPt, alignment: 'justify', margin: [0, 0, 0, 1.5] },
+        { text: `- Số Giấy chứng nhận cơ sở bảo tồn đa dạng sinh học và ngày cấp đối với cơ sở bảo tồn đa dạng sinh học (nếu có): ${rep.btddsh_cert_info?.trim() || 'Không có'}`, fontSize: bodyPt, alignment: 'justify', margin: [0, 0, 0, 1.5] },
+        { text: `- Mã số do Ban Thư ký CITES cấp cho cơ sở nuôi, cơ sở trồng loài thuộc Phụ lục I CITES để xuất khẩu vì mục đích thương mại và ngày cấp (nếu có): ${rep.cites_secretariat_code_info?.trim() || 'Không có'}`, fontSize: bodyPt, alignment: 'justify', margin: [0, 0, 0, 6] },
 
         {
           text: 'II. SỐ LƯỢNG ĐỘNG VẬT NGUY CẤP, QUÝ, HIẾM, PHỤ LỤC CITES, ĐỘNG VẬT RỪNG THÔNG THƯỜNG HIỆN ĐANG NUÔI TẠI CƠ SỞ',

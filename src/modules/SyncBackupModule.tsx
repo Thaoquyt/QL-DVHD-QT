@@ -75,6 +75,11 @@ import {
   setWindowsAutoMirrorEnabled
 } from '../utils/offlineGuard';
 import { formatDateVN, formatDateTimeVN } from '../utils/formatters';
+import { deduplicateFieldRegistry, upsertFieldRegistryByKey } from '../db/seed';
+import {
+  ensureFacilitiesColTemplatesInDb,
+  hydrateFacilitiesColTemplatesFromDb
+} from '../utils/uiConfigSync';
 import { DateInputVN } from '../components/DateInputVN';
 import { ConfirmActionModal, type ConfirmActionState } from '../components/ConfirmActionModal';
 
@@ -238,15 +243,21 @@ export const SyncBackupModule: React.FC<Props> = ({
   };
 
   const exportFullBackupJson = async (filenamePrefix = 'wildlife_backup') => {
+    await ensureFacilitiesColTemplatesInDb();
     const payload: Record<string, any> = {
+      __schema_version: 6,
       meta: {
-        schema_version: '1.0',
+        schema_version: '6',
+        app_version: typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.0.0',
         exported_at: new Date().toISOString(),
         app: 'Quản lý cơ sở nuôi động vật hoang dã VN'
       }
     };
-    for (const t of [...SYNC_TABLES, 'field_registry', 'reports', 'report_templates'] as const) {
-      payload[t] = await (db as any)[t].toArray();
+    const tablesToExport = [...new Set([...SYNC_TABLES, 'field_registry', 'reports', 'report_templates', 'app_settings'])];
+    for (const t of tablesToExport) {
+      if ((db as any)[t]) {
+        payload[t] = await (db as any)[t].toArray();
+      }
     }
     const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
@@ -291,15 +302,22 @@ export const SyncBackupModule: React.FC<Props> = ({
     if ((data?.facCount || 0) > 0) {
       await exportFullBackupJson('pre_restore_safety_backup');
     }
-    for (const t of SYNC_TABLES) {
-      if (Array.isArray(restorePreview.parsed[t])) {
-        await (db as any)[t].bulkPut(restorePreview.parsed[t]);
+    const tablesToRestore = [...new Set([...SYNC_TABLES, 'reports', 'report_templates', 'app_settings'])];
+    for (const t of tablesToRestore) {
+      if (Array.isArray(restorePreview.parsed[t]) && (db as any)[t]) {
+        if (t === 'field_registry') {
+          await upsertFieldRegistryByKey(restorePreview.parsed[t]);
+        } else {
+          await (db as any)[t].bulkPut(restorePreview.parsed[t]);
+        }
       }
     }
+    await deduplicateFieldRegistry();
+    await hydrateFacilitiesColTemplatesFromDb();
     await logAudit('RESTORE_BACKUP_JSON', 'system', restorePreview.fileName, `Khôi phục dữ liệu từ file ${restorePreview.fileName}`);
     await runDataAudit();
     setRestorePreview(null);
-    showToast('Đã khôi phục dữ liệu từ bản sao lưu JSON thành công!');
+    showToast('Đã khôi phục dữ liệu, Logo, Tên app và mẫu cột từ bản sao lưu JSON thành công!');
   };
 
   const liveStream2 = useLiveQuery(async () => {

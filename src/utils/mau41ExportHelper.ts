@@ -723,10 +723,12 @@ export async function exportMau41Word(
         children: [new TextRun({ text: '1. Tên và địa chỉ:', font: FONT_NAME, bold: true, size: bodyHalfPt })]
       }),
       new Paragraph({
+        alignment: AlignmentType.JUSTIFIED,
         spacing: { after: 40 },
         children: [new TextRun({ text: `- Tên tổ chức/ Họ và tên cá nhân: ${rep.org_or_person_name || '........................................'}`, font: FONT_NAME, size: bodyHalfPt })]
       }),
       new Paragraph({
+        alignment: AlignmentType.JUSTIFIED,
         spacing: { after: 40 },
         children: [
           new TextRun({
@@ -737,6 +739,7 @@ export async function exportMau41Word(
         ]
       }),
       new Paragraph({
+        alignment: AlignmentType.JUSTIFIED,
         spacing: { after: 60 },
         children: [
           new TextRun({
@@ -747,6 +750,7 @@ export async function exportMau41Word(
         ]
       }),
       new Paragraph({
+        alignment: AlignmentType.JUSTIFIED,
         spacing: { after: 60 },
         children: [
           new TextRun({ text: '2. Địa chỉ cơ sở nuôi, cơ sở trồng: ', font: FONT_NAME, bold: true, size: bodyHalfPt }),
@@ -769,6 +773,7 @@ export async function exportMau41Word(
         children: [new TextRun({ text: '4. Mã số cơ sở nuôi, trồng/ Giấy chứng nhận cơ sở bảo tồn:', font: FONT_NAME, bold: true, size: bodyHalfPt })]
       }),
       new Paragraph({
+        alignment: AlignmentType.JUSTIFIED,
         spacing: { after: 40 },
         children: [
           new TextRun({
@@ -779,6 +784,7 @@ export async function exportMau41Word(
         ]
       }),
       new Paragraph({
+        alignment: AlignmentType.JUSTIFIED,
         spacing: { after: 40 },
         children: [
           new TextRun({
@@ -789,6 +795,7 @@ export async function exportMau41Word(
         ]
       }),
       new Paragraph({
+        alignment: AlignmentType.JUSTIFIED,
         spacing: { after: 140 },
         children: [
           new TextRun({

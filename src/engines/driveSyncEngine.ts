@@ -32,7 +32,8 @@ export const SYNC_TABLES = [
   'report_templates',
   'legal_documents',
   'legal_update_proposals',
-  'custom_species_overrides'
+  'custom_species_overrides',
+  'app_settings'
 ] as const;
 
 export interface SyncRecord {

@@ -795,7 +795,7 @@ export const Mau41PreviewEditor: React.FC<Props> = ({
                 className="flex-1 min-w-[220px] border-b border-dashed border-slate-300 focus:border-emerald-600 outline-none bg-transparent font-medium"
               />
             </div>
-            <div className="flex flex-wrap items-center gap-1.5">
+            <div className="flex flex-wrap items-center gap-1.5 text-justify">
               <span>
                 - Số định danh cá nhân/Hộ chiếu (<i>đối với cá nhân</i>)/ Mã số thuế/ Mã số doanh nghiệp (<i>đối với tổ chức</i>):
               </span>
@@ -807,7 +807,7 @@ export const Mau41PreviewEditor: React.FC<Props> = ({
                 className="flex-1 min-w-[180px] border-b border-dashed border-slate-300 focus:border-emerald-600 outline-none bg-transparent"
               />
             </div>
-            <div className="flex flex-wrap items-center gap-1.5">
+            <div className="flex flex-wrap items-center gap-1.5 text-justify">
               <span>- Địa chỉ trụ sở chính (đối với tổ chức)/ địa chỉ thường trú (đối với cá nhân):</span>
               <input
                 value={activeReport.owner_permanent_address}
@@ -864,7 +864,7 @@ export const Mau41PreviewEditor: React.FC<Props> = ({
                 className="flex-1 min-w-[220px] border-b border-dashed border-slate-300 focus:border-emerald-600 outline-none bg-transparent"
               />
             </div>
-            <div className="flex flex-wrap items-center gap-1.5">
+            <div className="flex flex-wrap items-center gap-1.5 text-justify">
               <span>
                 - Số Giấy chứng nhận cơ sở bảo tồn đa dạng sinh học và ngày cấp đối với cơ sở bảo tồn đa dạng sinh học (nếu có):
               </span>
@@ -876,7 +876,7 @@ export const Mau41PreviewEditor: React.FC<Props> = ({
                 className="flex-1 min-w-[200px] border-b border-dashed border-slate-300 focus:border-emerald-600 outline-none bg-transparent"
               />
             </div>
-            <div className="flex flex-wrap items-center gap-1.5">
+            <div className="flex flex-wrap items-center gap-1.5 text-justify">
               <span>
                 - Mã số do Ban Thư ký CITES cấp cho cơ sở nuôi, cơ sở trồng loài thuộc Phụ lục I CITES để xuất khẩu vì mục đích thương mại và ngày cấp (nếu có):
               </span>

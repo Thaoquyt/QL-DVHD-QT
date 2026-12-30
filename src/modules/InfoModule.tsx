@@ -13,7 +13,7 @@ import {
   Award
 } from 'lucide-react';
 
-export const APP_VERSION = 'v2.6.0';
+export const APP_VERSION = `v${typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.0.0'}`;
 
 interface Props {
   appName: string;

@@ -127,7 +127,182 @@ export const DEFAULT_BREEDING_PURPOSES: Array<{ code: string; name: string; desc
   { code: 'O', name: 'Mục đích khác', description: 'Các mục đích hợp pháp khác theo quy định' }
 ];
 
+export function normalizeFieldEntityType(entityType?: string | null): FieldEntityType {
+  const raw = String(entityType || 'facility')
+    .normalize('NFC')
+    .trim()
+    .toLowerCase();
+  if (!raw || raw === 'facility' || raw === 'facilities') return 'facility';
+  if (raw === 'species') return 'species';
+  if (raw === 'management_unit' || raw === 'management_units') return 'management_unit';
+  if (raw === 'document' || raw === 'documents') return 'document';
+  if (raw === 'vn_classification') return 'vn_classification';
+  if (raw === 'cites_classification') return 'cites_classification';
+  return 'facility';
+}
+
+export function normalizeFieldKey(key?: string | null): string {
+  return String(key || '')
+    .normalize('NFC')
+    .trim()
+    .toLowerCase();
+}
+
+/**
+ * Deterministic ID theo cặp `(entity_type, key)` để mọi thiết bị và mọi lần seed/khôi phục
+ * luôn dùng cùng 1 khóa duy nhất (chống tái phát lỗi nhân đôi 65 -> 130).
+ */
+export function getCanonicalFieldRegistryId(entityType: string | undefined, key: string): string {
+  const normEntity = normalizeFieldEntityType(entityType);
+  const normKey = normalizeFieldKey(key);
+  return `core_${normEntity}_${normKey}`;
+}
+
+/**
+ * Upsert an toàn vào `field_registry` theo cặp duy nhất `(entity_type, key)`,
+ * tuyệt đối không tạo bản ghi thứ 2 trùng `key` trong cùng thực thể.
+ */
+export async function upsertFieldRegistryByKey(records: FieldRegistryRecord[]): Promise<void> {
+  if (!records || records.length === 0) return;
+  const existing = await db.field_registry.toArray();
+  const byComposite = new Map<string, FieldRegistryRecord>();
+  for (const r of existing) {
+    const comp = `${normalizeFieldEntityType(r.entity_type)}::${normalizeFieldKey(r.key)}`;
+    if (!byComposite.has(comp) || (!r.is_deleted && byComposite.get(comp)?.is_deleted)) {
+      byComposite.set(comp, r);
+    }
+  }
+
+  const toPut: FieldRegistryRecord[] = [];
+  for (const incoming of records) {
+    if (!incoming?.key) continue;
+    const normEntity = normalizeFieldEntityType(incoming.entity_type);
+    const normKey = normalizeFieldKey(incoming.key);
+    const comp = `${normEntity}::${normKey}`;
+    const prev = byComposite.get(comp);
+    const isCore = incoming.is_core !== undefined ? Boolean(incoming.is_core) : !incoming.is_custom;
+    const canonicalId = isCore ? getCanonicalFieldRegistryId(normEntity, normKey) : prev?.id || incoming.id || `custom_${normEntity}_${normKey}`;
+
+    if (prev) {
+      const merged: FieldRegistryRecord = {
+        ...prev,
+        ...incoming,
+        id: prev.id,
+        entity_type: normEntity,
+        key: incoming.key.trim(),
+        is_core: isCore
+      };
+      byComposite.set(comp, merged);
+      toPut.push(merged);
+    } else {
+      const fresh: FieldRegistryRecord = {
+        ...incoming,
+        id: canonicalId,
+        entity_type: normEntity,
+        key: incoming.key.trim(),
+        is_core: isCore
+      };
+      byComposite.set(comp, fresh);
+      toPut.push(fresh);
+    }
+  }
+
+  if (toPut.length > 0) {
+    await db.field_registry.bulkPut(toPut);
+  }
+}
+
+/**
+ * Tự động gom nhóm `field_registry` theo cặp chuẩn hóa `(entity_type, key)`,
+ * chỉ giữ lại DUY NHẤT 1 bản ghi chuẩn (ưu tiên chưa xóa -> is_core -> version cao -> updated_at mới nhất)
+ * và xóa toàn bộ bản lặp thừa (dọn sạch 130 -> 65 mà không ảnh hưởng dữ liệu cơ sở nuôi).
+ */
+export async function deduplicateFieldRegistry(): Promise<{ removedCount: number; keptCount: number }> {
+  const all = await db.field_registry.toArray();
+  if (all.length === 0) return { removedCount: 0, keptCount: 0 };
+
+  const groups = new Map<string, FieldRegistryRecord[]>();
+  for (const rec of all) {
+    const normEntity = normalizeFieldEntityType(rec.entity_type);
+    const normKey = normalizeFieldKey(rec.key);
+    if (!normKey) continue;
+    const comp = `${normEntity}::${normKey}`;
+    if (!groups.has(comp)) groups.set(comp, []);
+    groups.get(comp)!.push(rec);
+  }
+
+  const scoreRecord = (r: FieldRegistryRecord, canonicalId: string): number => {
+    let s = 0;
+    if (!r.is_deleted) s += 10_000;
+    if (r.is_core === true || (!r.is_custom && r.is_core !== false)) s += 1_000;
+    if (r.is_system_locked) s += 500;
+    if (r.id === canonicalId) s += 100;
+    s += Math.min(99, Number(r.version || 0));
+    return s;
+  };
+
+  const idsToDelete: string[] = [];
+  const toUpdate: FieldRegistryRecord[] = [];
+
+  for (const [comp, list] of groups.entries()) {
+    const [normEntity, normKey] = comp.split('::');
+    const canonicalId = getCanonicalFieldRegistryId(normEntity, normKey);
+
+    if (list.length === 1) {
+      const only = list[0];
+      if (only.entity_type !== normEntity) {
+        toUpdate.push({ ...only, entity_type: normEntity as FieldEntityType });
+      }
+      continue;
+    }
+
+    list.sort((a, b) => {
+      const diffScore = scoreRecord(b, canonicalId) - scoreRecord(a, canonicalId);
+      if (diffScore !== 0) return diffScore;
+      return String(b.updated_at || '').localeCompare(String(a.updated_at || ''));
+    });
+
+    const winner = { ...list[0] };
+    // Gộp giữ lại aliases/legacy_names người dùng từ các bản trùng (nếu có)
+    const aliasSet = new Set<string>(Array.isArray(winner.aliases) ? winner.aliases : []);
+    const legacySet = new Set<string>(Array.isArray(winner.legacy_names) ? winner.legacy_names : []);
+    for (let i = 1; i < list.length; i++) {
+      const dup = list[i];
+      idsToDelete.push(dup.id);
+      if (Array.isArray(dup.aliases)) dup.aliases.forEach((a) => a && aliasSet.add(a));
+      if (Array.isArray(dup.legacy_names)) dup.legacy_names.forEach((a) => a && legacySet.add(a));
+    }
+
+    winner.entity_type = normEntity as FieldEntityType;
+    winner.aliases = [...aliasSet];
+    winner.legacy_names = [...legacySet];
+    toUpdate.push(winner);
+  }
+
+  if (idsToDelete.length > 0 || toUpdate.length > 0) {
+    await db.transaction('rw', [db.field_registry], async () => {
+      if (toUpdate.length > 0) await db.field_registry.bulkPut(toUpdate);
+      if (idsToDelete.length > 0) await db.field_registry.bulkDelete(idsToDelete);
+    });
+  }
+
+  return { removedCount: idsToDelete.length, keptCount: groups.size };
+}
+
+let seedDefaultInFlight: Promise<{ registrySeeded: number; refsSeeded: number }> | null = null;
+
 export async function seedDefaultReferenceData(): Promise<{
+  registrySeeded: number;
+  refsSeeded: number;
+}> {
+  if (seedDefaultInFlight) return seedDefaultInFlight;
+  seedDefaultInFlight = runSeedDefaultReferenceData().finally(() => {
+    seedDefaultInFlight = null;
+  });
+  return seedDefaultInFlight;
+}
+
+async function runSeedDefaultReferenceData(): Promise<{
   registrySeeded: number;
   refsSeeded: number;
 }> {
@@ -135,9 +310,12 @@ export async function seedDefaultReferenceData(): Promise<{
   let refsSeeded = 0;
   const now = new Date().toISOString();
 
-  // 1. Seed facility fields from field_registry_default.json if missing
+  // Dọn trùng trước nếu IndexedDB đã bị lặp từ trước
+  await deduplicateFieldRegistry();
+
+  // 1. Seed facility fields from field_registry_default.json if missing (deterministic ID + upsert by key)
   const existingFacFields = await db.field_registry
-    .filter((f) => (f.entity_type || 'facility') === 'facility')
+    .filter((f) => normalizeFieldEntityType(f.entity_type) === 'facility')
     .count();
 
   if (existingFacFields === 0) {
@@ -145,7 +323,7 @@ export async function seedDefaultReferenceData(): Promise<{
     if (res.ok) {
       const rawList: any[] = await res.json();
       const records: FieldRegistryRecord[] = rawList.map((item, idx) => ({
-        id: `fr-facility-${item.key}`,
+        id: getCanonicalFieldRegistryId('facility', item.key),
         entity_type: 'facility',
         key: item.key,
         label: item.label,
@@ -158,6 +336,7 @@ export async function seedDefaultReferenceData(): Promise<{
         aliases: Array.isArray(item.aliases) ? item.aliases : [],
         legacy_names: Array.isArray(item.legacy_names) ? item.legacy_names : [],
         is_system_locked: Boolean(item.is_system_locked),
+        is_core: true,
         is_violation: VIOLATION_DETAIL_KEYS.has(item.key),
         order: item.order ?? idx + 1,
         created_at: now,
@@ -166,23 +345,25 @@ export async function seedDefaultReferenceData(): Promise<{
         is_deleted: false,
         sync_status: 'synced'
       }));
-      await db.field_registry.bulkPut(records);
+      await upsertFieldRegistryByKey(records);
       registrySeeded += records.length;
     }
   }
 
-  // 2. Seed the remaining 5 entities if not yet present (non-destructive)
+  // 2. Seed the remaining 5 entities if not yet present (non-destructive, deterministic ID)
   const existingAll = await db.field_registry.toArray();
-  const existingKeys = new Set(existingAll.map((r) => `${r.entity_type || 'facility'}:${r.key}`));
+  const existingKeys = new Set(
+    existingAll.map((r) => `${normalizeFieldEntityType(r.entity_type)}::${normalizeFieldKey(r.key)}`)
+  );
   const extraToInsert: FieldRegistryRecord[] = [];
   const orderCounters: Record<string, number> = {};
 
   for (const item of EXTRA_ENTITY_FIELDS) {
-    const composite = `${item.entity_type}:${item.key}`;
+    const composite = `${normalizeFieldEntityType(item.entity_type)}::${normalizeFieldKey(item.key)}`;
     orderCounters[item.entity_type] = (orderCounters[item.entity_type] || 0) + 1;
     if (!existingKeys.has(composite)) {
       extraToInsert.push({
-        id: `fr-${item.entity_type}-${item.key}`,
+        id: getCanonicalFieldRegistryId(item.entity_type, item.key),
         entity_type: item.entity_type,
         key: item.key,
         label: item.label,
@@ -195,6 +376,7 @@ export async function seedDefaultReferenceData(): Promise<{
         aliases: item.aliases || [],
         legacy_names: [],
         is_system_locked: Boolean(item.is_system_locked),
+        is_core: true,
         order: orderCounters[item.entity_type],
         created_at: now,
         updated_at: now,
@@ -205,7 +387,7 @@ export async function seedDefaultReferenceData(): Promise<{
     }
   }
   if (extraToInsert.length > 0) {
-    await db.field_registry.bulkPut(extraToInsert);
+    await upsertFieldRegistryByKey(extraToInsert);
     registrySeeded += extraToInsert.length;
   }
 
@@ -644,12 +826,18 @@ export async function seedDefaultReferenceData(): Promise<{
   ];
   for (const nf of newCoreFacFields) {
     if (!existingFacKeys.has(nf.key)) {
-      await db.field_registry.put({
-        ...createBaseMeta({ id: `reg-facility-${nf.key}`, sync_status: 'pending' }),
-        ...nf
-      });
+      await upsertFieldRegistryByKey([
+        {
+          ...createBaseMeta({ id: getCanonicalFieldRegistryId('facility', nf.key), sync_status: 'pending' }),
+          ...nf,
+          is_core: true
+        }
+      ]);
     }
   }
+
+  // Bảo vệ cuối: đảm bảo không còn bản lặp thừa nào sau khi seed & migration
+  await deduplicateFieldRegistry();
 
   return { registrySeeded, refsSeeded };
 }
